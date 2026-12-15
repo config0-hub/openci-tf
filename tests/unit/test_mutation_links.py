@@ -10,6 +10,8 @@ from unittest.mock import MagicMock
 
 import pytest  # type: ignore[import-not-found]
 
+from botocore.exceptions import ClientError
+
 from src.core.errors import EngineAckError
 from src.domain.formatters.console_urls import (
     codebuild_build_url,
@@ -67,6 +69,30 @@ def test_start_codebuild_execution_never_fabricates_build_id(monkeypatch):
     assert sfn_input["sfn_timeout_seconds"] == 1500
     assert sfn_input["timeout_seconds"] == "900"
     assert sfn_input["callback_url"] == ""
+
+
+@pytest.mark.parametrize("operation", ["list_builds_for_project", "batch_get_builds"])
+def test_build_lookup_error_preserves_acceptance(monkeypatch, caplog, operation):
+    codebuild = MagicMock()
+    codebuild.list_builds_for_project.return_value = {"ids": ["project:build"]}
+    getattr(codebuild, operation).side_effect = ClientError(
+        {"Error": {"Code": "ThrottlingException"}}, operation
+    )
+    sfn = MagicMock()
+    sfn.start_execution.return_value = {"executionArn": "arn:accepted"}
+    monkeypatch.setenv("ENGINE_CODEBUILD_PROJECT_NAME", "project")
+    monkeypatch.setattr(engine.boto3, "client", {"codebuild": codebuild, "stepfunctions": sfn}.__getitem__)
+
+    assert engine.resolve_codebuild_build_id("project", "run.infra.0", max_attempts=1) is None
+    assert "run.infra.0" in caplog.text
+    assert "ThrottlingException" in caplog.text
+    ack = engine.start_codebuild_execution(
+        "arn:machine", {"trigger_id": "run.infra.0", "timeout_seconds": 900}
+    )
+    assert ack["status"] == "ok"
+    assert ack["engine_execution_arn"] == "arn:accepted"
+    assert "codebuild_build_id" not in ack
+    sfn.start_execution.assert_called_once()
 
 
 def test_start_codebuild_execution_rejects_missing_timeout(monkeypatch):
