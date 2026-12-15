@@ -11,7 +11,7 @@ import time
 import uuid
 
 import boto3
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 from src.core.aws_ids import is_valid_codebuild_build_id
 from src.core.errors import EngineAckError
@@ -75,9 +75,9 @@ def resolve_codebuild_build_id(
                 build_ids = response.get("ids") if isinstance(response.get("ids"), list) else []
                 if build_ids:
                     details = client.batch_get_builds(ids=build_ids[:page_size]).get("builds", [])
-            except ClientError as error:
+            except (ClientError, BotoCoreError) as error:
                 logging.getLogger(__name__).warning(
-                    "CodeBuild lookup failed for trigger %s: %s", trigger_id, error.response["Error"]["Code"]
+                    "CodeBuild lookup failed for trigger %s: %s", trigger_id, error
                 )
                 return None
             if build_ids:
