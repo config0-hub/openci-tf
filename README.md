@@ -23,6 +23,12 @@ with `name`, `status` (`warn` or `deny`), `message` and an optional `resource`
 address. Use public explanations, never plan values. An empty collection passes.
 A denial or a broken check fails the plan.
 
+If the parser rejects even one finding, the whole check fails, even for a `warn`.
+Keep URLs containing `://`, `=`, braces and backticks out of rule messages.
+The parser also rejects credential patterns such as `-----BEGIN`, `Bearer` followed
+by a space, AWS access key IDs, GitHub tokens, `confirm` followed by a token, and
+`authorization`, `secret`, `password`, `passwd`, `token` or `key` followed by a colon.
+
 The check judges the plan the runner produced and does not protect against a malicious provider or module that the pull request brings in.
 
 ## License
