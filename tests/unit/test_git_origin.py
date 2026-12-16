@@ -2,7 +2,12 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """GitHub clone origin validation."""
 
+import subprocess
+from pathlib import Path
+
 import pytest
+
+from src.platform.git import clone
 
 from src.platform.git.origin import canonical_github_https_url, validate_clone_source
 from src.services.run_folder import prepare_and_submit
@@ -59,3 +64,82 @@ def test_clone_inputs_rejects_untrusted_git_url_before_token_fetch(monkeypatch):
     }
     with pytest.raises(ValueError, match="host is not allowed"):
         prepare_and_submit._clone_inputs(event)
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.check_output(
+        ["git", "-C", str(root), "-c", "user.name=test", "-c", "user.email=test@example.org", *args],
+        text=True,
+    ).strip()
+
+
+@pytest.fixture
+def default_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    root = tmp_path / "remote"
+    root.mkdir()
+    _git(root, "init", "-b", "production")
+    _git(root, "commit", "--allow-empty", "-m", "initial")
+    # Keep origin validation and real clone/fetch. Only the test transport is local.
+    url = canonical_github_https_url(_REPO)
+    monkeypatch.setattr(clone, "_GIT_TRANSPORT_GUARDS", ["-c", f"url.{root.as_uri()}.insteadOf={url}"])
+    monkeypatch.setattr(clone.tempfile, "tempdir", str(tmp_path))
+    return root
+
+
+def _commit(root: Path) -> str:
+    _git(root, "add", ".")
+    _git(root, "commit", "-m", "change")
+    return _git(root, "rev-parse", "HEAD")
+
+
+def test_rules_follow_remote_head_once_and_read_pinned_blobs_after_branch_moves(default_branch: Path) -> None:
+    root = default_branch
+    source = dict(git_url=canonical_github_https_url(_REPO), repo_name=_REPO, token="")
+    assert clone.resolve_rules(**source) == (None, None)
+    rules = root / ".openci_tf/rules"
+    (rules / "nested").mkdir(parents=True)
+    rule = rules / "nested/check.rego"
+    rule.write_text("package trusted")
+    (rules / "other.json").write_text("{}")
+    commit = _commit(root)
+    tree = _git(root, "rev-parse", "HEAD:.openci_tf/rules")
+    _git(root, "checkout", "-b", "pull-request")
+    rule.write_text("package untrusted")
+    _commit(root)
+    _git(root, "checkout", "production")
+    assert clone.resolve_rules(**source) == (commit, tree)
+    for iteration in range(2):
+        assert clone.read_rules(**source, rules_commit=commit, rules_tree=tree) == {
+            "nested/check.rego": b"package trusted"
+        }
+        rule.write_text(f"package changed{iteration}")
+        _commit(root)
+    with pytest.raises(ValueError, match="tree mismatch"):
+        clone.read_rules(**source, rules_commit=commit, rules_tree="1" * 40)
+    with pytest.raises(RuntimeError, match="fetch"):
+        clone.read_rules(**source, rules_commit="2" * 40, rules_tree=tree)
+    assert not list(root.parent.glob("openci-tf-clone-*"))
+
+
+def test_present_but_unusable_or_unreadable_rules_are_not_off(default_branch: Path) -> None:
+    root = default_branch
+    source = dict(git_url=canonical_github_https_url(_REPO), repo_name=_REPO, token="")
+    rules = root / ".openci_tf/rules"
+    rules.mkdir(parents=True)
+    (rules / "README").touch()
+    _commit(root)
+    with pytest.raises(ValueError, match="no usable"):
+        clone.resolve_rules(**source)
+    (rules / "link.rego").symlink_to("README")
+    _commit(root)
+    with pytest.raises(ValueError, match="regular files"):
+        clone.resolve_rules(**source)
+    (rules / "link.rego").unlink()
+    (rules / "big.rego").write_bytes(b"a" * (256 * 1024 + 1))
+    _commit(root)
+    with pytest.raises(ValueError, match="limits"):
+        clone.resolve_rules(**source)
+    root.rename(root.parent / "unreachable")
+    with pytest.raises(RuntimeError, match="clone failed"):
+        clone.resolve_rules(**source)
+    assert not list(root.parent.glob("openci-tf-clone-*"))
