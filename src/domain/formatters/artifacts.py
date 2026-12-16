@@ -1362,6 +1362,7 @@ def _report_folder_comment(
     names = existing_names or frozenset(artifacts)
     plan_text = _human_plan_text(action, artifacts)
     parts = [
+        plan_check_section([outcome]),
         _report_setup_collapsible(
             artifacts.get("init.out", ""), artifacts.get("validate.out", "")
         ),
@@ -1786,6 +1787,27 @@ def pending_summary(
     return "\n".join(rows)
 
 
+def plan_check_section(outcomes: list[dict[str, Any]]) -> str:
+    """Show blocking reasons first and reserve space for each checked folder."""
+    checked = [item for item in outcomes if item.get("checks")]
+    if not checked:
+        return ""
+    groups = []
+    budget = min(8192, 40000 // len(checked))
+    for outcome in checked:
+        lines = []
+        checks = sorted(outcome["checks"], key=lambda c: c["status"] not in {"deny", "error"})
+        for check in checks:
+            fields = (check["status"], outcome["folder"], check["name"], check.get("resource"), check["message"])
+            lines.append(" | ".join(_html_escape(str(value))[:budget // 5 - 4] for value in fields if value))
+        text = _neutralize_comment_identity_lines("\n".join(lines))
+        if len(text) > budget:
+            text = text[:budget - 4] + " ..."
+        groups.append((checks[0]["status"] not in {"deny", "error"}, text))
+    body = "\n".join(text for _, text in sorted(groups))
+    return f"### Saved plan checks\n\n<pre>{body}</pre>"
+
+
 def _terminal_failure_comment(
     *,
     folder: str,
@@ -1796,6 +1818,8 @@ def _terminal_failure_comment(
     console_url: str | None,
 ) -> str:
     """Assemble one terminal failure comment with its execution link attached."""
+    if section := plan_check_section([outcome]):
+        body = f"{section}\n\n{body}"
     execution = _report_execution_collapsible(console_url=console_url)
     if execution:
         body = f"{body}\n\n{execution}"
@@ -2022,6 +2046,7 @@ def pipeline_plan_preview_comment(
 ) -> str:
     """Focused pipeline plan preview without security, cost, or per-folder report sections."""
     ordered = _ordered_pipeline_preview_outcomes(outcomes, steps)
+    section = plan_check_section(ordered)
     rows: list[_ReportRow] = []
     total_add = 0
     total_change = 0
@@ -2040,6 +2065,7 @@ def pipeline_plan_preview_comment(
     lines = [
         f"> **Pipeline plan preview · {_pipeline_preview_order_label(action)}**",
         "",
+        *([section, ""] if section else []),
         _pipeline_plan_preview_note(action),
         "",
         f"**{len(rows)} folders** · **{total_add} resources to add** · "
