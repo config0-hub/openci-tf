@@ -291,6 +291,26 @@ def get_bounded_text(bucket: str, key: str, max_bytes: int, allowed_content_type
         raise
 
 
+def list_execution_prefixes(bucket: str, prefix: str, *, max_scan: int) -> tuple[str, ...]:
+    """List immediate execution IDs only. A partial history cannot authorize a plan."""
+    client = s3_client()
+    params = {"Bucket": bucket, "Prefix": prefix, "Delimiter": "/", "MaxKeys": max_scan + 1}
+    ids: list[str] = []
+    for _ in range(max_scan):
+        page = client.list_objects_v2(**params)
+        for item in page.get("CommonPrefixes", []):
+            path = item["Prefix"]
+            if not path.startswith(prefix) or not path.endswith("/"):
+                raise ValueError("invalid execution prefix")
+            ids.append(path[len(prefix):-1])
+        if len(ids) > max_scan:
+            break
+        if not page["IsTruncated"]:
+            return tuple(ids)
+        params["ContinuationToken"] = page["NextContinuationToken"]
+    raise ValueError("PR execution history exceeds plan lookup budget")
+
+
 def list_text_prefix(bucket: str, prefix: str, max_bytes: int, allowed_content_types: frozenset[str]) -> dict[str, str]:
     """Read approved, bounded text artifacts beneath one execution prefix.
 

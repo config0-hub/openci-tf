@@ -309,6 +309,12 @@ def report_all_pointer_key(*, repo_name: str, pr_number: int) -> str:
     return f"{OPENCI_TF_PREFIX}/{repo}/pr-{pr}/report-all.env"
 
 
+def pr_executions_prefix(repo_name: str, pr_number: int) -> str:
+    repo = _validate_literal_segment(repo_name, label="repo_name")
+    pr = _validate_pr_number(pr_number)
+    return f"{OPENCI_TF_PREFIX}/{repo}/pr-{pr}/executions/"
+
+
 def execution_artifact_prefix(
     *,
     repo_name: str,
@@ -320,14 +326,11 @@ def execution_artifact_prefix(
     """Return immutable execution artifact prefix ending with /."""
     from src.domain.engine.outer_execution_id import validate_outer_run_id
 
-    repo = _validate_literal_segment(repo_name, label="repo_name")
-    pr = _validate_pr_number(pr_number)
+    prefix = pr_executions_prefix(repo_name, pr_number)
     run = validate_outer_run_id(execution_id)
     folder = _validate_literal_segment(folder_path, label="folder_path")
     ptype = _validate_pointer_type(pointer_type)
-    return (
-        f"{OPENCI_TF_PREFIX}/{repo}/pr-{pr}/executions/{run}/{ptype}/{folder}/"
-    )
+    return f"{prefix}{run}/{ptype}/{folder}/"
 
 
 def serialize_execution_pointer(execution_id: str) -> bytes:

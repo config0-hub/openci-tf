@@ -17,7 +17,7 @@ from src.domain.intent.models import (
     IntentGateResult,
     IntentRecord,
 )
-from src.domain.intent.plan_lookup import find_newest_fresh_plan_run
+from src.domain.intent.plan_lookup import CheckedPlans, find_newest_fresh_plan_run
 from src.domain.intent.token import mint_intent_id, mint_token
 
 
@@ -82,6 +82,7 @@ def evaluate_intent_gates(
     now: int | None = None,
     prior_checkpoint_completed_at: int | None = None,
     source_plan_run_id: str | None = None,
+    checked_plans: CheckedPlans | None = None,
 ) -> IntentGateResult:
     """Run the ask-if tree for apply/destroy step 1."""
     failures: list[IntentGateFailure] = []
@@ -141,6 +142,7 @@ def evaluate_intent_gates(
             commit_hash=commit_hash,
             account_id=account_id,
             expected_tf_runtime=config.tf_runtime,
+            checked_plans=checked_plans,
         )
         if lookup.match is None:
             if lookup.stale:

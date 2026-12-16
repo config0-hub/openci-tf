@@ -316,14 +316,12 @@ def test_plan_first_mutation_resolve_emits_pipeline_fields(
     )
     monkeypatch.chdir(tmp_path)
     _wire_validate_handler(monkeypatch, folders=[], clone_dir=tmp_path, use_real_outer_state=True)
-    event = _handler_event(
-        action=resolved_action,
-        folders=[],
-        pipeline="data/primary",
-        pipeline_step=1,
-        pipeline_mutation_plan_first=True,
-        pending_mutation_action=pending_action,
-    )
+    from src.services.resolve import handler as parse_handler
+
+    event = _handler_event()
+    del event["action"]
+    event["webhook_info"]["comment_body"] = f"tf {pending_action} pipeline data/primary step 1"
+    event = parse_handler.handler(event, None)
     monkeypatch.setattr(validate_and_resolve, "resolve_rules", lambda *_, **__: ("b" * 40, "c" * 40))
     event["settings"]["upstream_urls"] = {**_UPSTREAMS, "opa:1.23.2": "https://example/opa"}
     resolved = validate_and_resolve.handler(event, object())
@@ -334,6 +332,7 @@ def test_plan_first_mutation_resolve_emits_pipeline_fields(
     assert resolved["pipeline_plan_focus"] is True
     assert resolved["pipeline_mutation_plan_first"] is True
     assert resolved["pending_mutation_action"] == pending_action
+    assert resolved["map_items"][0]["folder"] == ("infra/rds" if pending_action == "destroy" else "infra/vpc")
     assert resolved["map_items"][0]["pipeline_plan_focus"] is True
     _assert_read_outer_paths_resolve(resolved, read_outer_definition)
 

@@ -24,11 +24,13 @@ from src.domain.engine.artifact_paths import pointer_type_for_action
 from src.domain.engine.artifact_paths import (
     manifest_key,
     parse_execution_pointer,
+    pr_executions_prefix,
     pr_pointer_key,
 )
+from src.domain.engine.checks import MAX_CHECKS_JSON_BYTES, blocks_mutation, parse_plan_checks
 from src.domain.engine.outer_execution_id import parse_outer_run_epoch
 from src.domain.engine.plan_artifacts import validate_plan_artifact_metadata
-from src.platform.aws.s3 import get_bounded_json, get_object_bytes, head_object
+from src.platform.aws.s3 import get_bounded_json, get_object_bytes, head_object, list_execution_prefixes
 from src.platform.aws.run_registry import get_folder_record, get_run, list_runs_for_repo
 
 
@@ -38,6 +40,26 @@ class PlanLookupResult:
 
     match: dict[str, Any] | None
     stale: bool = False
+
+
+@dataclass(frozen=True)
+class CheckedPlans:
+    """One trusted tree and one strongly consistent prefix listing per request."""
+
+    trigger_id: str
+    rules_tree: str
+    execution_ids: tuple[str, ...]
+
+
+def load_checked_plans(
+    *, trigger_id: str, repo_name: str, pr_number: int, rules_tree: str | None, max_scan: int = 100,
+) -> CheckedPlans | None:
+    if rules_tree is None:
+        return None
+    ids = list_execution_prefixes(
+        os.environ["TMP_BUCKET_NAME"], pr_executions_prefix(repo_name, pr_number), max_scan=max_scan,
+    )
+    return CheckedPlans(trigger_id, rules_tree, ids)
 
 
 def _pr_number(notification_target: object) -> int | None:
@@ -113,6 +135,73 @@ def _manifest_entry_checksum(
     return checksum if isinstance(checksum, str) else None
 
 
+def _newer_plan_committed(manifest: dict, checked_plans: CheckedPlans) -> bool:
+    """A failure never advances the success pointer. Inspect exact keys, not that pointer."""
+    run_id = manifest["run_id"]
+    epoch = parse_outer_run_epoch(run_id)
+    if epoch is None or run_id not in checked_plans.execution_ids:
+        return True
+    bucket, repo = manifest["tmp_bucket"], manifest["repo_name"]
+    pr, pointer = manifest["pr_number"], manifest["pointer_type"]
+    for other in checked_plans.execution_ids:
+        other_epoch = parse_outer_run_epoch(other)
+        if other_epoch is None:
+            return True
+        if other == run_id or other_epoch < epoch:
+            continue
+        key = manifest_key(repo, other, manifest["folder"], pr_number=pr, pointer_type=pointer)
+        newer = get_bounded_json(bucket, key, MAX_MANIFEST_BYTES)
+        if newer is None:
+            continue
+        validate_manifest_schema(newer, pr_number=pr, pointer_type=pointer)
+        same_scope = ("repo_name", "pr_number", "pointer_type", "folder", "tmp_bucket")
+        if newer["run_id"] != other or any(newer.get(k) != manifest[k] for k in same_scope):
+            return True
+        # Drift shares the plan prefix. Destroy shares the destroy-plan prefix.
+        if newer["action"] != manifest["action"] or newer["commit_hash"] != manifest["commit_hash"]:
+            continue
+        owner = get_run(other)
+        if not owner or owner.get("trigger_id") in (None, checked_plans.trigger_id):
+            return True
+    return False
+
+
+def validate_checked_plan(
+    *, checked_plans: CheckedPlans | None, manifest: dict, metadata: dict, record: dict, run: dict,
+    pr_number: int | None, bucket: str,
+) -> bool:
+    """Both lookup routes must prove the current decision belongs to this exact plan."""
+    if checked_plans is None:
+        return "rules_tree" not in manifest and "checks" not in record
+    if manifest.get("rules_tree") != checked_plans.rules_tree or manifest.get("failure_reason"):
+        return False
+    if pr_number is None or manifest.get("pr_number") != pr_number or manifest["tmp_bucket"] != bucket:
+        return False
+    if manifest.get("pointer_type") != pointer_type_for_action(manifest["action"]):
+        return False
+    if run.get("status") != "succeeded" or run.get("trigger_id") != checked_plans.trigger_id:
+        return False
+    if _pr_number(run.get("notification_target")) != pr_number:
+        return False
+    if any(run.get(k) != manifest[k] for k in ("repo_name", "run_id", "commit_hash")):
+        return False
+    folder_fields = ("execution_id", "attempt", "account_id", "folder", "manifest_s3_uri", "manifest_sha256")
+    if record.get("status") != "succeeded" or any(record.get(k) != manifest[k] for k in folder_fields):
+        return False
+    entry = _manifest_entry(manifest, "checks.json")
+    if not entry or entry["expires_at"] != metadata["expires_at"]:
+        return False
+    key = entry["s3_uri"].removeprefix(f"s3://{bucket}/")
+    body = get_object_bytes(bucket, key, MAX_CHECKS_JSON_BYTES)
+    if not body or len(body) != entry["size"] or hashlib.sha256(body).hexdigest() != entry["checksum"]:
+        return False
+    checks = parse_plan_checks(body, metadata=metadata, rules_commit=manifest["rules_commit"],
+                               rules_tree=checked_plans.rules_tree)
+    if blocks_mutation(checks) or checks != record.get("checks"):
+        return False
+    return not _newer_plan_committed(manifest, checked_plans)
+
+
 def _folder_plan_sha256(
     run_id: str,
     folder: str,
@@ -124,6 +213,7 @@ def _folder_plan_sha256(
     expected_tf_runtime: str,
     repo_name: str,
     pr_number: int | None = None,
+    checked_plans: CheckedPlans | None = None,
 ) -> str | None:
     record = get_folder_record(run_id, folder)
     if not record or record.get("status") != "succeeded":
@@ -138,19 +228,14 @@ def _folder_plan_sha256(
     if not run:
         return None
     resolved_repo = repo_name or str(run.get("repo_name") or "")
-    manifest = get_bounded_json(
-        tmp_bucket,
-        manifest_key(
-            resolved_repo,
-            run_id,
-            folder,
-            pr_number=pr_number,
-            pointer_type=pointer_type_for_action(required_plan_action)
-            if pr_number is not None
-            else None,
-        ),
-        MAX_MANIFEST_BYTES,
+    key = manifest_key(
+        resolved_repo, run_id, folder, pr_number=pr_number,
+        pointer_type=pointer_type_for_action(required_plan_action) if pr_number is not None else None,
     )
+    try:
+        manifest = get_bounded_json(tmp_bucket, key, MAX_MANIFEST_BYTES)
+    except (TypeError, ValueError, RecursionError):
+        return None
     if not manifest:
         return None
     try:
@@ -227,6 +312,17 @@ def _folder_plan_sha256(
         )
     except ValueError:
         return None
+    if plan_metadata["sha256"] != checksum or _metadata_expired(plan_metadata["expires_at"]):
+        return None
+    try:
+        admitted = validate_checked_plan(
+            checked_plans=checked_plans, manifest=manifest, metadata=plan_metadata, record=record,
+            run=run, pr_number=pr_number, bucket=tmp_bucket,
+        )
+    except (ValueError, TypeError, RecursionError):
+        return None
+    if not admitted:
+        return None
     for entry in manifest.get("entries") or []:
         if not isinstance(entry, dict) or entry.get("name") != artifact_name:
             continue
@@ -238,7 +334,7 @@ def _folder_plan_sha256(
         if meta is None:
             return None
         size = int(meta.get("content_length") or 0)
-        if size > MAX_BINARY_PLAN_BYTES:
+        if size > MAX_BINARY_PLAN_BYTES or size != entry["size"]:
             return None
         body = get_object_bytes(bucket, key, MAX_BINARY_PLAN_BYTES)
         if body is None:
@@ -258,6 +354,7 @@ def _plan_run_from_pointer(
     commit_hash: str,
     account_id: str,
     expected_tf_runtime: str,
+    checked_plans: CheckedPlans | None,
 ) -> dict[str, Any] | None:
     tmp_bucket = os.environ.get("TMP_BUCKET_NAME", "")
     if not tmp_bucket:
@@ -287,6 +384,7 @@ def _plan_run_from_pointer(
         expected_tf_runtime=expected_tf_runtime,
         repo_name=repo_name,
         pr_number=pr_number,
+        checked_plans=checked_plans,
     )
     if not sha256:
         return None
@@ -299,16 +397,18 @@ def _plan_run_from_pointer(
     }
 
 
-def _mutation_supersedes_plan_run(
+def _plan_superseded(
     *,
     trigger_id: str,
     pr_number: int,
     folder: str,
     plan_run_id: str,
     commit_hash: str,
+    required_plan_action: str,
+    checked: bool,
     max_scan: int = 100,
 ) -> bool:
-    """Return True when a newer successful apply/destroy invalidates the pinned plan."""
+    """Also refuse incomplete newer decisions visible in the registry before manifest commit."""
     plan_epoch = parse_outer_run_epoch(plan_run_id)
     if plan_epoch is None:
         return False
@@ -317,12 +417,10 @@ def _mutation_supersedes_plan_run(
     while scanned < max_scan:
         limit = min(25, max_scan - scanned)
         runs, cursor = list_runs_for_repo(trigger_id, limit=limit, cursor=cursor)
-        scanned += len(runs)
+        scanned += max(len(runs), 1)
         for run in runs:
-            if run.get("status") != "succeeded":
-                continue
             action = str(run.get("action") or "")
-            if action not in {"apply", "destroy"}:
+            if action != required_plan_action and (action not in {"apply", "destroy"} or run.get("status") != "succeeded"):
                 continue
             if _pr_number(run.get("notification_target")) != pr_number:
                 continue
@@ -331,15 +429,22 @@ def _mutation_supersedes_plan_run(
             run_id = str(run.get("run_id") or "")
             if not run_id:
                 continue
-            mutation_epoch = parse_outer_run_epoch(run_id)
-            if mutation_epoch is None or mutation_epoch <= plan_epoch:
+            epoch = parse_outer_run_epoch(run_id)
+            if epoch is None or epoch <= plan_epoch:
                 continue
             folder_record = get_folder_record(run_id, folder)
-            if not folder_record or folder_record.get("status") != "succeeded":
-                continue
-            return True
+            if action == required_plan_action:
+                if folder_record and (checked or "checks" in folder_record):
+                    return True
+                if checked and not folder_record and run.get("status") not in {"succeeded", "failed", "skipped"}:
+                    return True
+            elif folder_record and folder_record.get("status") == "succeeded":
+                return True
         if not cursor:
             break
+    if checked and cursor:
+        oldest = parse_outer_run_epoch(runs[-1].get("run_id")) if runs else None
+        return oldest is None or oldest >= plan_epoch
     return False
 
 
@@ -363,6 +468,7 @@ def find_newest_fresh_plan_run(
     account_id: str,
     expected_tf_runtime: str,
     max_scan: int = 100,
+    checked_plans: CheckedPlans | None = None,
 ) -> PlanLookupResult:
     """Return the newest successful plan run for a PR folder, or None."""
     required_plan_action = _plan_action_for_mutation(mutation_action)
@@ -375,9 +481,12 @@ def find_newest_fresh_plan_run(
         commit_hash=commit_hash,
         account_id=account_id,
         expected_tf_runtime=expected_tf_runtime,
+        checked_plans=checked_plans,
     )
     if pointer_match is not None:
-        if _mutation_supersedes_plan_run(
+        if _plan_superseded(
+            required_plan_action=required_plan_action,
+            checked=checked_plans is not None,
             trigger_id=trigger_id,
             pr_number=pr_number,
             folder=folder,
@@ -393,7 +502,7 @@ def find_newest_fresh_plan_run(
     while scanned < max_scan:
         limit = min(25, max_scan - scanned)
         runs, cursor = list_runs_for_repo(trigger_id, limit=limit, cursor=cursor)
-        scanned += len(runs)
+        scanned += max(len(runs), 1)
         for run in runs:
             if run.get("status") != "succeeded":
                 continue
@@ -419,6 +528,7 @@ def find_newest_fresh_plan_run(
                 expected_tf_runtime=expected_tf_runtime,
                 repo_name=repo_name,
                 pr_number=pr_number,
+                checked_plans=checked_plans,
             )
             if not sha256:
                 continue
@@ -430,7 +540,9 @@ def find_newest_fresh_plan_run(
                 "tf_runtime": expected_tf_runtime,
             }
             match = _with_plan_created_at(match)
-            if _mutation_supersedes_plan_run(
+            if _plan_superseded(
+                required_plan_action=required_plan_action,
+                checked=checked_plans is not None,
                 trigger_id=trigger_id,
                 pr_number=pr_number,
                 folder=folder,

@@ -362,6 +362,7 @@ def test_pr_plan_collect_to_apply_presign_uses_scoped_plan_key(monkeypatch):
         lambda _expires_at: False,
     )
     pointer_match = _plan_run_from_pointer(
+        checked_plans=None,
         repo_name=repo_name,
         pr_number=pr_number,
         folder=folder,
@@ -373,6 +374,15 @@ def test_pr_plan_collect_to_apply_presign_uses_scoped_plan_key(monkeypatch):
     assert pointer_match is not None
     assert pointer_match["run_id"] == run_id
     assert pointer_match["plan_sha256"] == plan_metadata["sha256"]
+
+    # Adding the first rule invalidates the previously admissible unchecked plan.
+    from src.domain.intent.plan_lookup import CheckedPlans
+
+    assert _plan_run_from_pointer(
+        checked_plans=CheckedPlans("trigger", "b" * 40, (run_id,)), repo_name=repo_name,
+        pr_number=pr_number, folder=folder, mutation_action="apply", commit_hash="a" * 40,
+        account_id="123456789012", expected_tf_runtime="tofu:1.10.6",
+    ) is None
 
 
 def test_render_lists_scoped_artifacts_and_shows_plan_env(monkeypatch):

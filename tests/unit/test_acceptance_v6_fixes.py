@@ -131,7 +131,7 @@ def test_done_marker_records_binary_octet_stream_from_head_object(monkeypatch):
 
 def test_render_pr_lambda_receives_plan_retention_days():
     lambdas = (Path(__file__).parents[2] / "infra/deploy/modules/openci_tf/lambdas.tf").read_text()
-    assert 'contains(["api", "render-pr", "intent-create"], each.key)' in lambdas
+    assert 'contains(["api", "render-pr", "intent-create", "intent-confirm"], each.key)' in lambdas
     assert "PLAN_RETENTION_DAYS" in lambdas
 
 

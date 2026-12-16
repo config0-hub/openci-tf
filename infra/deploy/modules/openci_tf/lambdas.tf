@@ -85,7 +85,7 @@ resource "aws_lambda_function" "functions" {
         API_CALLER_POLICY_JSON = jsonencode(var.api_caller_policy_json)
         PACKAGE_BUCKET_NAME    = var.package_bucket_name
       } : {},
-      contains(["api", "render-pr", "intent-create"], each.key) ? {
+      contains(["api", "render-pr", "intent-create", "intent-confirm"], each.key) ? {
         TMP_LIFECYCLE_DAYS     = tostring(var.tmp_lifecycle_days)
         PACKAGE_LIFECYCLE_DAYS = tostring(var.package_lifecycle_days)
         DONE_LIFECYCLE_DAYS    = tostring(var.done_lifecycle_days)
