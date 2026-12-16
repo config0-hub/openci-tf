@@ -41,6 +41,7 @@ def shallow_clone(
     commit_hash: Optional[str] = None,
     branch: Optional[str] = None,
     token: Optional[str] = None,
+    no_checkout: bool = False,
 ) -> str:
     """Shallow clone a repo to a temp directory. Returns the clone path.
 
@@ -50,17 +51,20 @@ def shallow_clone(
     with ExitStack() as failure:
         clone_dir = tempfile.mkdtemp(prefix="openci-tf-clone-")
         failure.callback(cleanup_clone, clone_dir)
-        _checkout(validated_url, clone_dir, token, commit_hash, branch)
+        _checkout(validated_url, clone_dir, token, commit_hash, branch, no_checkout=no_checkout)
         failure.pop_all()
     return clone_dir
 
 
 def _checkout(
-    validated_url: str, clone_dir: str, token: str | None, commit_hash: str | None, branch: str | None
+    validated_url: str, clone_dir: str, token: str | None, commit_hash: str | None, branch: str | None,
+    *, no_checkout: bool,
 ) -> None:
     auth_args = _git_auth_args(token)
 
     cmd = ["git", *_GIT_TRANSPORT_GUARDS, *auth_args, "clone", "--depth", "1"]
+    if no_checkout:
+        cmd.append("--no-checkout")
     if branch:
         cmd.extend(["--branch", branch])
     cmd.extend([validated_url, clone_dir])
@@ -80,6 +84,8 @@ def _checkout(
         fetch_result = subprocess.run(fetch_cmd, capture_output=True, text=True, timeout=60)
         if fetch_result.returncode != 0:
             raise RuntimeError("git fetch of pinned commit failed")
+        if no_checkout:
+            return
         checkout_cmd = ["git", *_GIT_TRANSPORT_GUARDS, *auth_args, "-C", clone_dir, "checkout", commit_hash]
         checkout_result = subprocess.run(checkout_cmd, capture_output=True, text=True, timeout=60)
         if checkout_result.returncode != 0:
@@ -143,7 +149,7 @@ def _rule_blobs(directory: str, tree: str) -> dict[str, str]:
 
 def resolve_rules(git_url: str, *, repo_name: str, token: str) -> tuple[str | None, str | None]:
     """Pin the registered remote's default branch, independently of the PR checkout."""
-    directory = shallow_clone(git_url, repo_name=repo_name, token=token)
+    directory = shallow_clone(git_url, repo_name=repo_name, token=token, no_checkout=True)
     try:
         commit = _git(directory, "rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
         if not _GIT_ID.fullmatch(commit):

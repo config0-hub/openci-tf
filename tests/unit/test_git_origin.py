@@ -121,6 +121,22 @@ def test_rules_follow_remote_head_once_and_read_pinned_blobs_after_branch_moves(
     assert not list(root.parent.glob("openci-tf-clone-*"))
 
 
+def test_resolve_rules_skips_checkout(default_branch: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rules = default_branch / ".openci_tf/rules"
+    rules.mkdir(parents=True)
+    (rules / "check.rego").write_text("package trusted")
+    commit = _commit(default_branch)
+    tree = _git(default_branch, "rev-parse", "HEAD:.openci_tf/rules")
+    cleanup = clone.cleanup_clone
+
+    def inspect_clone(directory: str) -> None:
+        assert {item.name for item in Path(directory).iterdir()} == {".git"}
+        cleanup(directory)
+
+    monkeypatch.setattr(clone, "cleanup_clone", inspect_clone)
+    assert clone.resolve_rules(canonical_github_https_url(_REPO), repo_name=_REPO, token="") == (commit, tree)
+
+
 def test_present_but_unusable_or_unreadable_rules_are_not_off(default_branch: Path) -> None:
     root = default_branch
     source = dict(git_url=canonical_github_https_url(_REPO), repo_name=_REPO, token="")
