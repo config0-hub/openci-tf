@@ -66,6 +66,8 @@ def _plan_map_item() -> dict:
 
 def _shared_map_context() -> dict:
     return {
+        "rules_commit": "b" * 40,
+        "rules_tree": "c" * 40,
         "upstream_urls": {"tofu:1.10.6": "https://example.com/tofu"},
         "repo_name": "org/repo",
         "git_url": "https://github.com/org/repo.git",
@@ -161,6 +163,7 @@ def test_both_credential_retry_branches_preserve_mutation_pins():
 def test_safe_collect_lane_omits_source_plan_run_id():
     state = {
         **_plan_map_item(),
+        **_shared_map_context(),
         "repo_name": "org/repo",
         "commit_hash": "a" * 40,
         "probe": {
@@ -176,11 +179,19 @@ def test_safe_collect_lane_omits_source_plan_run_id():
     }
     params = collect_task_parameters(state, mutation=False)
     assert "source_plan_run_id" not in params
+    block = _terraform_block("infra/deploy/modules/run_folder/step_function.tf", "Collect")
+    for field in ("rules_commit", "rules_tree"):
+        assert f'"{field}.$"' in block and f'"$.{field}"' in block
+        assert params[field] == state[field]
+        with pytest.raises(KeyError, match=field):
+            collect_task_parameters({k: v for k, v in state.items() if k != field}, mutation=False)
 
 
 def test_mutation_collect_lane_requires_source_plan_run_id():
     state = {
         **_plan_map_item(),
+        "rules_commit": None,
+        "rules_tree": None,
         "action": "apply",
         "repo_name": "org/repo",
         "commit_hash": "a" * 40,

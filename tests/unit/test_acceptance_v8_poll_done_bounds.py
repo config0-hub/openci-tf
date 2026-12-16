@@ -143,6 +143,8 @@ def _maximum_map_item(*, include_max_extra_flags: bool = True) -> dict:
         "commit_hash": "a" * 40,
         "ssm_openci_tf_github_token": "/openci-tf/github/token",
         "ssm_infracost_api_key": "/openci-tf/infracost/key",
+        "rules_commit": None,
+        "rules_tree": None,
     }
 
 

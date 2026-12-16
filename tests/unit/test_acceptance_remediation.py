@@ -464,6 +464,8 @@ def test_finalizer_rehydrates_compact_map_items_without_execution_id_mismatch(mo
         {
             "run_id": "1787618846778.538c5fed",
             "map_shared": {
+                "rules_commit": None,
+                "rules_tree": None,
                 "upstream_urls": {"tofu:1.10.6": "https://example.com/tofu"},
                 "repo_name": "org/repo",
                 "git_url": "https://github.com/org/repo.git",

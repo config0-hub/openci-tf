@@ -64,6 +64,8 @@ def test_non_pipeline_run_folder_collect_input_includes_step_index() -> None:
         "commit_hash": "e014dacb3293dc4a3d6f287855a92cb633020436",
         "ssm_openci_tf_github_token": "/openci-tf/clone-token/williaumwu-openci-test-gitops-control",
         "ssm_infracost_api_key": "",
+        "rules_commit": None,
+        "rules_tree": None,
     }
     compact_item = {
         "run_id": "1787690005089.c7ac9302",

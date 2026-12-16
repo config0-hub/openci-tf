@@ -104,6 +104,8 @@ def _full_item(folder: str, step_index: int) -> dict[str, object]:
         "commit_hash": "a" * 40,
         "ssm_openci_tf_github_token": "/openci-tf/github/token",
         "ssm_infracost_api_key": "/openci-tf/infracost/key",
+        "rules_commit": None,
+        "rules_tree": None,
     }
 
 

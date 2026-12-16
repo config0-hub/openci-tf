@@ -316,6 +316,8 @@ resource "aws_sfn_state_machine" "openci_tf_apply" {
           "commit_hash.$"                = "$.map_shared.commit_hash"
           "ssm_openci_tf_github_token.$" = "$.map_shared.ssm_openci_tf_github_token"
           "ssm_infracost_api_key.$"      = "$.map_shared.ssm_infracost_api_key"
+          "rules_commit.$"               = "$.map_shared.rules_commit"
+          "rules_tree.$"                 = "$.map_shared.rules_tree"
         }
         Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FailRunFolders" }]
         Iterator = {
@@ -488,6 +490,8 @@ resource "aws_sfn_state_machine" "openci_tf_destroy" {
           "commit_hash.$"                = "$.map_shared.commit_hash"
           "ssm_openci_tf_github_token.$" = "$.map_shared.ssm_openci_tf_github_token"
           "ssm_infracost_api_key.$"      = "$.map_shared.ssm_infracost_api_key"
+          "rules_commit.$"               = "$.map_shared.rules_commit"
+          "rules_tree.$"                 = "$.map_shared.rules_tree"
         }
         Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FailRunFolders" }]
         Iterator = {

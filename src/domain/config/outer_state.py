@@ -10,7 +10,7 @@ from typing import Any
 
 from src.core.errors import ConfigResolutionError, ConfigValidationError
 from src.core.models import GlobalSettings
-from src.domain.cmd_builder.installers import installer_key, upstream_url
+from src.domain.cmd_builder.installers import OPA_INSTALLER, installer_key, upstream_url
 from src.domain.config.folder_config import compact_folder_config_for_outer_state, parse_folder_config
 from src.domain.config.folder_discovery import CONFIG_PATH, discover_folder_paths
 from src.domain.config.folder_discovery import discover_folders as _discover_folders
@@ -34,6 +34,7 @@ def resolve_outer_state(
     action: str,
     *,
     pipeline: str | None = None,
+    checked: bool = False,
     pipeline_plan_focus: bool = False,
 ) -> dict[str, Any]:
     """Return validated safe-lane inputs for explicit folders against a pinned clone."""
@@ -65,7 +66,7 @@ def resolve_outer_state(
     return {
         "folder_configs": configs,
         "upstream_urls": _validated_upstream_urls(
-            upstream_urls, configs, action, pipeline_plan_focus=pipeline_plan_focus
+            upstream_urls, configs, action, pipeline_plan_focus=pipeline_plan_focus, checked=checked
         ),
         "folders": folders,
         "steps": steps,
@@ -113,12 +114,17 @@ def _validated_upstream_urls(
     action: str,
     *,
     pipeline_plan_focus: bool = False,
+    checked: bool = False,
 ) -> dict[str, str]:
     if not isinstance(raw_urls, dict):
         raise ConfigResolutionError("upstream_urls settings must be an object")
     required = {tuple(str(config["tf_runtime"]).split(":", 1)) for config in configs.values()}
     if action in {"plan", "report", "plan_destroy"} and not pipeline_plan_focus:
         required |= set(_SHARED_INSTALLERS)
+    if checked:
+        if action not in {"plan", "report", "plan_destroy"}:
+            raise ConfigResolutionError("checks require a saved plan")
+        required.add(OPA_INSTALLER)
     binary_counts: dict[str, int] = {}
     for binary, _version in required:
         binary_counts[binary] = binary_counts.get(binary, 0) + 1

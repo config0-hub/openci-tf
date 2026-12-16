@@ -147,6 +147,7 @@ def test_resolve_attaches_account_id_to_map_items_and_skipped(monkeypatch):
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setattr(resolve.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _: object()))
     monkeypatch.setattr(resolve, "get_github_token", lambda _: "token")
+    monkeypatch.setattr(resolve, "resolve_rules", lambda *_, **__: (None, None))
     monkeypatch.setattr(resolve, "shallow_clone", lambda *_args, **_kwargs: "clone")
     monkeypatch.setattr(resolve, "cleanup_clone", lambda _: None)
     monkeypatch.setattr(resolve, "validate_reserved_package_names", lambda _: None)
@@ -154,7 +155,7 @@ def test_resolve_attaches_account_id_to_map_items_and_skipped(monkeypatch):
     monkeypatch.setattr(
         resolve,
         "resolve_outer_state",
-        lambda *_: {"folder_configs": {"infra/a": {"account_alias": "target"}}, "upstream_urls": {"tofu": "https://example/tofu"}},
+        lambda *_, **__: {"folder_configs": {"infra/a": {"account_alias": "target"}}, "upstream_urls": {"tofu": "https://example/tofu"}},
     )
     monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_: None)
     launched = resolve.handler({

@@ -34,6 +34,7 @@ SETTINGS = RepoSettings(
         "tofu": "https://downloads.example/tofu",
         "tfsec": "https://downloads.example/tfsec",
         "infracost": "https://downloads.example/infracost",
+        "opa:1.23.2": "https://downloads.example/opa",
     },
 )
 
@@ -197,7 +198,12 @@ def test_webhook_starts_thin_safe_lane_and_validate_resolves_it(tmp_path, monkey
     monkeypatch.setattr(validate_and_resolve, "cleanup_clone", lambda _: None)
     monkeypatch.setattr(validate_and_resolve.run_lock, "acquire", lambda *_: None)
     _mock_account_alias(monkeypatch)
+    monkeypatch.setattr(validate_and_resolve, "resolve_rules", lambda *_, **__: ("b" * 40, "c" * 40))
     resolved = validate_and_resolve.handler(parsed, None)
+    assert resolved["map_shared"]["rules_commit"] == "b" * 40
+    assert resolved["map_shared"]["rules_tree"] == "c" * 40
+    assert resolved["map_shared"]["commit_hash"] == _FULL_SHA
+    assert "opa:1.23.2" in resolved["map_shared"]["upstream_urls"]
     assert resolved["map_items"][0]["folder"] == "infra/vpc"
     parsed["action"] = "apply"
     parsed["folder_pins"] = {
@@ -248,6 +254,7 @@ def test_map_item_execution_id_matches_prepare_for_its_attempt(tmp_path, monkeyp
             "upstream_urls": SETTINGS.upstream_urls,
         },
     }
+    monkeypatch.setattr(validate_and_resolve, "resolve_rules", lambda *_, **__: (None, None))
     resolved = validate_and_resolve.handler(event, None)
     merged = merge_map_item(resolved["map_shared"], resolved["map_items"][0])
     monkeypatch.setenv("PACKAGE_BUCKET_NAME", "packages")

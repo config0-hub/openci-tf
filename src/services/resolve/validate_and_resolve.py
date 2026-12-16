@@ -54,7 +54,7 @@ from src.platform.aws.run_registry import put_folder_gate_observations
 from src.platform.aws.run_registry import find_latest_successful_pipeline_checkpoint
 from src.platform.aws.run_registry import RunRegistryError
 from src.platform.aws.ssm import get_github_token
-from src.platform.git.clone import cleanup_clone, shallow_clone
+from src.platform.git.clone import cleanup_clone, resolve_rules, shallow_clone
 from src.platform.git.origin import validate_clone_source
 from src.platform.git.package import validate_reserved_package_names
 from src.platform.github.client import GitHubChangedFilesLimitExceeded, GitHubClient
@@ -74,6 +74,7 @@ def _resolve_pipeline_mutation_plan_first(
     checkpoint_index: int,
     pending_action: str,
     action: str,
+    checked: bool,
     upstream_urls: object,
     webhook: dict[str, Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -123,6 +124,7 @@ def _resolve_pipeline_mutation_plan_first(
         upstream_urls,
         action,
         pipeline_plan_focus=True,
+        checked=checked,
     )
     webhook_updates = {
         "pipeline": pipeline.name,
@@ -344,6 +346,9 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     token = get_github_token(settings["ssm_openci_tf_github_token"])
     commit_hash = _pinned_commit_hash(webhook)
     validated_url = validate_clone_source(settings["git_url"], webhook.get("repo_name", ""))
+    rules_commit = rules_tree = None
+    if action in {"plan", "report", "plan_destroy"}:
+        rules_commit, rules_tree = resolve_rules(validated_url, repo_name=repo, token=token)
     clone_dir = shallow_clone(validated_url, repo_name=repo, commit_hash=commit_hash, token=token)
     try:
         validate_reserved_package_names(clone_dir)
@@ -386,6 +391,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 folders,
                 settings["upstream_urls"],
                 action,
+                checked=rules_tree is not None,
             )
         elif pipeline_mutation_plan_first:
             pending_action = event.get("pending_mutation_action")
@@ -402,6 +408,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 checkpoint_index=checkpoint_index,
                 pending_action=pending_action,
                 action=action,
+                checked=rules_tree is not None,
                 upstream_urls=settings["upstream_urls"],
                 webhook=webhook,
             )
@@ -413,6 +420,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 action,
                 pipeline=pipeline,
                 pipeline_plan_focus=pipeline_plan_focus,
+                checked=rules_tree is not None,
             )
         if webhook_updates:
             event = {**event, "webhook_info": {**webhook, **webhook_updates}}
@@ -500,6 +508,8 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             "repo_name": repo_name,
             "git_url": git_url,
             "commit_hash": commit_hash,
+            "rules_commit": rules_commit,
+            "rules_tree": rules_tree,
             "ssm_openci_tf_github_token": github_token_path,
             "ssm_infracost_api_key": infracost_key_path,
         }

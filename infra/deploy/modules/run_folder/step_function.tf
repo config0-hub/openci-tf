@@ -160,6 +160,8 @@ resource "aws_sfn_state_machine" "this" {
             "deadline_at.$"         = "$.deadline_at"
             "submitted_at.$"        = "$.probe.submitted_at"
             "source_plan_run_id.$"  = "$.source_plan_run_id"
+            "rules_commit.$"        = "$.rules_commit"
+            "rules_tree.$"          = "$.rules_tree"
             "step_index.$"          = "$.step_index"
             "pipeline_plan_focus.$" = "$.pipeline_plan_focus"
           }
@@ -188,6 +190,8 @@ resource "aws_sfn_state_machine" "this" {
             "run_id.$"              = "$.run_id"
             "deadline_at.$"         = "$.deadline_at"
             "submitted_at.$"        = "$.probe.submitted_at"
+            "rules_commit.$"        = "$.rules_commit"
+            "rules_tree.$"          = "$.rules_tree"
             "step_index.$"          = "$.step_index"
             "pipeline_plan_focus.$" = "$.pipeline_plan_focus"
           }
