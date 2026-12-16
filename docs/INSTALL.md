@@ -157,8 +157,8 @@ image into the tenant ECR repository. The `openci-tf` GHCR package must have
 **Public** visibility before publishing. The release checks out the exact event
 SHA, verifies the checkout matches that SHA, and records the image digest, tag,
 and source commit as separate release-note fields. It then uses an empty Docker
-config to run the installer's real digest pull and fails before creating the
-GitHub release if anonymous access is not available.
+config to test an anonymous pull by digest. If the pull fails, the workflow
+stops before creating the GitHub release.
 
 To publish release `1.02` from the feature branch after its commits are pushed,
 a human with package administration rights runs exactly:
@@ -215,8 +215,10 @@ The journey composes four phases:
 1. **ecr** (`install/config0_addon.py --stage ecr`) — targeted `module.ecr`
    apply on `infra/deploy` with the same backend and tfvars as the full apply,
    so the repository exists before the image copy.
-2. **image copy** (`scripts/copy_ghcr_image.sh`) — pulls the digest-pinned
-   GHCR image and pushes it to tenant ECR at the `IMAGE_VERSION` tag.
+2. **image copy** (`scripts/copy_ghcr_image.sh`) requires Docker Buildx with
+   `imagetools create --prefer-index=false`. It copies the pinned GHCR manifest
+   byte for byte and its blobs to tenant ECR under the `IMAGE_VERSION` tag.
+   If ECR reports a different digest for that tag, the install stops before deploy.
 3. **deploy** (`install/config0_addon.py --stage deploy`) — applies
    `infra/foundation`, waits for the copied image tag to exist in ECR, then
    applies `infra/deploy` fully. When `api_caller_role_arn` is set, the stage

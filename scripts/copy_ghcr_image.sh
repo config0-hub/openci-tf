@@ -13,9 +13,9 @@ usage() {
   cat >&2 <<'EOF'
 Usage: copy_ghcr_image.sh --ghcr-image ghcr.io/<owner>/openci-tf@sha256:<digest> [--region REGION] [--project NAME] [--verify-public-only]
 
-Pulls the digest-pinned GHCR image anonymously and pushes it to
+Copies the digest-pinned GHCR image with Docker Buildx and verifies the digest at
 <account>.dkr.ecr.<region>.amazonaws.com/<project>:<IMAGE_VERSION>.
-With --verify-public-only, stops after the pull without calling AWS or pushing.
+With --verify-public-only, tests the pull without calling AWS or pushing.
 EOF
   exit 1
 }
@@ -40,12 +40,8 @@ case "$GHCR_IMAGE" in
     ;;
 esac
 
-pull_released_image() {
-  docker pull "$GHCR_IMAGE"
-}
-
 if [[ "$VERIFY_PUBLIC_ONLY" == true ]]; then
-  pull_released_image
+  docker pull "$GHCR_IMAGE"
   echo "verified anonymous pull of ${GHCR_IMAGE}"
   exit 0
 fi
@@ -56,8 +52,15 @@ ACCT="$(aws sts get-caller-identity --query Account --output text)"
 ECR_REGISTRY="${ACCT}.dkr.ecr.${REGION}.amazonaws.com"
 ECR_IMAGE="${ECR_REGISTRY}/${PROJECT}:${IMAGE_TAG}"
 
-pull_released_image
-docker tag "$GHCR_IMAGE" "$ECR_IMAGE"
 aws ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$ECR_REGISTRY"
-docker push "$ECR_IMAGE"
+# Copy the original manifest. Docker push can reformat it, and Buildx defaults to wrapping it in an index.
+docker buildx imagetools create --prefer-index=false --tag "$ECR_IMAGE" "$GHCR_IMAGE"
+
+EXPECTED_DIGEST="${GHCR_IMAGE##*@}"
+ECR_DIGEST="$(aws ecr describe-images --region "$REGION" --repository-name "$PROJECT" \
+  --image-ids "imageTag=$IMAGE_TAG" --query 'imageDetails[0].imageDigest' --output text)"
+if [[ "$ECR_DIGEST" != "$EXPECTED_DIGEST" ]]; then
+  echo "ERROR: digest mismatch for ${ECR_IMAGE}: expected ${EXPECTED_DIGEST}, got ${ECR_DIGEST}" >&2
+  exit 1
+fi
 echo "copied ${GHCR_IMAGE} -> ${ECR_IMAGE}"

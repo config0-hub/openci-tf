@@ -337,6 +337,56 @@ def test_public_pull_verification_uses_real_copy_script_without_aws(tmp_path):
     assert f"verified anonymous pull of {image}" in completed.stdout
 
 
+@pytest.mark.parametrize("matches", [True, False])
+def test_copy_ghcr_image_preserves_manifest_and_checks_ecr_tag(tmp_path: Path, matches: bool) -> None:
+    digest = "sha256:" + "a" * 64
+    image = f"ghcr.io/config0-hub/openci-tf@{digest}"
+    actual = digest if matches else "sha256:" + "b" * 64
+    tag = (_REPO_ROOT / "IMAGE_VERSION").read_text().strip()
+    registry = "111122223333.dkr.ecr.us-west-2.amazonaws.com"
+    target = f"{registry}/sample-project:{tag}"
+    stubs = {
+        "docker": '''#!/usr/bin/env bash
+printf 'docker %s\\n' "$*" >> calls
+if [[ $1 == login ]]; then read -r password; fi
+''',
+        "aws": '''#!/usr/bin/env bash
+printf 'aws %s\\n' "$*" >> calls
+case "$1 $2" in
+  "sts get-caller-identity") echo 111122223333 ;;
+  "ecr get-login-password") echo stub-password ;;
+  "ecr describe-images") echo "$ECR_DIGEST" ;;
+  *) exit 97 ;;
+esac
+''',
+    }
+    for command, script in stubs.items():
+        (tmp_path / command).write_text(script)
+        (tmp_path / command).chmod(0o755)
+
+    completed = subprocess.run(
+        [str(_COPY_GHCR_IMAGE), "--ghcr-image", image, "--region", "us-west-2", "--project", "sample-project"],
+        cwd=tmp_path,
+        env=os.environ | {"PATH": f"{tmp_path}:{os.environ['PATH']}", "ECR_DIGEST": actual},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    calls = (tmp_path / "calls").read_text().splitlines()
+    assert calls[-2:] == [
+        f"docker buildx imagetools create --prefer-index=false --tag {target} {image}",
+        f"aws ecr describe-images --region us-west-2 --repository-name sample-project "
+        f"--image-ids imageTag={tag} --query imageDetails[0].imageDigest --output text",
+    ]
+    if matches:
+        assert completed.returncode == 0, completed.stderr
+        assert f"copied {image} -> {target}" in completed.stdout
+    else:
+        assert completed.returncode != 0
+        assert digest in completed.stderr and actual in completed.stderr
+        assert "copied " not in completed.stdout
+
+
 class _FakeGitHub:
     """Records calls; serves canned hook listings."""
 
