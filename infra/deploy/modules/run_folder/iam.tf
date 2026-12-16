@@ -27,10 +27,8 @@ locals {
   )
   installer_cache_objects = [
     for pair in [
-      ["terraform", "1.10.5"],
-      ["terraform", "1.12.2"],
-      ["tofu", "1.10.6"],
-      ["tofu", "1.12.6"],
+      ["terraform", "*"],
+      ["tofu", "*"],
       ["tfsec", "1.28.10"],
       ["infracost", "0.10.39"],
       ["opa", "1.23.2"],

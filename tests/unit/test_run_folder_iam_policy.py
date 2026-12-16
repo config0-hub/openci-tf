@@ -49,13 +49,19 @@ def test_prepare_done_bucket_has_no_write_or_delete_on_done_objects():
         assert f'{action}"], Resource = "{_DONE_OBJECTS_ARN}"' not in block
 
 
-def test_prepare_package_cache_get_put_allows_pinned_installer_keys():
+def test_prepare_cache_get_put_allows_any_runtime_but_only_pinned_scan_tools() -> None:
     block = _policy_block("prepare")
-    assert "local.installer_cache_objects" in block
+    assert 'Action = ["s3:GetObject", "s3:PutObject"], Resource = local.installer_cache_objects' in block
     assert "local.package_root_zip_objects" in block
-    assert '["tofu", "1.10.6"]' in _IAM_TF
-    assert '["opa", "1.23.2"]' in _IAM_TF
-    assert '/cache/opa/*' not in _IAM_TF
+    cache = _IAM_TF.split("installer_cache_objects = [", 1)[1].split("\n  ]", 1)[0]
+    assert '${var.package_bucket_arn}/cache/${pair[0]}/${pair[1]}' in cache
+    assert set(re.findall(r'\["([^"]+)", "([^"]+)"\]', cache)) == {
+        ("terraform", "*"),
+        ("tofu", "*"),
+        ("tfsec", "1.28.10"),
+        ("infracost", "0.10.39"),
+        ("opa", "1.23.2"),
+    }
     assert "${var.tmp_bucket_arn}/openci-tf/*" in block
     assert '"${var.tmp_bucket_arn}/*"' not in block
     assert '"s3:GetObject"], Resource = "${var.tmp_bucket_arn}/*"' not in block
