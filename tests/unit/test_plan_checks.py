@@ -60,6 +60,19 @@ def test_explicit_empty_collection_and_warnings_allow_mutation(findings: list[di
     assert not blocks_mutation(checks)
 
 
+@pytest.mark.parametrize("address", [
+    'aws_iam_user.u["alice@example.com"]',
+    'aws_iam_role_policy_attachment.this["arn:aws:iam::aws:policy/ReadOnlyAccess"]',
+    'aws_s3_bucket.b["my bucket"]',
+    r'module.team["a\"b"].aws_iam_user.u["alice"]',
+])
+def test_quoted_resource_keys_preserve_nonblocking_warnings(address: str) -> None:
+    body = build_plan_checks(_output([{**_WARN, "resource": address}]), metadata=_METADATA, **_RULES)
+    checks = parse_plan_checks(body, metadata=_METADATA, **_RULES)
+    assert [(item["status"], item["resource"]) for item in checks] == [("warn", address)]
+    assert not blocks_mutation(checks)
+
+
 @pytest.mark.parametrize("output", [
     None,
     b'{}',
@@ -73,6 +86,10 @@ def test_explicit_empty_collection_and_warnings_allow_mutation(findings: list[di
     _output([{**_WARN, "message": ""}]),
     _output([{**_WARN, "message": "password=SENSITIVE_SENTINEL"}]),
     _output([{**_WARN, "resource": "SENSITIVE_SENTINEL"}]),
+    _output([_WARN, {**_WARN, "resource": 'aws_iam_user.u["token: SENSITIVE_SENTINEL"]'}]),
+    _output([{**_WARN, "resource": 'aws_iam_user.u["tab\there"]'}]),
+    _output([{**_WARN, "resource": 'aws_iam_user.u["unescaped"quote"]'}]),
+    _output([{**_WARN, "resource": 'aws_iam_user.u["' + 'x' * MAX_CHECKS_BYTES + '"]'}]),
     _output([{**_WARN, "rules_commit": _RULES["rules_commit"]}]),
     _output([{**_WARN, "kind": "opa"}]),
     _output([{**_WARN, "value": "SENSITIVE_SENTINEL"}]),

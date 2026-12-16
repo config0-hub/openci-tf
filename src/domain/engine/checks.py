@@ -21,7 +21,7 @@ _PASS = "No policy findings."
 _ERROR = "Could not evaluate the saved plan against the rules."
 _OVERFLOW = "Plan check results exceed the size limit."
 # Allow module paths and count/for_each addresses, not attribute values or JSON.
-_ADDRESS_PART = r'[\w-]+(?:\[(?:[0-9]+|"[\w./-]+")\])?'
+_ADDRESS_PART = r'[\w-]+(?:\[(?:[0-9]+|"(?:[^"\\]|\\.)*")\])?'
 _ADDRESS = re.compile(rf"{_ADDRESS_PART}(?:\.{_ADDRESS_PART})+")
 _PRIVATE = re.compile(
     r"(?i)://|[={}\x60]|-----BEGIN|\bbearer\s|(?:AKIA|ASIA)[0-9A-Z]{16}|"
@@ -89,7 +89,10 @@ def _validate_public_fields(item: dict[str, Any]) -> None:
             raise ValueError("expected a public check name and explanation")
     if "resource" in item:
         address = item["resource"]
-        if not isinstance(address, str) or not _ADDRESS.fullmatch(address) or _PRIVATE.search(address):
+        if (
+            not isinstance(address, str) or len(address) > MAX_CHECKS_BYTES or not address.isprintable()
+            or not _ADDRESS.fullmatch(address) or _PRIVATE.search(address)
+        ):
             raise ValueError("invalid check resource address")
 
 
