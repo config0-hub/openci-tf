@@ -227,6 +227,7 @@ def test_prepare_stages_only_verified_rules_outside_repository(tmp_path: Path, m
     }
     prepare.handler(event, None)
     assert secrets["UPSTREAM_URL_OPA_1_23_2"] == "https://example/opa"
+    assert secrets["ARTIFACT_PUT_URL_CHECKS_JSON"]
     assert "CACHE_GET_URL_OPA_1_23_2" in secrets and "CACHE_PUT_URL_OPA_1_23_2" in secrets
     engine = tmp_path / "engine"
     with zipfile.ZipFile(archive) as package:

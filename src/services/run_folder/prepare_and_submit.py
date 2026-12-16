@@ -177,14 +177,15 @@ def _update_without_collision(
     target.update(incoming)
 
 
-def _artifact_names(action: str, *, pipeline_plan_focus: bool = False) -> tuple[str, ...]:
+def _artifact_names(action: str, *, pipeline_plan_focus: bool = False, checked: bool = False) -> tuple[str, ...]:
+    evidence = ("checks.json",) if checked else ()
     if action == "plan_destroy":
-        return ("init.out", "validate.out", "destroy.plan.out")
+        return (*evidence, "init.out", "validate.out", "destroy.plan.out")
     if action == "apply":
         return ("init.out", "validate.out", "plan-show.out", "apply.out")
     if action == "destroy":
         return ("init.out", "validate.out", "plan-show.out", "destroy.out")
-    names = ("init.out", "validate.out", "tf/plan.out", "drift.json")
+    names = (*evidence, "init.out", "validate.out", "tf/plan.out", "drift.json")
     if action in {"plan", "report"} and not pipeline_plan_focus:
         return (*names, "tfsec.json", "tfsec.output", "infracost.json", "infracost.output")
     return names
@@ -411,8 +412,9 @@ def handler(event: dict, _context: object) -> dict:
         folder_path=event["folder"],
         action=action,
     ).folder_keys
-    for artifact in _artifact_names(action, pipeline_plan_focus=pipeline_plan_focus):
+    for artifact in _artifact_names(action, pipeline_plan_focus=pipeline_plan_focus, checked=pin is not None):
         key = {
+            "checks.json": folder_keys.checks_json,
             "init.out": folder_keys.init_out,
             "validate.out": folder_keys.validate_out,
             "tf/plan.out": folder_keys.plan_out,
@@ -494,6 +496,8 @@ def handler(event: dict, _context: object) -> dict:
             resolved.extra_flags,
             pipeline_plan_focus=pipeline_plan_focus,
             check_digests=tuple((name, hashlib.sha256(data).hexdigest()) for name, data in check_files.items()),
+            rules_pin=pin,
+            execution_budget=execution_budget,
         )
     )
     # CodeBuild environment overrides require strings. The shared engine

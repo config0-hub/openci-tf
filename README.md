@@ -14,6 +14,17 @@ destroy require the separate gated flow documented in
 Start with [`docs/INSTALL.md`](docs/INSTALL.md) for deployment and
 [`docs/API.md`](docs/API.md) for the core API.
 
+## Saved plan checks
+
+Put Rego v1 files in `.openci_tf/rules/` on the registered repository's default
+branch to check every folder. Without that directory, checks are off. OPA reads
+`show -json` as `input`. Define `data.openci.checks` as a collection of findings
+with `name`, `status` (`warn` or `deny`), `message` and an optional `resource`
+address. Use public explanations, never plan values. An empty collection passes.
+A denial or a broken check fails the plan.
+
+The check judges the plan the runner produced and does not protect against a malicious provider or module that the pull request brings in.
+
 ## License
 
 Copyright © 2026 Config0, Inc.

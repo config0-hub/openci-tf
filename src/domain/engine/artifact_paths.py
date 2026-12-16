@@ -28,6 +28,7 @@ class FolderArtifactKeys:
     validate_out: str
     plan_out: str
     drift_json: str
+    checks_json: str
     tfsec_json: str
     tfsec_output: str
     infracost_json: str
@@ -137,6 +138,7 @@ def build_folder_artifact_keys(
     )
     return FolderArtifactKeys(
         prefix=prefix,
+        checks_json=f"{prefix}checks.json",
         init_out=f"{prefix}init.out",
         validate_out=f"{prefix}validate.out",
         plan_out=f"{prefix}tf/plan.out",
@@ -389,6 +391,7 @@ def build_folder_artifact_keys_for_run(
     )
     return FolderArtifactKeys(
         prefix=prefix,
+        checks_json=f"{prefix}checks.json",
         init_out=f"{prefix}init.out",
         validate_out=f"{prefix}validate.out",
         plan_out=f"{prefix}tf/plan.out",

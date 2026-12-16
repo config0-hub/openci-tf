@@ -1,5 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Config0, Inc.
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import hashlib
+import json
+import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -7,7 +11,9 @@ import pytest
 
 from src.core.errors import ConfigResolutionError
 from src.core.models import FolderConfig
+from src.domain.cmd_builder import script_generator
 from src.domain.cmd_builder.cmd_resolver import resolve_commands
+from src.domain.engine import checks
 from src.domain.cmd_builder.installers import runtime_release
 from src.domain.cmd_builder.script_generator import S3_CURL_HELPER, ScriptParams, render
 from src.domain.config.outer_state import resolve_outer_state
@@ -120,6 +126,62 @@ def test_plan_and_report_scripts_still_install_and_execute_shared_tools(verb):
     assert all("--location" not in line for line in put_lines)
     assert "tfsec . --format json --soft-fail --out" in script
     assert "infracost breakdown --path . --format json --out-file" in script
+
+
+@pytest.mark.parametrize(("tool", "action", "status"), [
+    ("terraform", "plan", "pass"), ("tofu", "report", "warn"),
+    ("terraform", "plan_destroy", "deny"), ("tofu", "plan", "error"),
+    ("terraform", "plan", "upload_failure"),
+])
+def test_saved_plan_checks_use_private_show_and_upload_before_exit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, action: str, status: str,
+) -> None:
+    root = tmp_path / "openci_tf_checks"
+    root.mkdir()
+    folder = tmp_path / "app"
+    folder.mkdir()
+    sentinel = "PRIVATE_PLAN_SENTINEL"
+    (folder / "main.tf").write_text(f'output "private" {{\n  sensitive = true\n  value = "{sentinel}"\n}}\n')
+    (folder / "checks.json").write_text('{"checks":[{"status":"pass"}]}')
+    (folder / "opa").write_text("exit 0")
+    (folder / "opa").chmod(0o755)
+    rule = 'checks := [] if input.format_version'
+    if status in {"warn", "deny"}:
+        rule = f'checks := [{{"name":"guard","status":"{status}","message":"Check tags."}}] if input.format_version'
+    if status == "error":
+        rule = f'checks := broken {sentinel}'
+    (root / "0.rego").write_text(f"package openci\n{rule}\n")
+    (root / "checks.py").write_bytes(Path(checks.__file__).read_bytes())
+    digests = tuple((p.name, hashlib.sha256(p.read_bytes()).hexdigest()) for p in root.iterdir())
+    # The image installs the verified binaries. Replace only the network boundaries.
+    monkeypatch.setattr(script_generator, "render_installer", lambda *_: "")
+    script = render(ScriptParams(
+        action, "codebuild", binary=tool, folder="app", pipeline_plan_focus=True,
+        check_digests=digests, rules_pin=("b" * 40, "c" * 40), execution_budget=900,
+    ))
+    script = script.replace(S3_CURL_HELPER, 's3_curl() { cp "$5" "$6"; }')
+    prefix = "DESTROY_PLAN" if action == "plan_destroy" else "PLAN"
+    env = dict(os.environ, ARTIFACTS_DIR=str(tmp_path / "artifacts"), OPENCI_TF_PLAN_EXPIRES_AFTER_DAYS="7",
+               OPENCI_TF_REPO_NAME="org/repo", OPENCI_TF_RUN_ID="run", OPENCI_TF_PINNED_SHA="a" * 40,
+               OPENCI_TF_ACCOUNT_ID="998038917735", OPENCI_TF_FOLDER="app", OPENCI_TF_ACTION=action,
+               OPENCI_TF_TF_RUNTIME=f"{tool}:1.12.2")
+    for suffix in ("BINARY", "METADATA", "SHA256"):
+        env[f"{prefix}_{suffix}_PUT_URL"] = str(tmp_path / suffix)
+        env[f"OPENCI_TF_{prefix}{'_' + suffix if suffix != 'BINARY' else ''}_S3_URI"] = f"s3://tmp/{suffix}"
+    if status != "upload_failure":
+        env["ARTIFACT_PUT_URL_CHECKS_JSON"] = str(tmp_path / "uploaded")
+    result = subprocess.run(["bash", "-c", script], env=env, cwd=tmp_path, capture_output=True, text=True)
+    assert (result.returncode == 0) == (status in {"pass", "warn"}), result.stderr
+    assert sentinel not in result.stdout + result.stderr
+    if status == "upload_failure":
+        assert "missing plan check upload" in result.stderr
+        return
+    evidence = (tmp_path / "uploaded").read_text()
+    assert sentinel not in evidence
+    envelope = json.loads(evidence)
+    assert envelope["plan_sha256"] == hashlib.sha256((tmp_path / "BINARY").read_bytes()).hexdigest()
+    assert envelope["action"] == action and envelope["checks"][0]["status"] == status
+    assert not list((tmp_path / "artifacts").glob("*show*"))
 
 
 def _write_folder_config(root: Path, runtime: str) -> None:
