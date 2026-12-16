@@ -182,21 +182,19 @@ def _expected_sha256(binary: str, version: str) -> str:
         return f"expected={require_pinned_installer(binary, version).sha256}"
     release = runtime_release(binary, version)
     return f'''sums="$(mktemp)"
-  curl --fail-with-body --show-error --location {release.sums_url!r} -o "$sums"
-  expected="$(python3 -c 'import sys; print(*[line.split()[0] for line in open(sys.argv[1]) if line.split()[1:] == [sys.argv[2]]])' "$sums" {release.archive!r})"
-  rm -f "$sums"
-  if [ -z "$expected" ]; then
-    echo "Error: {release.sums_url} lists no {release.archive}" >&2
-    exit 1
-  fi'''
+curl --fail-with-body --show-error --location {release.sums_url!r} -o "$sums"
+expected="$(python3 -c 'import sys; print(*[line.split()[0] for line in open(sys.argv[1]) if line.split()[1:] == [sys.argv[2]]])' "$sums" {release.archive!r})"
+rm -f "$sums"
+if [ -z "$expected" ]; then
+  echo "Error: {release.sums_url} lists no {release.archive}" >&2
+  exit 1
+fi'''
 
 
 def render_installer(binary: str, version: str, target: str) -> str:
-    """Use a versioned archive cache, with checksum-verified upstream fallback.
+    """Verify cached and downloaded archives before installation.
 
-    A cache miss downloads the archive and checks its sha256 before the cache
-    PUT and before use (``_expected_sha256``), so the cache only ever holds a
-    checked archive.
+    On a cache miss, upload the archive only after its sha256 matches.
 
     The cache GET and PUT call ``s3_curl``, which the generated script defines
     (``script_generator.S3_CURL_HELPER``) so S3 throttling is retried.
@@ -210,12 +208,7 @@ def render_installer(binary: str, version: str, target: str) -> str:
     legacy_cache_put = _legacy_environment_name(binary, "CACHE_PUT_URL")
     legacy_upstream = _legacy_environment_name(binary, "UPSTREAM_URL")
     extract = "python3 -c 'import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \"$archive\" \"$extract_dir\"" if binary == "terraform" else "python3 -c 'import tarfile, sys; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter=\"data\")' \"$archive\" \"$extract_dir\""
-    check_hit = ""
     if binary == "opa":
-        check_hit = f'''else
-  {_expected_sha256(binary, version)}
-  echo "$expected  $archive" | sha256sum -c -
-'''
         extract = 'mv "$archive" "$extract_dir/opa"'
     return f'''BIN_DIR={directory!r}
 mkdir -p "$BIN_DIR"
@@ -224,14 +217,18 @@ extract_dir="$(mktemp -d)"
 cache_get_url="${{{cache_get}:-${{{legacy_cache_get}:-}}}}"
 cache_put_url="${{{cache_put}:-${{{legacy_cache_put}:-}}}}"
 upstream_url="${{{upstream}:-${{{legacy_upstream}:-}}}}"
+cache_miss=false
 if ! s3_curl "$archive" "$cache_get_url"; then
+  cache_miss=true
   test -n "$upstream_url"
   test -n "$cache_put_url"
   curl --fail-with-body --show-error --location "$upstream_url" -o "$archive"
-  {_expected_sha256(binary, version)}
-  echo "$expected  $archive" | sha256sum -c -
+fi
+{_expected_sha256(binary, version)}
+echo "$expected  $archive" | sha256sum -c -
+if [ "$cache_miss" = true ]; then
   s3_curl - -H 'Content-Type: application/octet-stream' --upload-file "$archive" "$cache_put_url"
-{check_hit}fi
+fi
 {extract}
 installed="$extract_dir/{binary}"
 if [ ! -f "$installed" ]; then installed="$extract_dir/{binary}-linux-amd64"; fi

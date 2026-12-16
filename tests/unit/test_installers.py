@@ -151,25 +151,19 @@ def test_malformed_or_pre_lock_file_runtime_is_refused(runtime, message):
         require_runtime(runtime)
 
 
-def test_installer_executes_cache_hit_path(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("binary", "version"), [("tfsec", "1.28.10"), ("infracost", "0.10.39")])
+@pytest.mark.parametrize("cache_exit", [0, 22])
+def test_installer_fails_on_a_scan_tool_sha256_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary: str, version: str, cache_exit: int
+) -> None:
     archive = _archive(tmp_path)
-    _curl(tmp_path, archive, 0)
+    _curl(tmp_path, archive, cache_exit)
     monkeypatch.setenv("PATH", f"{tmp_path}:{__import__('os').environ['PATH']}")
-    monkeypatch.setenv("CACHE_GET_URL_TOFU", "https://cache/tofu")
-    monkeypatch.setenv("CACHE_PUT_URL_TOFU", "https://cache/tofu")
-    monkeypatch.setenv("UPSTREAM_URL_TOFU", "https://upstream/tofu")
-    subprocess.run(["bash", "-c", "set -euo pipefail\n" + S3_CURL_HELPER + "\n" + render_installer("tofu", "1.10.6", "lambda")], check=True)
-    assert Path("/tmp/lambda/bin/tofu").exists()
-
-
-def test_installer_fails_on_a_scan_tool_sha256_mismatch(tmp_path, monkeypatch):
-    archive = _archive(tmp_path)
-    _curl(tmp_path, archive, 22)
-    monkeypatch.setenv("PATH", f"{tmp_path}:{__import__('os').environ['PATH']}")
-    monkeypatch.setenv("CACHE_GET_URL_TFSEC", "https://cache/tfsec")
-    monkeypatch.setenv("CACHE_PUT_URL_TFSEC", "https://cache/tfsec")
-    monkeypatch.setenv("UPSTREAM_URL_TFSEC", "https://upstream/tfsec")
-    completed = subprocess.run(["bash", "-c", "set -euo pipefail\n" + S3_CURL_HELPER + "\n" + render_installer("tfsec", "1.28.10", "lambda")], text=True, capture_output=True, check=False)
+    monkeypatch.setenv(f"CACHE_GET_URL_{binary.upper()}", f"https://cache/{binary}")
+    monkeypatch.setenv(f"CACHE_PUT_URL_{binary.upper()}", f"https://cache/{binary}")
+    monkeypatch.setenv(f"UPSTREAM_URL_{binary.upper()}", f"https://upstream/{binary}")
+    script = "set -euo pipefail\n" + S3_CURL_HELPER + "\n" + render_installer(binary, version, "lambda")
+    completed = subprocess.run(["bash", "-c", script], text=True, capture_output=True, check=False)
     assert completed.returncode != 0
     assert "FAILED" in completed.stdout
 
@@ -190,10 +184,10 @@ def _runtime_archive(tmp_path: Path, binary: str) -> Path:
     return archive
 
 
-def _run_runtime_install(tmp_path: Path, monkeypatch, binary: str, version: str, sums: str):
-    """Cache GET misses with 403; the upstream serves the release archive; the
-    release's SHA256SUMS file is ``sums``: a matching entry, a wrong hash, no
-    entry for this archive, or no file at all (404)."""
+def _run_runtime_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary: str, version: str, sums: str, *, hit: bool = False
+):
+    """Serve the archive from cache or upstream, and SHA256SUMS from the release."""
     archive = _runtime_archive(tmp_path, binary)
     release = runtime_release(binary, version)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
@@ -213,6 +207,10 @@ def _run_runtime_install(tmp_path: Path, monkeypatch, binary: str, version: str,
         if sums == "missing_file"
         else f'cp "{sums_file}" "$out"'
     )
+    cache_answer = (
+        f'cp "{archive}" "$out"; printf 200'
+        if hit else '''printf '%s' '<Error><Code>AccessDenied</Code></Error>' > "$out"; printf 403'''
+    )
     calls = tmp_path / "curl-calls.log"
     curl = tmp_path / "curl"
     curl.write_text(f'''#!/usr/bin/env bash
@@ -228,7 +226,7 @@ done
 echo "$url" >> "{calls}"
 case "$url" in
   https://cache-put/*) : > "$out"; printf 200 ;;
-  https://cache/*) printf '%s' '<Error><Code>AccessDenied</Code></Error>' > "$out"; printf 403 ;;
+  https://cache/*) {cache_answer} ;;
   https://upstream/*) cp "{archive}" "$out" ;;
   {release.sums_url}) {sums_answer} ;;
   *) exit 99 ;;
@@ -241,26 +239,32 @@ esac
     monkeypatch.setenv(f"CACHE_PUT_URL_{name}", f"https://cache-put/{binary}")
     monkeypatch.setenv(f"UPSTREAM_URL_{name}", f"https://upstream/{binary}")
     script = "set -euo pipefail\n" + S3_CURL_HELPER + "\n" + render_installer(binary, version, "lambda")
+    script = script.replace(bin_dir("lambda"), str(tmp_path / "bin"))
     completed = subprocess.run(["bash", "-c", script], text=True, capture_output=True, check=False)
     return completed, calls.read_text().splitlines(), release
 
 
 @pytest.mark.parametrize(("binary", "version"), RUNTIMES)
-def test_runtime_installs_once_its_release_checksum_file_matches(tmp_path, monkeypatch, binary, version):
-    completed, calls, release = _run_runtime_install(tmp_path, monkeypatch, binary, version, "match")
+@pytest.mark.parametrize("hit", [False, True])
+def test_runtime_installs_once_its_release_checksum_file_matches(tmp_path, monkeypatch, binary, version, hit):
+    completed, calls, release = _run_runtime_install(tmp_path, monkeypatch, binary, version, "match", hit=hit)
 
     assert completed.returncode == 0, completed.stderr
-    assert calls == [
-        f"https://cache/{binary}",
-        f"https://upstream/{binary}",
-        release.sums_url,
-        f"https://cache-put/{binary}",
-    ]
-    installed = subprocess.run([f"/tmp/lambda/bin/{binary}"], text=True, capture_output=True, check=True)
+    if hit:
+        assert calls == [f"https://cache/{binary}", release.sums_url]
+    else:
+        assert calls == [
+            f"https://cache/{binary}",
+            f"https://upstream/{binary}",
+            release.sums_url,
+            f"https://cache-put/{binary}",
+        ]
+    installed = subprocess.run([tmp_path / "bin" / binary], text=True, capture_output=True, check=True)
     assert installed.stdout.strip() == binary
 
 
 @pytest.mark.parametrize(("binary", "version"), RUNTIMES)
+@pytest.mark.parametrize("hit", [False, True])
 @pytest.mark.parametrize(
     ("sums", "returncode", "message"),
     [
@@ -270,12 +274,13 @@ def test_runtime_installs_once_its_release_checksum_file_matches(tmp_path, monke
     ],
 )
 def test_runtime_install_fails_loud_without_a_matching_checksum(
-    tmp_path, monkeypatch, binary, version, sums, returncode, message
+    tmp_path, monkeypatch, binary, version, sums, returncode, message, hit
 ):
-    completed, calls, _release = _run_runtime_install(tmp_path, monkeypatch, binary, version, sums)
+    completed, calls, _release = _run_runtime_install(tmp_path, monkeypatch, binary, version, sums, hit=hit)
 
     assert completed.returncode == returncode
     assert message in completed.stdout + completed.stderr
+    assert not (tmp_path / "bin" / binary).exists()
     assert not [call for call in calls if call.startswith("https://cache-put/")], "an unverified archive is never cached"
 
 
