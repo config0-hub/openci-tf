@@ -79,6 +79,18 @@ def _plan_action_for_mutation(action: str) -> str:
     raise ValueError(f"unsupported mutation action: {action}")
 
 
+def pinned_plan_has_rules(
+    *, repo_name: str, pr_number: int, run_id: str, folder: str, mutation_action: str,
+) -> bool:
+    """Check for removed rules on the pinned run, independent of the current PR pointer."""
+    key = manifest_key(
+        repo_name, run_id, folder, pr_number=pr_number,
+        pointer_type=pointer_type_for_action(_plan_action_for_mutation(mutation_action)),
+    )
+    manifest = get_bounded_json(os.environ["TMP_BUCKET_NAME"], key, MAX_MANIFEST_BYTES)
+    return manifest is not None and "rules_tree" in manifest
+
+
 def _plan_artifact_name(action: str) -> str:
     if action == "apply":
         return "plan.tfplan"

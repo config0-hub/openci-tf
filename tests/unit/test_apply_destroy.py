@@ -428,8 +428,11 @@ def test_execution_history_is_paginated_and_never_truncated(monkeypatch):
         s3.list_execution_prefixes("tmp", "pr/", max_scan=1)
 
 
-@pytest.mark.parametrize(("mutation", "pointer"), [("apply", True), ("apply", False), ("destroy", True)])
-def test_checked_plan_and_token_refuse_newer_denial_even_when_index_is_stale(monkeypatch, mutation, pointer):
+@pytest.mark.parametrize(("mutation", "pointer", "scenario"), [
+    ("apply", True, "newer_denial"), ("apply", False, "newer_denial"), ("destroy", True, "newer_denial"),
+    ("apply", True, "unchecked_replan"), ("apply", True, "checked_replan"),
+])
+def test_intent_and_confirmation_after_same_head_plan(monkeypatch, mutation, pointer, scenario):
     from src.domain.engine import checks, run_artifact_layout
     from src.domain.engine.artifact_paths import build_folder_artifact_keys_for_run, serialize_execution_pointer
     from src.domain.intent import plan_lookup
@@ -443,7 +446,10 @@ def test_checked_plan_and_token_refuse_newer_denial_even_when_index_is_stale(mon
     head = "a" * 40
     old, newer = "9.aaaaaaaa", "10.bbbbbbbb"
     trusted = {"rules_commit": "b" * 40, "rules_tree": "c" * 40}
+    if scenario == "unchecked_replan":
+        trusted = {"rules_commit": None, "rules_tree": None}
     current = dict(trusted)
+    pointer_run = old
     runs, folders, objects, manifests = {}, {}, {}, {}
     for name, value in (("TMP_BUCKET_NAME", "tmp"), ("DONE_BUCKET_NAME", "done"),
                         ("PACKAGE_BUCKET_NAME", "pkg"), ("RUN_REGISTRY_TABLE_NAME", "registry")):
@@ -451,7 +457,11 @@ def test_checked_plan_and_token_refuse_newer_denial_even_when_index_is_stale(mon
     monkeypatch.setattr(run_artifact_layout, "get_run", runs.get)
     monkeypatch.setattr(collect, "publish_execution_pointer", lambda **kw: None)
     monkeypatch.setattr(collect, "put_json_create_only", lambda _, key, manifest: manifests.update({key: manifest}))
-    monkeypatch.setattr(collect, "put_folder_attempt", lambda **kw: folders.update({kw["run_id"]: kw}))
+    def save_folder(**kw):
+        if kw["checks"] is None:
+            del kw["checks"]  # The registry omits checks for an unchecked plan.
+        folders[kw["run_id"]] = kw
+    monkeypatch.setattr(collect, "put_folder_attempt", save_folder)
     monkeypatch.setattr(plan_lookup, "get_folder_record", lambda run, _: folders.get(run))
     monkeypatch.setattr(plan_lookup, "get_run", runs.get)
     monkeypatch.setattr(plan_lookup, "get_bounded_json", lambda _, key, limit: manifests.get(key))
@@ -459,7 +469,7 @@ def test_checked_plan_and_token_refuse_newer_denial_even_when_index_is_stale(mon
     monkeypatch.setattr(plan_lookup, "list_execution_prefixes", lambda *_, **kw: tuple(runs))
     def read(bucket, key, max_bytes):
         if key.endswith(".env"):
-            return serialize_execution_pointer(old) if pointer else None
+            return serialize_execution_pointer(pointer_run) if pointer else None
         return objects.get(key)
     def info(bucket, key):
         body = objects[key]
@@ -485,7 +495,9 @@ def test_checked_plan_and_token_refuse_newer_denial_even_when_index_is_stale(mon
         objects[meta["plan_s3_uri"].removeprefix("s3://tmp/")] = b"x"
         findings = [{"name": "owner", "message": "Set the Owner tag.", "status": decision}]
         raw = json.dumps({"result": [{"expressions": [{"value": findings}]}]}).encode()
-        objects[keys.checks_json] = checks.build_plan_checks(raw, metadata=meta, **trusted)
+        if trusted["rules_tree"] is not None:
+            objects[keys.checks_json] = checks.build_plan_checks(raw, metadata=meta, **trusted)
+        monkeypatch.setattr(collect, "get_bounded_json", lambda *_: meta)
         monkeypatch.setattr(s3, "get_bounded_json", lambda *_: meta)
         monkeypatch.setattr(collect, "head_object", lambda bucket, key: info(bucket, key) if key in objects else default_head(bucket, key))
         monkeypatch.setattr(collect, "get_object_bytes", default_read)
@@ -523,6 +535,19 @@ def test_checked_plan_and_token_refuse_newer_denial_even_when_index_is_stale(mon
     def confirm():
         return confirm_intent(**args, token=record.token, repo_name=repo,
                               settings={"git_url": "https://github.com/o/r", "ssm_openci_tf_github_token": "/token"})
+    if scenario in {"unchecked_replan", "checked_replan"}:
+        assert commit(newer, "warn")["succeeded"]
+        pointer_run = newer
+        failures, confirmed = confirm()
+        if scenario == "unchecked_replan":
+            assert not failures and confirmed["folder_pins"][folder]["source_run_id"] == old
+            used.assert_called_once()
+        else:
+            assert failures and confirmed is None
+            used.assert_not_called()
+        assert request()[1]["source_run_id"] == newer
+        return
+
     current["rules_commit"] = "d" * 40  # unrelated default-branch commit
     assert confirm()[1]["source_plan_run_id"] == old
     assert confirm()[1] is None and used.call_count == 1
@@ -2769,9 +2794,10 @@ def test_confirm_handler_records_pipeline_metadata_when_registry_enabled(monkeyp
 def test_confirm_intent_carries_the_intents_frozen_account_binding(monkeypatch):
     monkeypatch.setattr("src.services.intent.confirm.get_github_token", lambda _: "token")
     monkeypatch.setattr("src.services.intent.confirm.resolve_rules", lambda *_, **__: (None, None))
-    monkeypatch.setattr("src.services.intent.confirm.find_newest_fresh_plan_run", lambda **_: PlanLookupResult(
-        match={"run_id": "run1", "plan_sha256": "b" * 64, "plan_artifact_name": "plan.tfplan"},
-    ))
+    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
+    monkeypatch.setattr("src.domain.intent.plan_lookup.get_bounded_json", lambda *_: {
+        "entries": [{"name": "plan.tfplan", "expires_at": "2000-01-01T00:00:00Z"}],
+    })
     frozen_binding = {
         "account_id": "123456789012",
         "readonly_role_name": "openci-tf-executor-readonly",
@@ -2784,13 +2810,13 @@ def test_confirm_intent_carries_the_intents_frozen_account_binding(monkeypatch):
         trigger_id="t",
         pr_number=1,
         action="apply",
-        source_run_id="run1",
+        source_run_id="9.aaaaaaaa",
         folders=("infra/vpc",),
         commit_hash="a" * 40,
         folder_pins=(
             FolderPlanPin(
                 "infra/vpc",
-                "run1",
+                "9.aaaaaaaa",
                 "b" * 64,
                 "plan.tfplan",
                 "123456789012",
