@@ -433,7 +433,7 @@ def _upstream_url_registration(upstream_urls: dict[str, str]) -> SimpleNamespace
     )
 
 
-@pytest.mark.parametrize("key", ["tfsec:9.9.9", "tofu:1.9.0", "tofu:latest", "tofu"])
+@pytest.mark.parametrize("key", ["tfsec:9.9.9", "opa:1.23.1", "tofu:1.9.0", "tofu:latest", "tofu"])
 def test_register_repo_rejects_unpinned_tool_and_malformed_runtime_keys(key):
     module = _register_module()
     args = _upstream_url_registration({key: "https://example.com/x.tar.gz"})
@@ -441,9 +441,10 @@ def test_register_repo_rejects_unpinned_tool_and_malformed_runtime_keys(key):
         module.apply_repo_settings(object(), args, "/openci-tf/install/openci-tf/webhook_secret")
 
 
-def test_register_repo_accepts_runtime_keys_outside_the_old_pinned_list():
+def test_register_repo_accepts_pinned_opa_and_runtime_keys_outside_the_old_pinned_list():
     module = _register_module()
     urls = {
+        "opa:1.23.2": "https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_linux_amd64_static",
         "tofu:1.11.14": "https://github.com/opentofu/opentofu/releases/download/v1.11.14/tofu_1.11.14_linux_amd64.tar.gz",
         "terraform:1.11.4": "https://releases.hashicorp.com/terraform/1.11.4/terraform_1.11.4_linux_amd64.zip",
     }

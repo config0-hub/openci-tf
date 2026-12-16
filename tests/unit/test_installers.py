@@ -9,7 +9,11 @@ from pathlib import Path
 import pytest
 
 from src.domain.cmd_builder.installers import (
+    OPA_INSTALLER,
+    PINNED_INSTALLERS,
     PINNED_UPSTREAM_URLS,
+    PinnedInstaller,
+    bin_dir,
     cache_key,
     env_suffix,
     render_installer,
@@ -87,7 +91,45 @@ def test_runtime_downloads_name_the_release_archive_and_its_checksum_file():
 
 
 def test_only_the_scan_tools_stay_pinned():
-    assert set(PINNED_UPSTREAM_URLS) == {"tfsec:1.28.10", "infracost:0.10.39"}
+    assert set(PINNED_UPSTREAM_URLS) == {"tfsec:1.28.10", "infracost:0.10.39", "opa:1.23.2"}
+
+
+@pytest.mark.parametrize("target", ["codebuild", "lambda"])
+@pytest.mark.parametrize("hit", [False, True])
+def test_opa_raw_binary_verified_before_install_or_cache_put(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str, hit: bool
+) -> None:
+    pin = require_pinned_installer(*OPA_INSTALLER)
+    assert pin.url.endswith("/v1.23.2/opa_linux_amd64_static")
+    assert pin.sha256 == "287fd4055e516c612d6beaf04d29413cdea2c3bcbac57d8e0b385f83ec025c5b"
+    binary = tmp_path / "download"
+    binary.write_bytes(b"raw executable")
+    digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+    monkeypatch.setitem(PINNED_INSTALLERS, OPA_INSTALLER, PinnedInstaller(pin.url, digest))
+    directory = tmp_path / "bin"
+    script = render_installer(*OPA_INSTALLER, target).replace(bin_dir(target), str(directory))
+    prefix = f'''set -euo pipefail
+s3_curl() {{
+  if [ "$1" = - ]; then cp "$5" "{tmp_path}/cached"; return; fi
+  {"cp " + str(binary) + ' "$1"' if hit else "return 22"}
+}}
+curl() {{ cp "{binary}" "${{@: -1}}"; }}
+CACHE_GET_URL_OPA_1_23_2=get
+CACHE_PUT_URL_OPA_1_23_2=put
+UPSTREAM_URL_OPA_1_23_2=upstream
+'''
+    subprocess.run(["bash", "-c", prefix + script], check=True)
+    installed = directory / "opa"
+    assert installed.read_bytes() == binary.read_bytes()
+    assert installed.stat().st_mode & 0o111
+    cached = tmp_path / "cached"
+    assert cached.exists() is not hit
+    installed.unlink()
+    cached.unlink(missing_ok=True)
+    binary.write_bytes(b"wrong executable")
+    failed = subprocess.run(["bash", "-c", prefix + script], capture_output=True)
+    assert failed.returncode and b"FAILED" in failed.stdout
+    assert not installed.exists() and not cached.exists()
 
 
 def test_unpinned_installer_is_rejected_clearly():

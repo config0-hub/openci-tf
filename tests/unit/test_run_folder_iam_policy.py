@@ -54,6 +54,8 @@ def test_prepare_package_cache_get_put_allows_pinned_installer_keys():
     assert "local.installer_cache_objects" in block
     assert "local.package_root_zip_objects" in block
     assert '["tofu", "1.10.6"]' in _IAM_TF
+    assert '["opa", "1.23.2"]' in _IAM_TF
+    assert '/cache/opa/*' not in _IAM_TF
     assert "${var.tmp_bucket_arn}/openci-tf/*" in block
     assert '"${var.tmp_bucket_arn}/*"' not in block
     assert '"s3:GetObject"], Resource = "${var.tmp_bucket_arn}/*"' not in block
