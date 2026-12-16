@@ -34,6 +34,7 @@ _ARTIFACT_CONTENT_TYPES: dict[str, str] = {
     "destroy.plan.tfplan.sha256": "text/plain",
     "destroy-plan-metadata.json": "application/json",
     "drift.json": "application/json",
+    "checks.json": "application/json",
     "tfsec.json": "application/json",
     "tfsec.output": "text/plain",
     "infracost.json": "application/json",

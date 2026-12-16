@@ -14,6 +14,7 @@ from tests.helpers.rendered_run_folder_asl import load_rendered_run_folder_defin
 
 def _state(*, action: str = "plan", attempt: int = 0) -> dict:
     state = {
+        "rules_commit": None, "rules_tree": None,
         "run_id": "r" * 32,
         "folder": "infra/a",
         "action": action,

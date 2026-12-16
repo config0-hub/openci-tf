@@ -227,6 +227,7 @@ def test_collect_on_scoped_objects_creates_scoped_manifest_and_plan_env(monkeypa
   )
   collected = collect.handler(
       {
+          "rules_commit": None, "rules_tree": None,
           "exec_id": exec_id,
           "succeeded": True,
           "steps": [],
@@ -388,6 +389,7 @@ def test_write_failure_manifest_uses_scoped_layout_for_pr_runs(monkeypatch):
   )
   summary = write_failure_manifest.handler(
       {
+          "rules_commit": None, "rules_tree": None,
           "run_id": run_id,
           "folder": folder,
           "action": "plan",

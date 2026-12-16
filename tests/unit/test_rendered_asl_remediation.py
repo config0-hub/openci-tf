@@ -601,6 +601,7 @@ def test_credential_retry_registry_only_skips_canonical_manifest_before_attempt_
     )
 
     retry_event = {
+        "rules_commit": None, "rules_tree": None,
         "run_id": run_id,
         "folder": folder,
         "action": "plan",
@@ -662,6 +663,7 @@ def test_credential_retry_registry_only_skips_canonical_manifest_before_attempt_
     monkeypatch.setattr(collect, "get_bounded_json", fake_get_bounded_json)
     summary = collect.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "exec_id": exec_id_attempt1,
             "attempt": 1,
             "succeeded": True,

@@ -207,6 +207,7 @@ def test_maximum_collect_output_reaches_renderer_with_plan_pointer(monkeypatch):
     monkeypatch.setattr(collect, "put_json_create_only", lambda *_args, **_kwargs: "v1")
     summary = collect.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "exec_id": exec_id,
             "attempt": 0,
             "deadline_at": "2999-01-01T00:00:00Z",
@@ -308,6 +309,7 @@ def test_committed_success_failure_writer_preserves_plan_metadata_pointer(monkey
     )
     summary = write_failure_manifest.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "run_id": run,
             "folder": folder,
             "action": "plan",

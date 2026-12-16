@@ -254,6 +254,7 @@ def test_pr_plan_collect_to_apply_presign_uses_scoped_plan_key(monkeypatch):
     )
     collected = collect.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "exec_id": exec_id,
             "succeeded": True,
             "steps": [],

@@ -209,6 +209,7 @@ def test_focused_collect_handler_passes_pipeline_plan_focus(monkeypatch):
     monkeypatch.setattr(collect, "put_json_create_only", lambda *_args, **_kwargs: "v1")
     collect.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "exec_id": "1788119366426.7e34ddd6",
             "attempt": 0,
             "succeeded": True,
@@ -284,6 +285,25 @@ def test_focused_plan_failure_manifest_allows_plan_only_partial_entries():
     ]
     manifest["manifest_sha256"] = _canonical_manifest_digest(manifest)
     validate_manifest_schema(manifest, execution_id="run.infra.0")
+
+
+def test_checks_entry_requires_rules_and_the_exact_folder_uri():
+    manifest = build_failure_manifest(
+        execution_id="run.infra.0", tmp_bucket="tmp", done_bucket="done", package_bucket="pkg",
+        action="plan_destroy", failure_reason="Denied", run_id="run", repo_name="org/repo",
+        commit_hash="a" * 40, account_id="998038917735", folder="infra/a", attempt=0,
+        generated_at_source=datetime(2026, 1, 1, tzinfo=timezone.utc), pin=("b" * 40, "c" * 40),
+        check_entry={"name": "checks.json", "s3_uri": "s3://tmp/openci-tf/org/repo/run/infra/a/checks.json",
+                     "content_type": "application/json", "size": 512, "checksum": "a" * 64,
+                     "expires_at": "2099-01-01T00:00:00Z"},
+    )
+    validate_manifest_schema(manifest)
+    unchecked = {k: v for k, v in manifest.items() if not k.startswith("rules_")}
+    with pytest.raises(ValueError, match="unexpected entries"):
+        validate_manifest_schema(unchecked)
+    manifest["entries"][0]["s3_uri"] = "s3://tmp/other/checks.json"
+    with pytest.raises(ValueError, match="exact binding URI"):
+        validate_manifest_schema(manifest)
 
 
 def test_collect_asl_passes_pipeline_plan_focus():

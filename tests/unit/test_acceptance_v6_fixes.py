@@ -258,6 +258,7 @@ def test_collect_rejects_wrong_existing_physical_bucket(bucket_field: str, patte
     with pytest.raises(ValueError, match=pattern):
         collect.handler(
             {
+                "rules_commit": None, "rules_tree": None,
                 "exec_id": exec_id,
                 "attempt": 0,
                 "succeeded": False,
@@ -305,6 +306,7 @@ def test_collect_rejects_oversized_existing_manifest(monkeypatch):
     with pytest.raises(ValueError, match=str(MAX_MANIFEST_BYTES)):
         collect.handler(
             {
+                "rules_commit": None, "rules_tree": None,
                 "exec_id": exec_id,
                 "attempt": 0,
                 "succeeded": True,

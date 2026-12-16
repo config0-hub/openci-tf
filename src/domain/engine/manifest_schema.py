@@ -12,9 +12,12 @@ from src.domain.engine.artifact_limits import (
     MAX_RAW_ARTIFACT_BYTES,
 )
 
+from src.domain.engine.checks import MAX_CHECKS_JSON_BYTES
+
 _MAX_MANIFEST_ENTRIES = 64
 _ALLOWED_ENTRY_NAMES = frozenset(
     {
+        "checks.json",
         "init.out",
         "validate.out",
         "tf/plan.out",
@@ -62,9 +65,12 @@ _ALLOWED_TOP_LEVEL_KEYS = frozenset(
         "pr_number",
         "pointer_type",
         "pipeline_plan_focus",
+        "rules_commit",
+        "rules_tree",
     }
 )
 _TEXT_ARTIFACTS = {
+    "checks.json": "application/json",
     "init.out": "text/plain",
     "validate.out": "text/plain",
     "tf/plan.out": "text/plain",
@@ -201,6 +207,7 @@ _PACKAGE_CONTENT_TYPES = frozenset({"application/octet-stream", "application/zip
 # The unmodified engine writes done JSON via put_object without ContentType; S3 stores binary/octet-stream.
 _DONE_CONTENT_TYPES = frozenset({"binary/octet-stream", "application/octet-stream"})
 _ENTRY_MAX_BYTES: dict[str, int] = {
+    "checks.json": MAX_CHECKS_JSON_BYTES,
     "init.out": MAX_RAW_ARTIFACT_BYTES,
     "validate.out": MAX_RAW_ARTIFACT_BYTES,
     "tf/plan.out": MAX_RAW_ARTIFACT_BYTES,
@@ -225,6 +232,7 @@ _ENTRY_MAX_BYTES: dict[str, int] = {
 # Per-name minimum byte sizes for schema validation. Text logs may be empty; JSON reports
 # require at least two bytes; transfer objects and plan artifacts must be non-empty.
 _ENTRY_MIN_BYTES: dict[str, int] = {
+    "checks.json": 2,
     "init.out": 0,
     "validate.out": 0,
     "tf/plan.out": 0,

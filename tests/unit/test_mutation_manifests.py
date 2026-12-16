@@ -144,6 +144,7 @@ def test_collect_passes_source_plan_run_id(monkeypatch):
     monkeypatch.setattr(collect, "put_folder_attempt", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "validate_outer_child_output", lambda *_args, **_kwargs: None)
     event = {
+        "rules_commit": None, "rules_tree": None,
         "exec_id": "run.infra.0",
         "attempt": 0,
         "succeeded": True,

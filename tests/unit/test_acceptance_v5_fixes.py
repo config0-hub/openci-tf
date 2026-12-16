@@ -150,6 +150,7 @@ def test_collect_rejects_wrong_existing_execution_id(monkeypatch):
     with pytest.raises(ValueError, match="execution_id mismatch"):
         collect.handler(
             {
+                "rules_commit": None, "rules_tree": None,
                 "exec_id": exec_id,
                 "attempt": 0,
                 "succeeded": False,
@@ -206,6 +207,7 @@ def test_collect_missing_artifact_names_step_exit_code_and_output_tail(monkeypat
     with pytest.raises(ValueError) as raised:
         collect.handler(
             {
+                "rules_commit": None, "rules_tree": None,
                 "exec_id": exec_id,
                 "attempt": 0,
                 "succeeded": True,
@@ -271,6 +273,7 @@ def test_collect_rejects_mismatched_existing_binding(field: str, value: object, 
     monkeypatch.setattr(collect, "put_json_create_only", lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("exists")))
     monkeypatch.setattr(collect, "get_bounded_json", lambda *_args, **_kwargs: committed)
     event = {
+        "rules_commit": None, "rules_tree": None,
         "exec_id": exec_id,
         "attempt": 0,
         "succeeded": False,

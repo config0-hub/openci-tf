@@ -256,6 +256,7 @@ def test_maximum_canonical_installation_collect_and_reconciliation_share_schema(
     monkeypatch.setattr(collect, "put_json_create_only", lambda *_args, **_kwargs: "v1")
     collect_summary = collect.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "exec_id": exec_id,
             "attempt": 0,
             "succeeded": True,
@@ -311,6 +312,7 @@ def test_maximum_canonical_installation_collect_and_reconciliation_share_schema(
     )
     reconciled = write_failure_manifest.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "run_id": run,
             "folder": folder,
             "action": "plan",

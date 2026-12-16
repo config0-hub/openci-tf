@@ -1,5 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Config0, Inc.
 # SPDX-License-Identifier: AGPL-3.0-or-later
+import hashlib
+import json
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -18,7 +21,12 @@ from src.domain.engine.artifact_paths import (
     manifest_key,
     pr_pointer_key,
 )
+from src.domain.engine import checks, run_artifact_layout
+from src.domain.engine.artifact_limits import MAX_OUTER_MAP_AGGREGATE_OUTCOMES_BYTES
+from src.domain.engine.manifest import validate_manifest_schema
 from src.domain.engine.prepare import prepare_and_submit
+from src.platform.aws import s3
+from src.services.run_folder import write_failure_manifest
 from src.domain.engine.result import ExecutionResult, parse_result
 from src.domain.formatters.artifacts import folder_comment
 from src.services.run_folder import collect, poll_done
@@ -28,6 +36,73 @@ from tests.helpers.rendered_run_folder_asl import load_rendered_run_folder_defin
 from tests.unit.manifest_fixtures import complete_plan_object_mocks
 
 _PREPARE_BINDING = {**frozen_account_fields(hub_account_id=HUB_ACCOUNT_ID), "rules_commit": None, "rules_tree": None}
+
+
+@pytest.mark.parametrize(("status", "engine_ok"), [
+    ("warn", True), ("deny", False), ("deny", True), ("error", False),
+    ("missing", True), ("malformed", True), ("swapped", True),
+])
+def test_checked_collect_commits_only_bound_evidence_and_replays_the_winner(
+    monkeypatch: pytest.MonkeyPatch, status: str, engine_ok: bool,
+) -> None:
+    for name, value in (("TMP_BUCKET_NAME", "tmp"), ("DONE_BUCKET_NAME", "done"),
+                        ("PACKAGE_BUCKET_NAME", "pkg"), ("RUN_REGISTRY_TABLE_NAME", "registry")):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(run_artifact_layout, "get_run", lambda _: {"notification_target": {"type": "github_pr", "pr_number": 7}})
+    dims = dict(repo_name="org/repo", run_id="1788119366426.7e34ddd6", commit_hash="a" * 40,
+                account_id="998038917735", folder="infra/a", attempt=0)
+    exec_id = "run.0123456789ab.0"
+    metadata, head, read = complete_plan_object_mocks(
+        execution_id=exec_id, **dims, last_modified=datetime.now(timezone.utc), pr_number=7, pointer_type="plan",
+    )
+    pin = dict(rules_commit="b" * 40, rules_tree="c" * 40)
+    findings = [{"name": "owner", "message": "Set the Owner tag.", "status": status}]
+    raw = json.dumps({"result": [{"expressions": [{"value": findings}]}]}).encode()
+    body = checks.build_plan_checks(raw, metadata=metadata, **pin)
+    if status == "missing":
+        body = None
+    elif status == "malformed":
+        body = b'{"PRIVATE_SENTINEL"'
+    elif status == "swapped":
+        body = checks.build_plan_checks(raw, metadata={**metadata, "folder": "infra/b"}, **pin)
+    def read_bytes(bucket, key, limit):
+        return body if key.endswith("checks.json") else read(bucket, key, limit)
+    def head_object(bucket, key):
+        if key.endswith("checks.json"):
+            if body is None:
+                return None
+            return {**head(bucket, key), "content_length": len(body), "checksum_sha256": hashlib.sha256(body).hexdigest()}
+        return head(bucket, key)
+    monkeypatch.setattr(s3, "get_bounded_json", lambda *_: metadata)
+    monkeypatch.setattr(s3, "get_object_bytes", read_bytes)
+    monkeypatch.setattr(s3, "head_object", head_object)
+    monkeypatch.setattr(collect, "head_object", head_object)
+    monkeypatch.setattr(collect, "get_object_bytes", read_bytes)
+    publish = Mock()
+    monkeypatch.setattr(collect, "publish_execution_pointer", publish)
+    writes, manifests = [], []
+    def create(bucket, key, manifest):
+        if manifests:
+            raise ValueError("already committed")
+        manifests.append(manifest)
+    for module in (collect, write_failure_manifest):
+        monkeypatch.setattr(module, "put_json_create_only", create)
+        monkeypatch.setattr(module, "get_bounded_json", lambda *_: manifests[0])
+        monkeypatch.setattr(module, "put_folder_attempt", lambda **kw: writes.append(kw))
+    event = dict(**dims, **pin, action="plan", pipeline_plan_focus=True, exec_id=exec_id,
+                 submitted_at=1_700_000_000.0, succeeded=engine_ok, pointers={"plan_metadata": metadata["metadata_s3_uri"]})
+    summary = collect.handler(event, None)
+    validate_manifest_schema(manifests[0], pr_number=7, pointer_type="plan")
+    assert summary["succeeded"] == (status == "warn") == publish.called
+    assert "checks" not in summary and "PRIVATE_SENTINEL" not in json.dumps([writes, manifests, summary])
+    assert len(json.dumps([summary] * 50).encode()) <= MAX_OUTER_MAP_AGGREGATE_OUTCOMES_BYTES
+    assert writes[0]["checks"][0]["status"] == (status if status in {"warn", "deny"} else "error")
+    names = {e["name"] for e in manifests[0]["entries"]}
+    assert ("checks.json" in names) == (status not in {"missing", "malformed", "swapped"})
+    assert ("plan.tfplan" in names) == (status == "warn")
+    assert collect.handler({**event, "succeeded": False, "error": "late failure"}, None)["succeeded"] == summary["succeeded"]
+    assert write_failure_manifest.handler(event, None)["succeeded"] == summary["succeeded"]
+    assert len(writes) == 3 and all(row["checks"] == writes[0]["checks"] for row in writes)
 
 
 def _artifact_head_meta(key: str, *, last_modified, body_size: int = 1) -> dict:
@@ -569,6 +644,7 @@ def test_state_machine_follows_rendered_retry_transitions(monkeypatch, tmp_path)
         == retry_result["plan_metadata_uri"]
     )
     collect_input = {
+        "rules_commit": state["rules_commit"], "rules_tree": state["rules_tree"],
         **{
             key: state["result"][key]
             for key in ("exec_id", "attempt", "succeeded", "steps", "error", "pointers")
@@ -697,6 +773,7 @@ def test_collect_publishes_plan_pointer_when_pr_context_exists(monkeypatch):
     )
     collected = collect.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "exec_id": exec_id,
             "succeeded": True,
             "steps": [],
@@ -852,6 +929,7 @@ def test_collect_output_is_bounded_and_keeps_pointers_only(monkeypatch):
     )
     output = collect.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "exec_id": "run",
             "succeeded": False,
             "error": "failed",
@@ -949,6 +1027,7 @@ def test_collect_passes_credential_expiry_from_poll_shape_to_renderer(monkeypatc
         2026, 8, 10, tzinfo=__import__("datetime").timezone.utc
     )
     poll_done_result = {
+        "rules_commit": None, "rules_tree": None,
         "exec_id": "run",
         "succeeded": False,
         "credential_expired": True,
@@ -1012,6 +1091,7 @@ def test_write_failure_manifest_persists_registry_and_returns_bounded_summary(
     )
     summary = write_failure_manifest.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "run_id": "run123",
             "folder": "infra/a",
             "action": "plan",

@@ -163,6 +163,7 @@ def put_folder_attempt(
     deadline_at: str | None = None,
     drift_detected: bool | None = None,
     step_index: int = 1,
+    checks: list[dict[str, str]] | None = None,
 ) -> None:
     if drift_detected is not None and type(drift_detected) is not bool:
         raise ValueError("drift_detected must be a boolean")
@@ -224,6 +225,14 @@ def put_folder_attempt(
     if drift_detected is not None:
         summary_expression += ", drift_detected = :drift_detected"
         summary_values[":drift_detected"] = drift_detected
+    if checks is not None:
+        if not checks:
+            raise ValueError("plan checks cannot be empty")
+        item["checks"] = checks
+        summary_expression += ", #checks = :checks"
+        summary_values[":checks"] = checks
+    else:
+        summary_expression += " REMOVE #checks"
     summary_condition = (
         "attribute_not_exists(#attempt) OR ("
         ":attempt > #attempt OR "
@@ -251,6 +260,7 @@ def put_folder_attempt(
                         "UpdateExpression": summary_expression,
                         "ConditionExpression": summary_condition,
                         "ExpressionAttributeNames": {
+                            "#checks": "checks",
                             "#attempt": "attempt",
                             "#status": "status",
                         },
@@ -354,6 +364,7 @@ def put_folder_record(
     deadline_at: str | None = None,
     drift_detected: bool | None = None,
     step_index: int = 1,
+    checks: list[dict[str, str]] | None = None,
 ) -> None:
     if attempt >= MAX_ATTEMPTS_PER_FOLDER:
         raise RunRegistryError("folder attempt history exceeds bound")
@@ -370,7 +381,7 @@ def put_folder_record(
         deadline_at=deadline_at,
         drift_detected=drift_detected,
         step_index=step_index,
-
+        checks=checks,
     )
 
 
@@ -402,7 +413,7 @@ def list_folder_records(run_id: str, *, max_items: int = 100) -> list[dict[str, 
 def get_folder_record(run_id: str, folder: str) -> dict[str, Any] | None:
     item = _normalize(
         _shared._table()
-        .get_item(Key={"pk": run_pk(run_id), "sk": folder_summary_sk(folder)})
+        .get_item(Key={"pk": run_pk(run_id), "sk": folder_summary_sk(folder)}, ConsistentRead=True)
         .get("Item")
     )
     if not item or is_expired(item):

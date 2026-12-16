@@ -728,6 +728,7 @@ def test_malformed_marker_failure_writer_emits_single_item(monkeypatch):
     )
     summary = write_failure_manifest.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "run_id": "run123",
             "folder": "infra/a",
             "action": "plan",
