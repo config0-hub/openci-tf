@@ -28,7 +28,7 @@ from tests.helpers.frozen_account import HUB_ACCOUNT_ID, apply_prepare_handler_e
 
 _SENTINEL = "FAKE_SENTINEL_TOKEN_VALUE"
 _VALID_PATH = "/openci-tf/env/github/example-org/private-module-repo"
-_PREPARE_BINDING = frozen_account_fields()
+_PREPARE_BINDING = {**frozen_account_fields(), "rules_commit": None, "rules_tree": None}
 
 
 def _mock_prepare_hub_account(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -27,7 +27,7 @@ from tests.helpers.frozen_account import HUB_ACCOUNT_ID, apply_prepare_handler_e
 from tests.helpers.rendered_run_folder_asl import load_rendered_run_folder_definition
 from tests.unit.manifest_fixtures import complete_plan_object_mocks
 
-_PREPARE_BINDING = frozen_account_fields(hub_account_id=HUB_ACCOUNT_ID)
+_PREPARE_BINDING = {**frozen_account_fields(hub_account_id=HUB_ACCOUNT_ID), "rules_commit": None, "rules_tree": None}
 
 
 def _artifact_head_meta(key: str, *, last_modified, body_size: int = 1) -> dict:
@@ -536,6 +536,8 @@ def test_state_machine_follows_rendered_retry_transitions(monkeypatch, tmp_path)
             "commit_hash",
             "ssm_openci_tf_github_token",
             "ssm_infracost_api_key",
+            "rules_commit",
+            "rules_tree",
             "repo_name",
             "account_id",
             "account_binding",

@@ -136,6 +136,8 @@ def test_prepare_presigns_only_pr_scoped_artifact_keys(monkeypatch, tmp_path):
           "git_url": "https://github.com/org/repo.git",
           "commit_hash": "a" * 40,
           "ssm_openci_tf_github_token": "/openci-tf/clone-token/test",
+          "rules_commit": None,
+          "rules_tree": None,
           "repo_name": repo_name,
           **_PREPARE_BINDING,
       },

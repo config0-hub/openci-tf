@@ -51,6 +51,18 @@ def _decode(body: bytes) -> dict[str, Any]:
     return value
 
 
+def rules_pin(state: dict[str, Any]) -> tuple[str, str] | None:
+    """Only an explicit pair of nulls means this run has no rules."""
+    commit, tree = state["rules_commit"], state["rules_tree"]
+    if commit is None and tree is None:
+        return None
+    if not all(isinstance(value, str) and _GIT_ID.fullmatch(value) for value in (commit, tree)):
+        raise ValueError("invalid trusted rules pin")
+    if state["action"] not in ("plan", "report", "plan_destroy"):
+        raise ValueError("checks require a saved plan")
+    return commit, tree
+
+
 def _binding(metadata: dict[str, Any], rules_commit: str, rules_tree: str) -> dict[str, str]:
     binding = {key: metadata.get(key) for key in ("repo", "run_id", "pinned_sha", "account_id", "folder", "action")}
     binding.update(

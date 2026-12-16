@@ -11,7 +11,7 @@ from pathlib import Path
 from src.core.errors import ConfigResolutionError
 
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
-_RESERVED_MEMBER_BASENAMES = frozenset({"openci_tf_run.sh", "secrets.enc.json"})
+_RESERVED_MEMBER_BASENAMES = frozenset({"openci_tf_run.sh", "secrets.enc.json", "openci_tf_checks"})
 
 
 class PackagePathError(ValueError):
@@ -99,13 +99,21 @@ def validate_reserved_package_names(folder: str) -> None:
         pass
 
 
-def build_package(folder: str, destination: str, script: str, encrypted_secrets_path: str) -> str:
+def build_package(
+    folder: str, destination: str, script: str, encrypted_secrets_path: str,
+    check_files: dict[str, bytes] | None = None,
+) -> str:
     root = Path(folder).resolve()
     try:
         with zipfile.ZipFile(destination, "w", zipfile.ZIP_DEFLATED) as archive:
             for path in _iter_packable_files(root):
                 relative = _relative_under_root(root, path)
                 archive.writestr(str(relative), _read_regular_file_bytes(root, path))
+            if check_files:
+                for name, data in check_files.items():
+                    if name != "checks.py" and not (name.endswith(".rego") and name[:-5].isdecimal()):
+                        raise PackagePathError("invalid generated check member")
+                    archive.writestr(f"openci_tf_checks/{name}", data)
             archive.writestr("openci_tf_run.sh", script)
             archive.writestr("secrets.enc.json", _read_regular_file_bytes(root, Path(encrypted_secrets_path), require_under_root=False))
         return destination

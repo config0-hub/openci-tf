@@ -339,6 +339,8 @@ def test_prepare_handler_keeps_engine_acceptance_when_comment_fails(
     result = prepare_and_submit.handler(
         {
             "action": "apply",
+            "rules_commit": None,
+            "rules_tree": None,
             "run_id": "run",
             "folder": "infra/app",
             "budget": 900,

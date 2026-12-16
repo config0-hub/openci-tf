@@ -7,6 +7,7 @@ import shlex
 from dataclasses import dataclass
 
 from src.domain.cmd_builder.installers import (
+    OPA_INSTALLER,
     bin_dir,
     render_installer,
 )
@@ -72,6 +73,7 @@ s3_curl() {
 _GIT_AUTH_SETUP = """
 _on_exit() {
   exit_status=$?
+  if [ "$#" -eq 1 ]; then rm -rf -- "$1"; fi
   if [ -n "${_OPENCI_TF_GIT_ASKPASS:-}" ] && [ -f "${_OPENCI_TF_GIT_ASKPASS}" ]; then
     rm -f "${_OPENCI_TF_GIT_ASKPASS}"
   fi
@@ -295,10 +297,42 @@ class ScriptParams:
     normalize_drift: bool = False
     extra_flags: tuple[str, ...] = ()
     pipeline_plan_focus: bool = False
+    check_digests: tuple[tuple[str, str], ...] = ()
+
+
+def _stage_checks(params: ScriptParams) -> str:
+    """Copy only the generated package members, checking bytes against the script."""
+    if not params.check_digests:
+        return ""
+    return f'''checks_dir="$(mktemp -d /tmp/openci-tf-checks.XXXXXXXX)"
+trap '_on_exit "$checks_dir"' EXIT
+python3() {{ command python3 -I "$@"; }}
+python3 - "$checks_dir" <<'OPENCI_TF_STAGE_CHECKS'
+import hashlib
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+rules = root / "rules"
+rules.mkdir()
+for name, digest in {params.check_digests!r}:
+    source = pathlib.Path("openci_tf_checks") / name
+    if source.is_symlink() or not source.is_file():
+        raise SystemExit("Missing trusted check input")
+    data = source.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise SystemExit("Trusted check input checksum mismatch")
+    destination = root if name == "checks.py" else rules
+    (destination / name).write_bytes(data)
+OPENCI_TF_STAGE_CHECKS'''
 
 
 def _installer_specs(params: ScriptParams) -> tuple[tuple[str, str], ...]:
     specs = ((params.binary, params.binary_version),)
+    if params.check_digests:
+        if params.verb not in {"plan", "report", "plan_destroy"}:
+            raise ValueError("checks require a saved plan")
+        specs += (OPA_INSTALLER,)
     if params.verb in {"plan", "report"} and not params.pipeline_plan_focus:
         return (*specs, ("tfsec", "1.28.10"), ("infracost", "0.10.39"))
     return specs
@@ -421,6 +455,7 @@ upload_artifacts() {{
 }}
 {plan_artifact_helper}
 {_GIT_AUTH_SETUP}
+{_stage_checks(params)}
 {installers}
 export PATH={directory}:$PATH
 cd {workdir}

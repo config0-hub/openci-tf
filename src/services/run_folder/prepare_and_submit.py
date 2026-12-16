@@ -5,10 +5,12 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import re
 import tempfile
+from pathlib import Path
 
 import boto3  # type: ignore[import-not-found]
 from botocore.exceptions import ClientError
@@ -32,12 +34,14 @@ from src.domain.accounts.target_session import (
 from src.domain.cmd_builder.cmd_resolver import resolve_commands
 from src.domain.deadlines import remaining_seconds
 from src.domain.cmd_builder.installers import (
+    OPA_INSTALLER,
     cache_key,
     env_suffix,
     require_runtime,
     upstream_url,
 )
 from src.domain.cmd_builder.script_generator import ScriptParams, render
+from src.domain.engine import checks
 from src.domain.engine.artifact_limits import MAX_PACKAGE_BYTES
 from src.domain.engine.artifact_paths import artifact_env_suffix
 from src.domain.engine.run_artifact_layout import resolve_run_artifact_layout
@@ -51,7 +55,7 @@ from src.platform.aws import engine, s3, sops, sts
 from src.platform.aws.dynamo import get_allowed_state_pairs
 from src.platform.aws.run_registry import put_folder_submission
 from src.platform.aws.ssm import get_github_token, get_parameter
-from src.platform.git.clone import cleanup_clone, shallow_clone
+from src.platform.git.clone import cleanup_clone, read_rules, shallow_clone
 from src.platform.git.origin import validate_clone_source
 from src.platform.git.package import build_package
 from src.services.run_folder.notify import (
@@ -186,8 +190,12 @@ def _artifact_names(action: str, *, pipeline_plan_focus: bool = False) -> tuple[
     return names
 
 
-def _installers(action: str, config: FolderConfig, *, pipeline_plan_focus: bool = False) -> tuple[tuple[str, str], ...]:
+def _installers(
+    action: str, config: FolderConfig, *, pipeline_plan_focus: bool = False, checked: bool = False
+) -> tuple[tuple[str, str], ...]:
     runtime = ((config.binary, config.runtime_version),)
+    if checked:
+        runtime += (OPA_INSTALLER,)
     if action in {"plan", "report"} and not pipeline_plan_focus:
         return (*runtime, *_SHARED_INSTALLERS)
     return runtime
@@ -347,7 +355,8 @@ def handler(event: dict, _context: object) -> dict:
     upstream_urls = event["upstream_urls"]
     if not isinstance(upstream_urls, dict):
         raise TypeError("upstream_urls must be an object")
-    installers = _installers(action, config, pipeline_plan_focus=pipeline_plan_focus)
+    pin = checks.rules_pin(event)
+    installers = _installers(action, config, pipeline_plan_focus=pipeline_plan_focus, checked=pin is not None)
     expiry = execution_budget
     secrets = {"ARTIFACTS_DIR": "/tmp/artifacts"}
     plan_secrets, plan_metadata_uri = _plan_artifact_secrets(
@@ -465,6 +474,15 @@ def handler(event: dict, _context: object) -> dict:
             _infracost_secret(action, event.get("ssm_infracost_api_key"), secrets),
             "infracost",
         )
+    git_url, commit_hash, token = _clone_inputs(event)
+    check_files: dict[str, bytes] = {}
+    if pin is not None:
+        rules = read_rules(
+            git_url, repo_name=event["repo_name"], token=token, rules_commit=pin[0], rules_tree=pin[1]
+        )
+        # Generated names avoid path traversal and OPA's hidden-file exclusions.
+        check_files = {f"{i}.rego": rules[path] for i, path in enumerate(sorted(rules))}
+        check_files["checks.py"] = Path(checks.__file__).read_bytes()
     script = render(
         ScriptParams(
             resolved.verb,
@@ -475,6 +493,7 @@ def handler(event: dict, _context: object) -> dict:
             resolved.normalize_drift,
             resolved.extra_flags,
             pipeline_plan_focus=pipeline_plan_focus,
+            check_digests=tuple((name, hashlib.sha256(data).hexdigest()) for name, data in check_files.items()),
         )
     )
     # CodeBuild environment overrides require strings. The shared engine
@@ -491,19 +510,18 @@ def handler(event: dict, _context: object) -> dict:
     )
     payload.validate()
 
-    git_url, commit_hash, token = _clone_inputs(event)
-    clone_dir = shallow_clone(
-        git_url, repo_name=event["repo_name"], commit_hash=commit_hash, token=token
-    )
-    package_root = clone_dir
     done_key = f"{execution_id}/done"
     baseline = s3.head_object(done_bucket, done_key)
     done_baseline_version_id = baseline.get("version_id") if baseline else None
 
+    clone_dir = shallow_clone(
+        git_url, repo_name=event["repo_name"], commit_hash=commit_hash, token=token
+    )
+
     def package(encrypted: str) -> str:
         fd, destination = tempfile.mkstemp(suffix=".zip")
         os.close(fd)
-        return build_package(package_root, destination, script, encrypted)
+        return build_package(clone_dir, destination, script, encrypted, check_files)
 
     try:
         try:
