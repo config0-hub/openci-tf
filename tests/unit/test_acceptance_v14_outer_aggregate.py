@@ -172,6 +172,21 @@ def test_fifty_astral_error_failures_fit_outer_state():
     assert serialized_state_bytes({**resolved, "outcomes": outcomes}) <= MAX_OUTER_POST_MAP_STATE_BYTES
 
 
+def test_fifty_checked_folders_keep_only_the_pin_in_map_state():
+    from src.domain.cmd_builder.installers import OPA_INSTALLER, require_pinned_installer
+    from src.domain.run.limits import MAX_FOLDERS_PER_REQUEST
+
+    items = [_full_map_item(_max_folder(i)) for i in range(MAX_FOLDERS_PER_REQUEST)]
+    for item in items:
+        item.update(rules_commit="b" * 40, rules_tree="c" * 40)
+        item["upstream_urls"][":".join(OPA_INSTALLER)] = require_pinned_installer(*OPA_INSTALLER).url
+    resolved = build_compact_resolve_result(_handler_event(), run_id="r" * 32, full_items=items, skipped=[])
+    validate_outer_resolve_result(resolved)
+    assert len(resolved["map_items"]) == 50
+    assert resolved["map_shared"]["rules_tree"] == "c" * 40
+    assert all("checks" not in item and "rules_tree" not in item for item in resolved["map_items"])
+
+
 def test_fifty_ascii_maxima_remain_passing():
     folders = [_max_folder(index) for index in range(50)]
     repo = _max_repo_name()
@@ -269,6 +284,7 @@ def test_collect_bounds_engine_failure_before_manifest_commit(monkeypatch, engin
     monkeypatch.setattr(collect, "put_folder_attempt", fake_registry)
 
     event = {
+        "rules_commit": None, "rules_tree": None,
         "exec_id": exec_id,
         "attempt": 0,
         "succeeded": False,
@@ -363,6 +379,7 @@ def test_failure_writer_replays_authoritative_failed_plan_schema(monkeypatch):
         lambda **kwargs: persisted.append(kwargs),
     )
     event = {
+        "rules_commit": None, "rules_tree": None,
         "run_id": run,
         "folder": folder,
         "action": "plan",

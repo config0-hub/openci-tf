@@ -20,6 +20,7 @@ from src.domain.engine.artifact_limits import (
 )
 from src.domain.formatters.artifacts import (
     folder_comment,
+    plan_check_section,
     mutation_status_comment_in_progress,
     mutation_terminal_comment,
     pending_plan_comment,
@@ -75,6 +76,7 @@ from src.services.render.comments import (
     _with_command_context,
 )
 from src.services.render.registry_update import (
+    _load_folder_checks,
     _resolve_run_id,
     _run_drift_detected as _registry_run_drift_detected,
     _terminal_status,
@@ -1213,6 +1215,8 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             seen_folders.add(folder)
             deduped_outcomes.append(outcome)
     outcomes = deduped_outcomes
+    if action in {"plan", "report", "plan_destroy"}:
+        _load_folder_checks(event, outcomes)
     render_items = outcomes + [_outcome(item) for item in skipped_items]
     pipeline_footer = _pipeline_apply_footer(event, action, outcomes, skipped_items)
     if not _uses_github_pr(event):
@@ -1339,6 +1343,8 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             footer=None if plan_pending else pipeline_footer,
             plan_pending=plan_pending,
         )
+        if plan_pending and (section := plan_check_section(outcomes)):
+            aggregate_body = f"{section}\n\n{aggregate_body}"
         identity = _pipeline_aggregate_identity(event, action)
         _delete_pipeline_plan_preview_placeholder(client, repo, pr, mutation_action)
         comment_id = _upsert_managed_comment(

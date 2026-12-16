@@ -143,6 +143,8 @@ def _maximum_map_item(*, include_max_extra_flags: bool = True) -> dict:
         "commit_hash": "a" * 40,
         "ssm_openci_tf_github_token": "/openci-tf/github/token",
         "ssm_infracost_api_key": "/openci-tf/infracost/key",
+        "rules_commit": None,
+        "rules_tree": None,
     }
 
 
@@ -382,6 +384,7 @@ def test_oversized_marker_routes_to_single_failure_manifest(monkeypatch):
             "action": "plan",
             "account_id": "123456789012",
             "attempt": 0,
+            "rules_commit": None, "rules_tree": None,
             "failure_reason": f"done marker exceeds {MAX_DONE_MARKER_BYTES} bytes",
             "repo_name": "org/repo",
             "commit_hash": "a" * 40,
@@ -414,6 +417,7 @@ def test_malformed_step_metadata_routes_to_single_failure_manifest(monkeypatch):
             "action": "plan",
             "account_id": "123456789012",
             "attempt": 0,
+            "rules_commit": None, "rules_tree": None,
             "failure_reason": "done marker step_name exceeds length limit",
             "repo_name": "org/repo",
             "commit_hash": "a" * 40,
@@ -483,6 +487,7 @@ def test_collect_after_bounded_poll_shape_produces_single_manifest(monkeypatch):
     ))
     summary = collect.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             **poll_result,
             "action": "plan",
             "repo_name": "org/repo",

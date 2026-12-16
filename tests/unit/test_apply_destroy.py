@@ -4,7 +4,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+from dataclasses import replace
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -394,6 +397,11 @@ def test_plan_lookup_marks_plan_stale_when_newer_mutation_succeeded(monkeypatch)
     assert result.stale is True
 
 
+@pytest.fixture(autouse=True)
+def _no_repository_rules(monkeypatch):
+    monkeypatch.setattr("src.services.intent.create.resolve_rules", lambda *_, **__: (None, None))
+
+
 def _intent_gate_settings() -> RepoSettings:
     return RepoSettings(
         trigger_id="t",
@@ -401,6 +409,179 @@ def _intent_gate_settings() -> RepoSettings:
         git_url="https://github.com/o/r",
         ssm_openci_tf_github_token="/openci-tf/clone-token/test",
     )
+
+
+def test_execution_history_is_paginated_and_never_truncated(monkeypatch):
+    from src.platform.aws import s3
+
+    client = Mock()
+    monkeypatch.setattr(s3, "s3_client", lambda: client)
+    pages = [
+        {"CommonPrefixes": [{"Prefix": "pr/9.aaaaaaaa/"}], "IsTruncated": True, "NextContinuationToken": "next"},
+        {"CommonPrefixes": [{"Prefix": "pr/10.bbbbbbbb/"}], "IsTruncated": False},
+    ]
+    client.list_objects_v2.side_effect = pages
+    assert s3.list_execution_prefixes("tmp", "pr/", max_scan=2) == ("9.aaaaaaaa", "10.bbbbbbbb")
+    assert client.list_objects_v2.call_args.kwargs["ContinuationToken"] == "next"
+    client.list_objects_v2.side_effect = pages
+    with pytest.raises(ValueError, match="budget"):
+        s3.list_execution_prefixes("tmp", "pr/", max_scan=1)
+
+
+@pytest.mark.parametrize(("mutation", "pointer", "scenario"), [
+    ("apply", True, "newer_denial"), ("apply", False, "newer_denial"), ("destroy", True, "newer_denial"),
+    ("apply", True, "unchecked_replan"), ("apply", True, "checked_replan"),
+])
+def test_intent_and_confirmation_after_same_head_plan(monkeypatch, mutation, pointer, scenario):
+    from src.domain.engine import checks, run_artifact_layout
+    from src.domain.engine.artifact_paths import build_folder_artifact_keys_for_run, serialize_execution_pointer
+    from src.domain.intent import plan_lookup
+    from src.platform.aws import s3
+    from src.services.run_folder import collect
+    from tests.unit.manifest_fixtures import complete_plan_object_mocks
+
+    repo, folder, account = "o/r", "infra/vpc", "998038917735"
+    action = "plan" if mutation == "apply" else "plan_destroy"
+    kind = "plan" if mutation == "apply" else "destroy"
+    head = "a" * 40
+    old, newer = "9.aaaaaaaa", "10.bbbbbbbb"
+    trusted = {"rules_commit": "b" * 40, "rules_tree": "c" * 40}
+    if scenario == "unchecked_replan":
+        trusted = {"rules_commit": None, "rules_tree": None}
+    current = dict(trusted)
+    pointer_run = old
+    runs, folders, objects, manifests = {}, {}, {}, {}
+    for name, value in (("TMP_BUCKET_NAME", "tmp"), ("DONE_BUCKET_NAME", "done"),
+                        ("PACKAGE_BUCKET_NAME", "pkg"), ("RUN_REGISTRY_TABLE_NAME", "registry")):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setattr(run_artifact_layout, "get_run", runs.get)
+    monkeypatch.setattr(collect, "publish_execution_pointer", lambda **kw: None)
+    monkeypatch.setattr(collect, "put_json_create_only", lambda _, key, manifest: manifests.update({key: manifest}))
+    def save_folder(**kw):
+        if kw["checks"] is None:
+            del kw["checks"]  # The registry omits checks for an unchecked plan.
+        folders[kw["run_id"]] = kw
+    monkeypatch.setattr(collect, "put_folder_attempt", save_folder)
+    monkeypatch.setattr(plan_lookup, "get_folder_record", lambda run, _: folders.get(run))
+    monkeypatch.setattr(plan_lookup, "get_run", runs.get)
+    monkeypatch.setattr(plan_lookup, "get_bounded_json", lambda _, key, limit: manifests.get(key))
+    monkeypatch.setattr(plan_lookup, "list_runs_for_repo", lambda *_, **kw: ([runs[old]], None))
+    monkeypatch.setattr(plan_lookup, "list_execution_prefixes", lambda *_, **kw: tuple(runs))
+    def read(bucket, key, max_bytes):
+        if key.endswith(".env"):
+            return serialize_execution_pointer(pointer_run) if pointer else None
+        return objects.get(key)
+    def info(bucket, key):
+        body = objects[key]
+        return {"content_length": len(body), "content_type": "application/json" if key.endswith("json") else "application/octet-stream",
+                "last_modified": datetime.now(timezone.utc), "checksum_sha256": hashlib.sha256(body).hexdigest()}
+    for module in (s3, plan_lookup):
+        monkeypatch.setattr(module, "get_object_bytes", read)
+        monkeypatch.setattr(module, "head_object", info)
+    def commit(run, decision):
+        runs[run] = dict(trigger_id="t", repo_name=repo, action=action, run_id=run, commit_hash=head,
+                         status="failed" if decision == "deny" else "succeeded", created_at=100,
+                         notification_target={"type": "github_pr", "pr_number": 1})
+        dims = dict(repo_name=repo, run_id=run, commit_hash=head, account_id=account, folder=folder, attempt=0)
+        keys = build_folder_artifact_keys_for_run(repo_name=repo, run_id=run, folder_path=folder, pr_number=1, pointer_type=kind)
+        meta, default_head, default_read = complete_plan_object_mocks(
+            **dims, execution_id=run, last_modified=datetime.now(timezone.utc), pr_number=1, pointer_type=kind,
+        )
+        meta.update(action=action, created_at="2099-08-10T00:00:00Z", expires_at="2099-08-11T00:00:00Z")
+        if mutation == "destroy":
+            meta.update(plan_s3_uri=f"s3://tmp/{keys.destroy_plan_tfplan}", sha256_s3_uri=f"s3://tmp/{keys.destroy_plan_sha256}",
+                        metadata_s3_uri=f"s3://tmp/{keys.destroy_plan_metadata}")
+        objects[meta["metadata_s3_uri"].removeprefix("s3://tmp/")] = json.dumps(meta).encode()
+        objects[meta["plan_s3_uri"].removeprefix("s3://tmp/")] = b"x"
+        findings = [{"name": "owner", "message": "Set the Owner tag.", "status": decision}]
+        raw = json.dumps({"result": [{"expressions": [{"value": findings}]}]}).encode()
+        if trusted["rules_tree"] is not None:
+            objects[keys.checks_json] = checks.build_plan_checks(raw, metadata=meta, **trusted)
+        monkeypatch.setattr(collect, "get_bounded_json", lambda *_: meta)
+        monkeypatch.setattr(s3, "get_bounded_json", lambda *_: meta)
+        monkeypatch.setattr(collect, "head_object", lambda bucket, key: info(bucket, key) if key in objects else default_head(bucket, key))
+        monkeypatch.setattr(collect, "get_object_bytes", default_read)
+        return collect.handler(dict(**dims, **trusted, action=action, succeeded=True, exec_id=run,
+                                    pipeline_plan_focus=True, pointers={"plan_metadata": meta["metadata_s3_uri"]}), None)
+
+    assert commit(old, "warn")["succeeded"]
+    def resolve(url, *, repo_name, token):
+        assert (url, repo_name, token) == ("https://github.com/o/r", repo, "token")
+        return current["rules_commit"], current["rules_tree"]
+    for service in ("create", "confirm"):
+        monkeypatch.setattr(f"src.services.intent.{service}.resolve_rules", resolve)
+        monkeypatch.setattr(f"src.services.intent.{service}.get_github_token", lambda _: "token")
+    monkeypatch.setattr("src.services.intent.create.get_repo_settings", lambda *_, **kw: _intent_gate_settings())
+    config = FolderConfig(account_alias="target", apply=MutationVerbConfig(allow=True), destroy=MutationVerbConfig(allow=True))
+    monkeypatch.setattr("src.services.intent.create._folder_configs_for_intent", lambda **kw: {folder: config})
+    monkeypatch.setattr("src.domain.intent.gates.load_account_alias", lambda _: SimpleNamespace(
+        account_id=account, role_name="openci-tf-executor-readonly", poweruser_role_name="openci-tf-executor-poweruser",
+        external_id="openci-tf-0123456789abcdef", max_ttl=3600, enable_apply=True,
+    ))
+    intents = []
+    monkeypatch.setattr("src.services.intent.create.put_intent", intents.append)
+    args = dict(action=mutation, trigger_id="t", commit_hash=head, pr_number=1)
+    def request():
+        return create_intent(**args, folders=[folder], requested_comment_id=1, requested_comment_body=f"tf {mutation} {folder}")
+    assert request()[0] is None
+    record = replace(intents[0], intent_comment_id=2)
+    monkeypatch.setattr("src.services.intent.confirm.get_intent", lambda _: record)
+    def consume(*_, **kw):
+        nonlocal record
+        record = replace(record, used=True)
+        return record
+    used = Mock(side_effect=consume)
+    monkeypatch.setattr("src.services.intent.confirm.mark_intent_used", used)
+    def confirm():
+        return confirm_intent(**args, token=record.token, repo_name=repo,
+                              settings={"git_url": "https://github.com/o/r", "ssm_openci_tf_github_token": "/token"})
+    if scenario in {"unchecked_replan", "checked_replan"}:
+        assert commit(newer, "warn")["succeeded"]
+        pointer_run = newer
+        failures, confirmed = confirm()
+        if scenario == "unchecked_replan":
+            assert not failures and confirmed["folder_pins"][folder]["source_run_id"] == old
+            used.assert_called_once()
+        else:
+            assert failures and confirmed is None
+            used.assert_not_called()
+        assert request()[1]["source_run_id"] == newer
+        return
+
+    current["rules_commit"] = "d" * 40  # unrelated default-branch commit
+    assert confirm()[1]["source_plan_run_id"] == old
+    assert confirm()[1] is None and used.call_count == 1
+    assert request()[0] is None
+    record = replace(intents[-1], intent_comment_id=3)
+    current["rules_tree"] = "e" * 40
+    assert request()[1] is None and confirm()[1] is None
+    current.update(rules_commit=None, rules_tree=None)
+    assert request()[1] is None and confirm()[1] is None
+    current.update(trusted)
+    runs[old]["status"] = "failed"  # a later folder blocked the same plan run
+    assert request()[1] is None and confirm()[1] is None
+    runs[old]["status"] = "succeeded"
+    key = next(k for k in objects if k.endswith("checks.json"))
+    saved = objects[key]
+    objects[key] = saved + b" "
+    assert request()[1] is None and confirm()[1] is None
+    objects[key] = saved
+    binary = next(k for k in objects if k.endswith(".tfplan"))
+    objects[binary] = b"y"
+    assert request()[1] is None and confirm()[1] is None
+    objects[binary] = b"x"
+    record = replace(record, folder_pins=(replace(record.folder_pins[0], plan_sha256="f" * 64),))
+    assert confirm()[1] is None
+    record = replace(intents[-1], intent_comment_id=3)
+    # A newer incomplete decision visible only in the registry must also stop both routes.
+    pending = {**runs[old], "run_id": newer, "status": "running"}
+    monkeypatch.setattr(plan_lookup, "list_runs_for_repo", lambda *_, **kw: ([pending, runs[old]], None))
+    assert request()[1] is None and confirm()[1] is None
+    monkeypatch.setattr(plan_lookup, "list_runs_for_repo", lambda *_, **kw: ([runs[old]], None))
+    assert not commit(newer, "deny")["succeeded"]
+    assert folders.pop(newer)["checks"][0]["status"] == "deny"  # before the folder transaction becomes visible
+    assert request()[1] is None and confirm()[1] is None
+    assert used.call_count == 1 and len(intents) == 2
 
 
 def _phase4_pipeline() -> Pipeline:
@@ -2611,6 +2792,12 @@ def test_confirm_handler_records_pipeline_metadata_when_registry_enabled(monkeyp
 
 
 def test_confirm_intent_carries_the_intents_frozen_account_binding(monkeypatch):
+    monkeypatch.setattr("src.services.intent.confirm.get_github_token", lambda _: "token")
+    monkeypatch.setattr("src.services.intent.confirm.resolve_rules", lambda *_, **__: (None, None))
+    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
+    monkeypatch.setattr("src.domain.intent.plan_lookup.get_bounded_json", lambda *_: {
+        "entries": [{"name": "plan.tfplan", "expires_at": "2000-01-01T00:00:00Z"}],
+    })
     frozen_binding = {
         "account_id": "123456789012",
         "readonly_role_name": "openci-tf-executor-readonly",
@@ -2623,13 +2810,13 @@ def test_confirm_intent_carries_the_intents_frozen_account_binding(monkeypatch):
         trigger_id="t",
         pr_number=1,
         action="apply",
-        source_run_id="run1",
+        source_run_id="9.aaaaaaaa",
         folders=("infra/vpc",),
         commit_hash="a" * 40,
         folder_pins=(
             FolderPlanPin(
                 "infra/vpc",
-                "run1",
+                "9.aaaaaaaa",
                 "b" * 64,
                 "plan.tfplan",
                 "123456789012",
@@ -2648,6 +2835,7 @@ def test_confirm_intent_carries_the_intents_frozen_account_binding(monkeypatch):
     )
 
     failures, confirmed = confirm_intent(
+        settings={"git_url": "https://github.com/o/r", "ssm_openci_tf_github_token": "/token"},
         token="abc123",
         action="apply",
         commit_hash="a" * 40,

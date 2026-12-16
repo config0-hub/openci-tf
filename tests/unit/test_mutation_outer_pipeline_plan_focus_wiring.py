@@ -77,6 +77,8 @@ def _compact_mutation_item(
 
 def _map_shared() -> dict:
     return {
+        "rules_commit": None,
+        "rules_tree": None,
         "upstream_urls": _UPSTREAMS,
         "repo_name": "org/repo",
         "git_url": "https://github.com/org/repo.git",

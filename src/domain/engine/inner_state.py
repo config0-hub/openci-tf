@@ -29,6 +29,8 @@ _REQUIRED_MAP_ITEM_FIELDS = frozenset(
         "repo_name",
         "git_url",
         "commit_hash",
+        "rules_commit",
+        "rules_tree",
         "ssm_openci_tf_github_token",
         "ssm_infracost_api_key",
     }

@@ -131,7 +131,7 @@ def test_done_marker_records_binary_octet_stream_from_head_object(monkeypatch):
 
 def test_render_pr_lambda_receives_plan_retention_days():
     lambdas = (Path(__file__).parents[2] / "infra/deploy/modules/openci_tf/lambdas.tf").read_text()
-    assert 'contains(["api", "render-pr", "intent-create"], each.key)' in lambdas
+    assert 'contains(["api", "render-pr", "intent-create", "intent-confirm"], each.key)' in lambdas
     assert "PLAN_RETENTION_DAYS" in lambdas
 
 
@@ -258,6 +258,7 @@ def test_collect_rejects_wrong_existing_physical_bucket(bucket_field: str, patte
     with pytest.raises(ValueError, match=pattern):
         collect.handler(
             {
+                "rules_commit": None, "rules_tree": None,
                 "exec_id": exec_id,
                 "attempt": 0,
                 "succeeded": False,
@@ -305,6 +306,7 @@ def test_collect_rejects_oversized_existing_manifest(monkeypatch):
     with pytest.raises(ValueError, match=str(MAX_MANIFEST_BYTES)):
         collect.handler(
             {
+                "rules_commit": None, "rules_tree": None,
                 "exec_id": exec_id,
                 "attempt": 0,
                 "succeeded": True,

@@ -126,7 +126,7 @@ def test_prepare_handler_presigns_before_minting_credentials_and_submission(monk
     monkeypatch.setattr(prepare_and_submit.engine, "invoke_init_job", lambda *_: calls.append(("submit",)))
     folder = tmp_path / "folder"
     folder.mkdir()
-    result = prepare_and_submit.handler({"action": "plan", "run_id": "run", "folder": "infra/app", "budget": 900, "deadline_at": _DEADLINE_AT, "attempt": 0, "upstream_urls": {"tofu": "https://tofu", "tfsec": "https://tfsec", "infracost": "https://infracost"}, "folder_config": {"account_alias": "target"}, "git_url": "https://github.com/org/repo.git", "commit_hash": _FULL_SHA, "ssm_openci_tf_github_token": _CLONE_TOKEN, "repo_name": "org/repo", **binding_fields}, object())
+    result = prepare_and_submit.handler({"action": "plan", "rules_commit": None, "rules_tree": None, "run_id": "run", "folder": "infra/app", "budget": 900, "deadline_at": _DEADLINE_AT, "attempt": 0, "upstream_urls": {"tofu": "https://tofu", "tfsec": "https://tfsec", "infracost": "https://infracost"}, "folder_config": {"account_alias": "target"}, "git_url": "https://github.com/org/repo.git", "commit_hash": _FULL_SHA, "ssm_openci_tf_github_token": _CLONE_TOKEN, "repo_name": "org/repo", **binding_fields}, object())
     assert result["attempt"] == 0
     assert "submitted_at" in result
     assert result["done_baseline_version_id"] == "baseline"
@@ -182,6 +182,8 @@ def test_prepare_presigns_cache_put_with_octet_stream(monkeypatch, tmp_path):
     prepare_and_submit.handler(
         {
             "action": "plan",
+            "rules_commit": None,
+            "rules_tree": None,
             "run_id": "run",
             "folder": "infra/app",
             "budget": 900,
@@ -257,6 +259,8 @@ def test_prepare_drift_requires_only_runtime_upstream_and_omits_shared_tool_secr
     result = prepare_and_submit.handler(
         {
             "action": "drift",
+            "rules_commit": None,
+            "rules_tree": None,
             "run_id": "run",
             "folder": "infra/app",
             "budget": 900,
@@ -317,6 +321,8 @@ def test_prepare_submitted_at_is_captured_after_upload_before_submit(monkeypatch
     result = prepare_and_submit.handler(
         {
             "action": "plan",
+            "rules_commit": None,
+            "rules_tree": None,
             "run_id": "run",
             "folder": "infra/app",
             "budget": 900,
@@ -366,7 +372,7 @@ def test_prepare_handler_classifies_expiry_from_each_preparation_adapter(monkeyp
     monkeypatch.setattr(prepare_and_submit.engine, "invoke_init_job", lambda *_: (_ for _ in ()).throw(error) if failing_adapter == "submit" else None)
     folder = tmp_path / "folder"
     folder.mkdir()
-    event = {"action": "plan", "run_id": "run", "folder": "infra/app", "budget": 900, "deadline_at": _DEADLINE_AT, "attempt": 0, "upstream_urls": {"tofu": "https://tofu", "tfsec": "https://tfsec", "infracost": "https://infracost"}, "folder_config": {"account_alias": "target"}, "git_url": "https://github.com/org/repo.git", "commit_hash": _FULL_SHA, "ssm_openci_tf_github_token": _CLONE_TOKEN, "repo_name": "org/repo", **binding_fields}
+    event = {"action": "plan", "rules_commit": None, "rules_tree": None, "run_id": "run", "folder": "infra/app", "budget": 900, "deadline_at": _DEADLINE_AT, "attempt": 0, "upstream_urls": {"tofu": "https://tofu", "tfsec": "https://tfsec", "infracost": "https://infracost"}, "folder_config": {"account_alias": "target"}, "git_url": "https://github.com/org/repo.git", "commit_hash": _FULL_SHA, "ssm_openci_tf_github_token": _CLONE_TOKEN, "repo_name": "org/repo", **binding_fields}
     with pytest.raises(CredentialExpiredError, match="preparation credentials expired"):
         prepare_and_submit.handler(event, object())
 

@@ -33,6 +33,7 @@ locals {
       ["tofu", "1.12.6"],
       ["tfsec", "1.28.10"],
       ["infracost", "0.10.39"],
+      ["opa", "1.23.2"],
     ] : "${var.package_bucket_arn}/cache/${pair[0]}/${pair[1]}"
   ]
   tmp_kms_context = {

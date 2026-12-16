@@ -10,6 +10,7 @@ from src.core.logging import get_logger
 from src.core.terminal_evidence import redact_and_bound_terminal_evidence
 from src.domain.engine.artifact_limits import MAX_MANIFEST_BYTES
 from src.domain.engine.artifact_paths import expected_plan_artifact_uris
+from src.domain.engine.checks import rules_pin
 from src.domain.engine.execution_id import compose_execution_id
 from src.domain.engine.manifest import (
     build_failure_manifest,
@@ -23,7 +24,9 @@ from src.domain.engine.run_artifact_layout import (
 )
 from src.domain.engine.summary import bounded_summary, validate_outer_child_output
 from src.platform.aws.run_registry import put_folder_attempt
+from src.platform.aws.run_registry.step_index import registry_step_index_from_state
 from src.platform.aws.s3 import get_bounded_json, put_json_create_only
+from src.services.run_folder.check_evidence import read_check_evidence
 
 
 logger = get_logger(__name__)
@@ -161,7 +164,8 @@ def _persist_manifest(
         if existing == manifest:
             return manifest, False
         if isinstance(existing, dict):
-            validate_manifest_schema(existing, execution_id=exec_id)
+            validate_manifest_schema(existing, execution_id=exec_id, pr_number=manifest.get("pr_number"),
+                                     pointer_type=manifest.get("pointer_type"))
             raw_attempt = manifest.get("attempt")
             if not isinstance(raw_attempt, int) or isinstance(raw_attempt, bool):
                 raw_attempt = existing.get("attempt")
@@ -291,7 +295,9 @@ def handler(event: dict, _context: object) -> dict:
     manifest_object_key = manifest_key_for_layout(
         layout, repo_name=repo_name, run_id=run_id, folder_path=folder
     )
+    pin = rules_pin(event)
     manifest = build_failure_manifest(
+        pin=pin,
         execution_id=exec_id,
         tmp_bucket=tmp_bucket,
         done_bucket=done_bucket,
@@ -366,6 +372,9 @@ def handler(event: dict, _context: object) -> dict:
         pr_number=layout.pr_number,
         pointer_type=layout.pointer_type,
     )
+    evidence = read_check_evidence(event, tmp_bucket, layout, pin, committed=manifest)
+    if evidence is not None and registry_status == "succeeded" and evidence.failure():
+        raise ValueError("committed plan has no admissible check evidence")
     if run_id and folder and os.environ.get("RUN_REGISTRY_TABLE_NAME"):
         put_folder_attempt(
             run_id=run_id,
@@ -378,6 +387,8 @@ def handler(event: dict, _context: object) -> dict:
             manifest_sha256=str(manifest["manifest_sha256"]),
             outcome=outcome,
             deadline_at=deadline_at,
+            step_index=registry_step_index_from_state(event.get("step_index")),
+            checks=evidence.checks if evidence else None,
         )
     logger.info("write_failure_manifest handler completed", extra={"run_id": run_id, "folder": folder, "action": action})
     return summary

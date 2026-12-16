@@ -66,6 +66,8 @@ def _plan_map_item() -> dict:
 
 def _shared_map_context() -> dict:
     return {
+        "rules_commit": "b" * 40,
+        "rules_tree": "c" * 40,
         "upstream_urls": {"tofu:1.10.6": "https://example.com/tofu"},
         "repo_name": "org/repo",
         "git_url": "https://github.com/org/repo.git",
@@ -161,6 +163,7 @@ def test_both_credential_retry_branches_preserve_mutation_pins():
 def test_safe_collect_lane_omits_source_plan_run_id():
     state = {
         **_plan_map_item(),
+        **_shared_map_context(),
         "repo_name": "org/repo",
         "commit_hash": "a" * 40,
         "probe": {
@@ -176,11 +179,19 @@ def test_safe_collect_lane_omits_source_plan_run_id():
     }
     params = collect_task_parameters(state, mutation=False)
     assert "source_plan_run_id" not in params
+    block = _terraform_block("infra/deploy/modules/run_folder/step_function.tf", "Collect")
+    for field in ("rules_commit", "rules_tree"):
+        assert f'"{field}.$"' in block and f'"$.{field}"' in block
+        assert params[field] == state[field]
+        with pytest.raises(KeyError, match=field):
+            collect_task_parameters({k: v for k, v in state.items() if k != field}, mutation=False)
 
 
 def test_mutation_collect_lane_requires_source_plan_run_id():
     state = {
         **_plan_map_item(),
+        "rules_commit": None,
+        "rules_tree": None,
         "action": "apply",
         "repo_name": "org/repo",
         "commit_hash": "a" * 40,
@@ -203,7 +214,7 @@ def test_mutation_collect_lane_requires_source_plan_run_id():
 
 def test_intent_create_lambda_receives_plan_retention_days():
     source = Path("infra/deploy/modules/openci_tf/lambdas.tf").read_text(encoding="utf-8")
-    assert 'contains(["api", "render-pr", "intent-create"], each.key)' in source
+    assert 'contains(["api", "render-pr", "intent-create", "intent-confirm"], each.key)' in source
     assert "PLAN_RETENTION_DAYS" in source
 
 
@@ -255,6 +266,7 @@ def test_plan_lookup_destroy_reads_destroy_pointer(monkeypatch):
         expected_tf_runtime: str,
         repo_name: str = "",
         pr_number: int | None = None,
+        checked_plans=None,
     ) -> str | None:
         captured["run_id"] = run_id
         captured["folder"] = folder
@@ -327,6 +339,7 @@ def test_plan_lookup_fallback_uses_pr_scoped_manifest_for_destroy(monkeypatch):
         expected_tf_runtime: str,
         repo_name: str = "",
         pr_number: int | None = None,
+        checked_plans=None,
     ) -> str | None:
         captured["run_id"] = run_id
         captured["folder"] = folder
@@ -419,6 +432,7 @@ def test_plan_lookup_rejects_source_plan_under_different_account(monkeypatch):
         expected_tf_runtime: str,
         repo_name: str = "",
         pr_number: int | None = None,
+        checked_plans=None,
     ) -> str | None:
         captured["account_id"] = account_id
         captured["required_plan_action"] = required_plan_action
@@ -590,6 +604,7 @@ def test_credential_retry_registry_only_skips_canonical_manifest_before_attempt_
     )
 
     retry_event = {
+        "rules_commit": None, "rules_tree": None,
         "run_id": run_id,
         "folder": folder,
         "action": "plan",
@@ -651,6 +666,7 @@ def test_credential_retry_registry_only_skips_canonical_manifest_before_attempt_
     monkeypatch.setattr(collect, "get_bounded_json", fake_get_bounded_json)
     summary = collect.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "exec_id": exec_id_attempt1,
             "attempt": 1,
             "succeeded": True,

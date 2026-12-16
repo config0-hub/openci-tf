@@ -17,6 +17,11 @@ from src.domain.intent.plan_lookup import PlanLookupResult
 from src.services.intent.create import create_intent
 
 
+@pytest.fixture(autouse=True)
+def _no_repository_rules(monkeypatch):
+    monkeypatch.setattr("src.services.intent.create.resolve_rules", lambda *_, **__: (None, None))
+
+
 def _intent_gate_settings():
     return SimpleNamespace(
         trigger_id="t",
@@ -197,8 +202,15 @@ def test_later_checkpoint_rejects_plan_before_prior_mutation(monkeypatch):
 
 def test_destroy_pipeline_intent_uses_reverse_checkpoint_order(monkeypatch):
     calls: list[int] = []
+    lookups = []
+    listings = []
+    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
+    monkeypatch.setattr("src.services.intent.create.resolve_rules", lambda *_, **__: ("b" * 40, "c" * 40))
+    monkeypatch.setattr("src.domain.intent.plan_lookup.list_execution_prefixes",
+                        lambda bucket, prefix, **kw: listings.append(prefix) or ("123.abcdef12",))
 
     def _fake_gates(**kwargs):
+        lookups.append(kwargs["checked_plans"])
         return SimpleNamespace(
             ok=True,
             failures=[],
@@ -243,6 +255,8 @@ def test_destroy_pipeline_intent_uses_reverse_checkpoint_order(monkeypatch):
     assert record is not None
     assert record["folders"] == ["infra/db"]
     assert calls == []
+    assert listings == ["openci-tf/org/repo/pr-1/executions/"]
+    assert lookups[0] is lookups[1] and lookups[0].rules_tree == "c" * 40
 
 
 def test_aggregate_comment_is_bounded_balanced_and_redacts_tokens():

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from subprocess import TimeoutExpired
 from typing import Any
 
 from src.core.errors import ConfigResolutionError, ConfigValidationError
@@ -19,9 +20,10 @@ from src.domain.config.pipeline import (
 )
 from src.domain.intent.gates import evaluate_intent_gates, folders_for_pipeline_mutation_gate
 from src.domain.intent.models import IntentGateFailure
+from src.domain.intent.plan_lookup import CheckedPlans, load_checked_plans
 from src.platform.aws.dynamo import get_repo_settings
 from src.platform.aws.ssm import get_github_token
-from src.platform.git.clone import cleanup_clone, shallow_clone
+from src.platform.git.clone import cleanup_clone, resolve_rules, shallow_clone
 from src.platform.git.origin import validate_clone_source
 from src.platform.github.client import GitHubClient
 from src.platform.aws.run_registry import (
@@ -103,6 +105,7 @@ def _create_pipeline_mutation_intent(
     action: str,
     settings: RepoSettings,
     approval_token: str,
+    checked_plans: CheckedPlans | None,
     pipeline_name: str,
     checkpoint_index: int,
     pr_number: int,
@@ -184,6 +187,7 @@ def _create_pipeline_mutation_intent(
         pipeline, checkpoint_index, reverse=reverse
     )
     all_gates = evaluate_intent_gates(
+        checked_plans=checked_plans,
         action=action,
         folders=gate_folders,
         folder_configs=folder_configs,
@@ -198,6 +202,7 @@ def _create_pipeline_mutation_intent(
         pipeline, checkpoint_index, reverse=reverse
     )
     checkpoint_gates = evaluate_intent_gates(
+        checked_plans=checked_plans,
         action=action,
         folders=[checkpoint_folder],
         folder_configs=folder_configs,
@@ -245,11 +250,19 @@ def create_intent(
 ) -> tuple[IntentGateFailure | None, dict[str, Any] | None]:
     settings = get_repo_settings(trigger_id, with_webhook_secret=False)
     token = get_github_token(settings.ssm_openci_tf_github_token)
+    try:
+        _, tree = resolve_rules(settings.git_url, repo_name=settings.repo_name, token=token)
+        checked_plans = load_checked_plans(
+            trigger_id=trigger_id, repo_name=settings.repo_name, pr_number=pr_number, rules_tree=tree,
+        )
+    except (ValueError, RuntimeError, TimeoutExpired) as error:
+        raise IntentCreationError("Could not verify the current repository rules or plan history. Run a fresh plan.") from error
     if pipeline is not None:
         return _create_pipeline_mutation_intent(
             action=action,
             settings=settings,
             approval_token=token,
+            checked_plans=checked_plans,
             pipeline_name=pipeline,
             checkpoint_index=1 if pipeline_step is None else pipeline_step,
             pr_number=pr_number,
@@ -260,6 +273,7 @@ def create_intent(
         )
     folder_configs = _folder_configs_for_intent(settings=settings, commit_hash=commit_hash, folders=folders)
     result = evaluate_intent_gates(
+        checked_plans=checked_plans,
         action=action,
         folders=folders,
         folder_configs=folder_configs,

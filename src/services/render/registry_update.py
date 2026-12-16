@@ -21,6 +21,24 @@ def _resolve_run_id(event: dict[str, Any]) -> str:
     raise ValueError("run_id is required for registry persistence")
 
 
+def _load_folder_checks(event: dict[str, Any], outcomes: list[dict[str, Any]]) -> None:
+    """Join checks locally, never through a Map outcome or a repository file."""
+    from src.platform.aws.run_registry import get_folder_record
+
+    for outcome in outcomes:
+        outcome.pop("checks", None)
+        if not os.environ.get("RUN_REGISTRY_TABLE_NAME") or not outcome.get("manifest_sha256"):
+            continue
+        winner = get_folder_record(_resolve_run_id(event), outcome["folder"])
+        if not winner or "checks" not in winner:
+            continue
+        if (winner["execution_id"] != outcome["execution_id"]
+                or winner["attempt"] != outcome.get("attempt", 0)
+                or winner["manifest_sha256"] != outcome["manifest_sha256"]):
+            raise ValueError("plan checks do not match the winning folder attempt")
+        outcome["checks"] = winner["checks"]
+
+
 def _terminal_status(
     outcomes: list[dict[str, Any]], skipped: list[dict[str, Any]]
 ) -> str:
@@ -181,6 +199,7 @@ def _update_run_registry(
             status=status,
             manifest_s3_uri=manifest_uri if isinstance(manifest_uri, str) else None,
             manifest_sha256=manifest_digest,
+            checks=outcome.get("checks"),
             outcome=outcome,
             deadline_at=str(event["deadline_at"])
             if isinstance(event.get("deadline_at"), str)

@@ -13,6 +13,7 @@ from src.core.logging import get_logger
 from src.core.terminal_evidence import redact_and_bound_terminal_evidence
 from src.domain.engine.artifact_limits import MAX_DONE_MARKER_BYTES, MAX_MANIFEST_BYTES
 from src.domain.engine.artifact_paths import pr_pointer_key
+from src.domain.engine.checks import rules_pin
 from src.domain.engine.run_artifact_layout import (
     manifest_key_for_layout,
     resolve_run_artifact_layout,
@@ -38,6 +39,8 @@ from src.platform.aws.s3 import (
     put_json_create_only,
     s3_client,
 )
+
+from src.services.run_folder.check_evidence import read_check_evidence
 
 logger = get_logger(__name__)
 
@@ -224,6 +227,7 @@ def _persist_manifest_registry(
     deadline_at: str | None = None,
     drift_detected: bool | None = None,
     step_index: int = 1,
+    checks: list[dict[str, str]] | None = None,
 ) -> None:
     if not run_id or not folder or not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
         return
@@ -245,6 +249,7 @@ def _persist_manifest_registry(
         deadline_at=deadline_at,
         drift_detected=drift_detected,
         step_index=step_index,
+        checks=checks,
     )
 
 
@@ -289,12 +294,17 @@ def handler(event: dict, _context: object) -> dict:
         action=action,
     )
     folder_keys = layout.folder_keys
+    pin = rules_pin(event)
+    evidence = read_check_evidence(event, tmp_bucket, layout, pin)
     if action in {"plan", "report", "plan_destroy"} and isinstance(plan_metadata_uri, str):
         expected_plan_metadata_key = _expected_plan_metadata_key(action, folder_keys)
         if plan_metadata_uri != f"s3://{tmp_bucket}/{expected_plan_metadata_key}":
             raise ValueError("plan metadata uri does not match expected canonical key")
         _, key = plan_metadata_uri[5:].split("/", 1)
-        plan_metadata = get_bounded_json(tmp_bucket, key, MAX_PLAN_METADATA_BYTES)
+        if evidence is None:
+            plan_metadata = get_bounded_json(tmp_bucket, key, MAX_PLAN_METADATA_BYTES)
+    if evidence is not None:
+        plan_metadata = evidence.metadata
     done_uri = pointers.get("done") or f"s3://{done_bucket}/{exec_id}/done"
     package_uri = f"s3://{package_bucket}/{exec_id}.zip" if package_bucket else None
     failure_reason = None
@@ -305,6 +315,8 @@ def handler(event: dict, _context: object) -> dict:
         if not isinstance(bounded_failure, str):
             raise TypeError("collect terminal error must be a string")
         failure_reason = bounded_failure
+    if evidence is not None and (failure_reason is None or evidence.entry is not None):
+        failure_reason = evidence.failure() or failure_reason
     pipeline_plan_focus = event.get("pipeline_plan_focus") is True
     manifest_object_key = manifest_key_for_layout(
         layout, repo_name=repo_name, run_id=run_id, folder_path=folder
@@ -346,6 +358,8 @@ def handler(event: dict, _context: object) -> dict:
             folder_keys=folder_keys,
             manifest_object_key=manifest_object_key,
             pipeline_plan_focus=pipeline_plan_focus,
+            pin=pin,
+            check_entry=evidence.entry if evidence else None,
         )
     except ValueError as error:
         if not str(error).startswith("expected artifact missing:"):
@@ -354,15 +368,8 @@ def handler(event: dict, _context: object) -> dict:
     pointers = dict(pointers)
     pointers["artifacts_prefix"] = f"s3://{tmp_bucket}/{folder_keys.prefix}"
     authoritative_manifest = manifest
-    authoritative_succeeded = bool(event["succeeded"])
-    authoritative_error = None
-    if not authoritative_succeeded:
-        bounded_error = redact_and_bound_terminal_evidence(
-            event.get("error") or "execution failed"
-        )
-        if not isinstance(bounded_error, str):
-            raise TypeError("collect terminal error must be a string")
-        authoritative_error = bounded_error
+    authoritative_succeeded = failure_reason is None
+    authoritative_error = failure_reason
     result = ExecutionResult(exec_id, authoritative_succeeded, event.get("steps", []), authoritative_error)
     summary = bounded_summary(
         result,
@@ -415,6 +422,10 @@ def handler(event: dict, _context: object) -> dict:
                     pr_number=layout.pr_number,
                     pointer_type=layout.pointer_type,
                 )
+                evidence = read_check_evidence(event, tmp_bucket, layout, pin, committed=authoritative_manifest)
+                if evidence is not None and authoritative_succeeded and evidence.failure():
+                    authoritative_succeeded = False
+                    authoritative_error = evidence.failure()
                 result = ExecutionResult(
                     exec_id, authoritative_succeeded, event.get("steps", []), authoritative_error
                 )
@@ -484,6 +495,7 @@ def handler(event: dict, _context: object) -> dict:
                 deadline_at=deadline_at,
                 drift_detected=drift_detected,
                 step_index=registry_step_index_from_state(event.get("step_index")),
+                checks=evidence.checks if evidence else None,
             )
             registry_error = None
             break

@@ -525,6 +525,7 @@ def confirm_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             "pull request is not open; confirmation ignored",
         )
     failures, confirmed = confirm_intent(
+        settings=settings,
         token=token,
         action=action,
         commit_hash=commit_hash,

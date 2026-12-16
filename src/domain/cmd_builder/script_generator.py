@@ -7,6 +7,7 @@ import shlex
 from dataclasses import dataclass
 
 from src.domain.cmd_builder.installers import (
+    OPA_INSTALLER,
     bin_dir,
     render_installer,
 )
@@ -72,6 +73,7 @@ s3_curl() {
 _GIT_AUTH_SETUP = """
 _on_exit() {
   exit_status=$?
+  if [ "$#" -eq 1 ]; then rm -rf -- "$1"; fi
   if [ -n "${_OPENCI_TF_GIT_ASKPASS:-}" ] && [ -f "${_OPENCI_TF_GIT_ASKPASS}" ]; then
     rm -f "${_OPENCI_TF_GIT_ASKPASS}"
   fi
@@ -295,26 +297,117 @@ class ScriptParams:
     normalize_drift: bool = False
     extra_flags: tuple[str, ...] = ()
     pipeline_plan_focus: bool = False
+    check_digests: tuple[tuple[str, str], ...] = ()
+    rules_pin: tuple[str, str] | None = None
+    execution_budget: int | None = None
+
+
+def _stage_checks(params: ScriptParams) -> str:
+    """Copy only the generated package members, checking bytes against the script."""
+    if not params.check_digests:
+        return ""
+    return f'''checks_started=0
+checks_dir="$(mktemp -d /tmp/openci-tf-checks.XXXXXXXX)"
+trap '_on_exit "$checks_dir"' EXIT
+python3() {{ command python3 -I "$@"; }}
+python3 - "$checks_dir" <<'OPENCI_TF_STAGE_CHECKS'
+import hashlib
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+rules = root / "rules"
+rules.mkdir()
+for name, digest in {params.check_digests!r}:
+    source = pathlib.Path("openci_tf_checks") / name
+    if source.is_symlink() or not source.is_file():
+        raise SystemExit("Missing trusted check input")
+    data = source.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise SystemExit("Trusted check input checksum mismatch")
+    destination = root if name == "checks.py" else rules
+    (destination / name).write_bytes(data)
+OPENCI_TF_STAGE_CHECKS'''
 
 
 def _installer_specs(params: ScriptParams) -> tuple[tuple[str, str], ...]:
     specs = ((params.binary, params.binary_version),)
+    if params.check_digests:
+        if params.verb not in {"plan", "report", "plan_destroy"}:
+            raise ValueError("checks require a saved plan")
+        specs += (OPA_INSTALLER,)
     if params.verb in {"plan", "report"} and not params.pipeline_plan_focus:
         return (*specs, ("tfsec", "1.28.10"), ("infracost", "0.10.39"))
     return specs
 
 
-def _artifact_names(verb: str, *, pipeline_plan_focus: bool = False) -> tuple[str, ...]:
+def _artifact_names(verb: str, *, pipeline_plan_focus: bool = False, checked: bool = False) -> tuple[str, ...]:
+    evidence = ("checks.json",) if checked else ()
     if verb == "plan_destroy":
-        return ("init.out", "validate.out", "destroy.plan.out")
+        return (*evidence, "init.out", "validate.out", "destroy.plan.out")
     if verb == "apply":
         return ("init.out", "validate.out", "plan-show.out", "apply.out")
     if verb == "destroy":
         return ("init.out", "validate.out", "plan-show.out", "destroy.out")
-    names = ("init.out", "validate.out", "tf/plan.out", "drift.json")
+    names = (*evidence, "init.out", "validate.out", "tf/plan.out", "drift.json")
     if verb in {"plan", "report"} and not pipeline_plan_focus:
         return (*names, "tfsec.json", "tfsec.output", "infracost.json", "infracost.output")
     return names
+
+
+def _render_plan_checks(params: ScriptParams) -> str:
+    if not params.check_digests and params.rules_pin is None:
+        return ""
+    if not params.check_digests or not params.rules_pin or not params.execution_budget:
+        raise ValueError("plan checks require verified files, rules pin and execution budget")
+    return rf'''
+check_file="${{ARTIFACTS_DIR:?}}/checks.json"
+rm -f -- "$check_file"
+checks_started=1
+python3 - "$checks_dir" "$plan_file" "$metadata_file" "$check_file" "$SECONDS" <<'OPENCI_TF_CHECK_PLAN'
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import subprocess
+import sys
+
+root, plan, metadata_path, destination = map(Path, sys.argv[1:5])
+parser = runpy.run_path(str(root / "checks.py"))
+metadata = json.loads(metadata_path.read_bytes())
+commit, tree = {params.rules_pin!r}
+binding = dict(metadata=metadata, rules_commit=commit, rules_tree=tree)
+# Leave time for the EXIT trap. Neither command's diagnostics are public.
+timeout = min(60, {params.execution_budget} - int(sys.argv[5]) - 15)
+with plan.open("rb") as handle:
+    digest = hashlib.file_digest(handle, "sha256").hexdigest()
+output = None
+if digest == metadata["sha256"] and timeout > 0:
+    pipeline = subprocess.Popen([
+        "bash", "-o", "pipefail", "-c",
+        '"$1" show -json "$2" | "$3" eval --stdin-input --strict-builtin-errors '
+        '--format=json --data "$4" data.openci.checks | head -c 65537',
+        "plan-check", {f'{bin_dir(params.execution_target)}/{params.binary}'!r}, str(plan),
+        {f'{bin_dir(params.execution_target)}/opa'!r}, str(root / "rules"),
+    ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True,
+       env={{k: v for k, v in os.environ.items() if not k.startswith("OPA_")}})
+    try:
+        raw, _ = pipeline.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        os.killpg(pipeline.pid, signal.SIGKILL)
+        pipeline.communicate()
+    else:
+        if pipeline.returncode == 0 and len(raw) <= 65536:
+            output = raw
+body = parser["build_plan_checks"](output, **binding)
+checks = parser["parse_plan_checks"](body, **binding)
+with destination.open("xb") as handle:
+    handle.write(body)
+if parser["blocks_mutation"](checks):
+    raise SystemExit("Saved plan checks failed.")
+OPENCI_TF_CHECK_PLAN'''
 
 
 def _render_plan_like(params: ScriptParams) -> str:
@@ -332,8 +425,17 @@ def _render_plan_like(params: ScriptParams) -> str:
         for binary, version in _installer_specs(params)
     )
     artifact_names = " ".join(
-        _artifact_names(params.verb, pipeline_plan_focus=params.pipeline_plan_focus)
+        _artifact_names(params.verb, pipeline_plan_focus=params.pipeline_plan_focus, checked=bool(params.check_digests))
     )
+    check_upload = '''
+    if [ "$name" = checks.json ]; then
+      [ "${checks_started:-}" = 1 ] || continue
+      if [ ! -s "$artifact" ] || [ -z "${ARTIFACT_PUT_URL_CHECKS_JSON:-}" ]; then
+        echo "Error: missing plan check upload" >&2
+        upload_failed=1
+        continue
+      fi
+    fi''' if params.check_digests else ""
     if destroy_plan:
         plan_artifact_helper = _DESTROY_PLAN_ARTIFACT_HELPER
         plan_setup = 'plan_dir="${ARTIFACTS_DIR:-/tmp}/binary-plan"\nmkdir -p "$plan_dir"\nplan_file="$plan_dir/destroy.plan.tfplan"'
@@ -353,6 +455,7 @@ def _render_plan_like(params: ScriptParams) -> str:
         out_flag = ""
         plan_upload = ""
         output_path = "tf/plan.out"
+    plan_checks = _render_plan_checks(params)
     scan_block = """
 set +e
 tfsec . --format json --soft-fail --out "${ARTIFACTS_DIR:-/tmp}/tfsec.json"
@@ -398,7 +501,7 @@ set -euo pipefail
 upload_artifacts() {{
   upload_failed=0
   for name in {artifact_names}; do
-    artifact="${{ARTIFACTS_DIR:-/tmp}}/$name"
+    artifact="${{ARTIFACTS_DIR:-/tmp}}/$name"{check_upload}
     [ -f "$artifact" ] || continue
     upper=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]' | tr -c '[:alnum:]_' '_')
     variable="ARTIFACT_PUT_URL_${{upper}}"
@@ -421,6 +524,7 @@ upload_artifacts() {{
 }}
 {plan_artifact_helper}
 {_GIT_AUTH_SETUP}
+{_stage_checks(params)}
 {installers}
 export PATH={directory}:$PATH
 cd {workdir}
@@ -443,7 +547,7 @@ if [ {str(drift).lower()} = true ]; then
   fi
 elif [ "$status" -ne 0 ]; then
   exit "$status"
-fi{plan_upload}{scan_block}
+fi{plan_upload}{plan_checks}{scan_block}
 '''
 
 

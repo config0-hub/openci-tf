@@ -29,6 +29,7 @@ from src.domain.engine.artifact_paths import (
     manifest_key,
     pointer_type_for_action,
 )
+from src.domain.engine.checks import rules_pin
 from src.domain.engine.lifecycle import (
     conservative_api_expiry_iso,
     done_retention_days,
@@ -318,6 +319,7 @@ def _expected_entry_uri(
     package_bucket = str(manifest["package_bucket"])
     keys = _folder_keys(manifest, pr_number=pr_number, pointer_type=pointer_type)
     key_by_name = {
+        "checks.json": keys.checks_json,
         "init.out": keys.init_out,
         "validate.out": keys.validate_out,
         "tf/plan.out": keys.plan_out,
@@ -499,6 +501,18 @@ def _validate_required_entry_set(manifest: dict[str, Any]) -> None:
         name = entry.get("name")
         if isinstance(name, str):
             names.add(name)
+    if "rules_commit" in manifest or "rules_tree" in manifest:
+        if not {"rules_commit", "rules_tree"} <= manifest.keys() or rules_pin(manifest) is None:
+            raise ValueError("manifest requires both trusted rules IDs")
+        if not manifest.get("failure_reason") and "checks.json" not in names:
+            raise ValueError("checked manifest missing checks.json")
+        if "checks.json" in names:
+            expiries = {entry["expires_at"] for entry in manifest["entries"]
+                        if entry["name"] in {"checks.json", "plan.tfplan", "destroy.plan.tfplan"}}
+            if len(expiries) != 1:
+                raise ValueError("checks.json expiry must match the saved plan")
+            datetime.fromisoformat(next(iter(expiries)))
+            names.remove("checks.json")
     if manifest.get("failure_reason"):
         if action in {"plan", "report"}:
             allowed = (
@@ -667,6 +681,8 @@ def build_manifest(
     folder_keys: FolderArtifactKeys | None = None,
     manifest_object_key: str | None = None,
     pipeline_plan_focus: bool = False,
+    pin: tuple[str, str] | None = None,
+    check_entry: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build one bounded manifest enumerating validated artifact pointers."""
     tmp_bucket = buckets.tmp_bucket
@@ -921,6 +937,10 @@ def build_manifest(
         manifest["pointer_type"] = pointer_type
     if pipeline_plan_focus:
         manifest["pipeline_plan_focus"] = True
+    if pin is not None:
+        manifest["rules_commit"], manifest["rules_tree"] = pin
+    if check_entry is not None:
+        manifest["entries"].append(check_entry)
     bounded_failure = _bound_failure_reason(failure_reason)
     if bounded_failure:
         manifest["failure_reason"] = bounded_failure
@@ -956,6 +976,8 @@ def build_failure_manifest(
     pr_number: int | None = None,
     pointer_type: str | None = None,
     manifest_object_key: str | None = None,
+    pin: tuple[str, str] | None = None,
+    check_entry: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Deterministic failure manifest for terminal inner failures before Collect."""
     _strict_non_negative_int(attempt, label="manifest attempt")
@@ -992,6 +1014,10 @@ def build_failure_manifest(
         manifest["pr_number"] = pr_number
     if pointer_type is not None:
         manifest["pointer_type"] = pointer_type
+    if pin is not None:
+        manifest["rules_commit"], manifest["rules_tree"] = pin
+    if check_entry is not None:
+        manifest["entries"].append(check_entry)
     manifest["manifest_sha256"] = _canonical_manifest_digest(manifest)
     validate_manifest_schema(
         manifest,

@@ -197,6 +197,42 @@ def test_plan_render_appends_metadata(monkeypatch):
     assert all("### openci-tf command" not in body for body in posted)
 
 
+@pytest.mark.parametrize("focused", [False, True])
+def test_render_replays_winning_checks_before_plan_text(monkeypatch, focused):
+    from src.platform.aws import run_registry
+
+    event = _plan_event(pipeline_plan_focus=focused, steps=[["infra/a"]])
+    outcome = event["outcomes"][0]
+    outcome.update(succeeded=False, error="policy failure", manifest_sha256="a" * 64, attempt=1)
+    checks = [{"kind": "opa", "name": "owner<rule>", "status": "deny", "resource": "aws_s3_bucket.logs",
+               "message": "Set Owner & Team.", "rules_commit": "b" * 40}]
+    winner = {**outcome, "checks": checks}
+    writes, posted = [], []
+    monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
+    monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
+    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
+    monkeypatch.setattr(run_registry, "get_folder_record", lambda run, folder: winner)
+    monkeypatch.setattr(run_registry, "put_folder_record", lambda **kw: writes.append(kw))
+    monkeypatch.setattr(run_registry, "update_run_status", lambda *_, **__: None)
+    monkeypatch.setattr(render, "get_github_token", lambda _: "token")
+    monkeypatch.setattr(render.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _: object()))
+    monkeypatch.setattr(render, "list_text_prefix", lambda *_: {"checks.json": "PRIVATE_SENTINEL", "tf/plan.out": "x" * 80000})
+    monkeypatch.setattr(render.run_lock, "release", lambda *_, **__: None)
+    monkeypatch.setattr(render, "GitHubClient", lambda _: _noop_github_client())
+    monkeypatch.setattr(render, "_delete_and_repost", lambda *args, **kw: posted.append(args[3]) or 1)
+    monkeypatch.setattr(render, "_delete_generated_comment", lambda *_, **__: None)
+    monkeypatch.setattr(render, "_delete_transient_status_comment", lambda *_: [])
+    for _ in range(2):
+        assert render.handler(event, None)["execution_failed"]
+        assert writes[-1]["checks"] == checks
+    assert "checks" not in outcome
+    assert "deny | infra/a | owner&lt;rule&gt; | aws_s3_bucket.logs | Set Owner &amp; Team." in posted[0][:1000]
+    assert all("PRIVATE_SENTINEL" not in body for body in posted)
+    winner["attempt"] = 2
+    with pytest.raises(ValueError, match="winning folder attempt"):
+        render.handler(event, None)
+
+
 def test_generated_marker_cleanup_deletes_only_bot_comments():
     marker_deleted: list[int] = []
     marker = format_comment_object_marker("org/repo", 7, "plan", "infra/a")

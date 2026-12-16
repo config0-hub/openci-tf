@@ -44,6 +44,13 @@ RUN dnf install -y git jq tar unzip && dnf clean all \
     && tofu version \
     && just --version
 
+# Exercise the same verified OPA release as the plan runner.
+RUN curl --fail --show-error --silent --location \
+      https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_linux_amd64_static \
+      --output /usr/local/bin/opa \
+    && echo '287fd4055e516c612d6beaf04d29413cdea2c3bcbac57d8e0b385f83ec025c5b  /usr/local/bin/opa' | sha256sum -c - \
+    && chmod +x /usr/local/bin/opa && opa version
+
 # Copy source, tests, and the tracked repository contracts inspected by tests.
 # .dockerignore excludes local Terraform state/configuration and credentials.
 COPY src/ ${LAMBDA_TASK_ROOT}/src/

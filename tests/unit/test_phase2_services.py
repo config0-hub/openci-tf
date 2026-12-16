@@ -14,6 +14,11 @@ from src.services.render import handler as render
 from src.services.resolve import validate_and_resolve as resolve
 
 _CLONE_TOKEN = "/openci-tf/clone-token/test"
+@pytest.fixture(autouse=True)
+def _no_default_branch_rules(monkeypatch):
+    monkeypatch.setattr(resolve, "resolve_rules", lambda *_, **__: (None, None))
+
+
 _GITHUB_URL = "https://github.com/org/repo.git"
 _FULL_SHA = "a" * 40
 
@@ -87,7 +92,7 @@ def test_resolve_consumes_parse_preserved_settings_contract_and_builds_inner_map
     monkeypatch.setattr(resolve, "shallow_clone", lambda *_args, **_kwargs: "clone")
     monkeypatch.setattr(resolve, "cleanup_clone", lambda _: None)
     monkeypatch.setattr(resolve, "validate_reserved_package_names", lambda _: None)
-    monkeypatch.setattr(resolve, "resolve_outer_state", lambda *_: {"folder_configs": {"infra/a": {"account_alias": "target"}}, "upstream_urls": {"tofu": "https://example/tofu"}})
+    monkeypatch.setattr(resolve, "resolve_outer_state", lambda *_, **__: {"folder_configs": {"infra/a": {"account_alias": "target"}}, "upstream_urls": {"tofu": "https://example/tofu"}})
     monkeypatch.setattr(resolve, "load_account_alias", lambda _: SimpleNamespace(account_id="123456789012", role_name="target", poweruser_role_name=None, external_id="openci-tf-6be00970ed31c57d", max_ttl=3600))
     monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_, **__: None)
     monkeypatch.setattr(resolve, "set_run_deadline", lambda *_args, **_kwargs: None)
@@ -131,7 +136,7 @@ def test_resolve_projects_folder_gate_flags_before_observation_writes(monkeypatc
     monkeypatch.setattr(
         resolve,
         "resolve_outer_state",
-        lambda *_: {
+        lambda *_, **__: {
             "folder_configs": {
                 "infra/a": {"account_alias": "target"},
                 "infra/b": {
@@ -185,7 +190,7 @@ def test_resolve_rejects_malformed_folder_gate_flags(monkeypatch):
     monkeypatch.setattr(
         resolve,
         "resolve_outer_state",
-        lambda *_: {
+        lambda *_, **__: {
             "folder_configs": {"infra/a": {"account_alias": "target", "apply": True}},
             "upstream_urls": {"tofu": "https://example/tofu"},
         },
@@ -270,7 +275,7 @@ def test_resolve_held_lock_is_skipped_with_reply(monkeypatch):
     monkeypatch.setattr(resolve, "shallow_clone", lambda *_args, **_kwargs: "clone")
     monkeypatch.setattr(resolve, "cleanup_clone", lambda _: None)
     monkeypatch.setattr(resolve, "validate_reserved_package_names", lambda _: None)
-    monkeypatch.setattr(resolve, "resolve_outer_state", lambda *_: {"folder_configs": {"infra/a": {"account_alias": "target"}}, "upstream_urls": {"tofu": "https://example/tofu"}})
+    monkeypatch.setattr(resolve, "resolve_outer_state", lambda *_, **__: {"folder_configs": {"infra/a": {"account_alias": "target"}}, "upstream_urls": {"tofu": "https://example/tofu"}})
     monkeypatch.setattr(resolve, "load_account_alias", lambda _: SimpleNamespace(account_id="123456789012", role_name="target", poweruser_role_name=None, external_id="openci-tf-6be00970ed31c57d", max_ttl=3600))
     monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_: (_ for _ in ()).throw(LockHeldError("run already in progress (exec other)")))
     result = resolve.handler(_safe_event(), None)
@@ -361,7 +366,7 @@ def test_resolve_propagates_config_resolution_error_for_state_machine_catch(monk
     cleaned = []
     monkeypatch.setattr(resolve, "cleanup_clone", cleaned.append)
     monkeypatch.setattr(resolve, "validate_reserved_package_names", lambda _: None)
-    monkeypatch.setattr(resolve, "resolve_outer_state", lambda *_: (_ for _ in ()).throw(ConfigResolutionError("unknown folder: infra/missing")))
+    monkeypatch.setattr(resolve, "resolve_outer_state", lambda *_, **__: (_ for _ in ()).throw(ConfigResolutionError("unknown folder: infra/missing")))
     with pytest.raises(ConfigResolutionError, match="unknown folder"):
         resolve.handler(_safe_event(), None)
     assert cleaned == ["clone"]

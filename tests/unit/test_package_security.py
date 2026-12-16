@@ -2,13 +2,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Security tests for package archive construction."""
 
+import json
 import os
+import subprocess
 import zipfile
 from pathlib import Path
 
 import pytest
 
 from src.core.errors import ConfigResolutionError
+from src.domain.engine import checks
+from src.services.run_folder import prepare_and_submit as prepare
+from tests.helpers.frozen_account import frozen_account_fields
+from tests.unit.test_report_fix import _prepare_env
 from src.platform.git.package import (
     _RESERVED_MEMBER_BASENAMES,
     PackagePathError,
@@ -116,7 +122,7 @@ def test_check_use_swap_is_rejected_and_partial_archive_removed(tmp_path, monkey
 
 @pytest.mark.parametrize(
     "relative",
-    ["openci_tf_run.sh", "nested/module/secrets.enc.json"],
+    ["openci_tf_run.sh", "nested/module/secrets.enc.json", "openci_tf_checks/0.rego"],
 )
 def test_reserved_generated_member_name_is_rejected_anywhere(tmp_path, relative):
     root = tmp_path / "root"
@@ -182,3 +188,69 @@ def test_reserved_name_rejected_for_every_entry_type(tmp_path, reserved, shape):
         (target / reserved).symlink_to(folder / "main.tf")
     with pytest.raises(ConfigResolutionError, match="reserved package name"):
         validate_reserved_package_names(str(folder))
+
+
+def test_prepare_stages_only_verified_rules_outside_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "checkout"
+    root.mkdir()
+    folder = _prepare_env(monkeypatch, root)
+    untrusted = root / ".openci_tf/rules"
+    untrusted.mkdir(parents=True)
+    (untrusted / "check.rego").write_text("package pr")
+    (folder / "checks.json").write_text('{"status":"pass"}')
+    (root / "hashlib.py").write_text('raise AssertionError("PR import")')
+    trusted = b"package openci\nchecks := []\n"
+    pin = {"rules_commit": "b" * 40, "rules_tree": "c" * 40}
+    source = "https://github.com/org/repo.git"
+    secrets = {}
+    archive = tmp_path / "package.zip"
+
+    def read_rules(url: str, **kwargs: str) -> dict[str, bytes]:
+        assert url == source
+        assert kwargs == {"token": "github-token", "repo_name": "org/repo", **pin}
+        return {"nested/check.rego": trusted}
+
+    def encrypt(path: str, _kms: str) -> str:
+        secrets.update(json.loads(Path(path).read_bytes()))
+        Path(path).write_bytes(b"encrypted")
+        return path
+
+    monkeypatch.setattr(prepare, "read_rules", read_rules)
+    monkeypatch.setattr(prepare.sops, "encrypt_file", encrypt)
+    monkeypatch.setattr(prepare.s3, "upload_file", lambda path, *_, **__: Path(path).replace(archive))
+    event = {
+        **frozen_account_fields(), **pin, "action": "plan_destroy", "folder": "folder", "run_id": "run",
+        "attempt": 0, "deadline_at": "2999-01-01T00:00:00Z", "budget": 900, "pipeline_plan_focus": True,
+        "upstream_urls": {"opa:1.23.2": "https://example/opa"}, "folder_config": {"account_alias": "target"},
+        "repo_name": "org/repo", "git_url": source, "ssm_openci_tf_github_token": "/openci-tf/clone-token/test",
+        "commit_hash": "a" * 40,
+    }
+    prepare.handler(event, None)
+    assert secrets["UPSTREAM_URL_OPA_1_23_2"] == "https://example/opa"
+    assert secrets["ARTIFACT_PUT_URL_CHECKS_JSON"]
+    assert "CACHE_GET_URL_OPA_1_23_2" in secrets and "CACHE_PUT_URL_OPA_1_23_2" in secrets
+    engine = tmp_path / "engine"
+    with zipfile.ZipFile(archive) as package:
+        assert package.read("openci_tf_checks/checks.py") == Path(checks.__file__).read_bytes()
+        assert package.read("openci_tf_checks/0.rego") == trusted
+        package.extractall(engine)
+    script = (engine / "openci_tf_run.sh").read_text()
+    assert "CACHE_GET_URL_OPA_1_23_2" in script and "tfsec" not in script
+    stage = script.split("BIN_DIR=", 1)[0] + '''
+echo "$checks_dir"
+ls "$checks_dir/rules"
+cat "$checks_dir/rules/0.rego"
+test ! -e "$checks_dir/checks.json"
+'''
+    completed = subprocess.run(["bash", "-c", stage], cwd=engine, capture_output=True, check=True)
+    path, files, body = completed.stdout.split(b"\n", 2)
+    assert files == b"0.rego" and body == trusted
+    assert not Path(path.decode()).is_relative_to(engine) and not Path(path.decode()).exists()
+    (engine / "openci_tf_checks/0.rego").write_text("package tampered")
+    failed = subprocess.run(["bash", "-c", stage], cwd=engine, capture_output=True)
+    assert failed.returncode != 0 and b"checksum mismatch" in failed.stderr
+    with pytest.raises(ValueError, match="rules pin"):
+        prepare.handler({**event, "rules_tree": None}, None)
+    del event["rules_commit"]
+    with pytest.raises(KeyError, match="rules_commit"):
+        prepare.handler(event, None)

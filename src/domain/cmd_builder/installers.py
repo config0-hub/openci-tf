@@ -9,7 +9,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 _RUNTIME_BINARIES = frozenset({"terraform", "tofu"})
-_TOOL_BINARIES = frozenset({"tfsec", "infracost"})
+OPA_INSTALLER = ("opa", "1.23.2")
+_TOOL_BINARIES = frozenset({"tfsec", "infracost", "opa"})
 _SUPPORTED_BINARIES = _RUNTIME_BINARIES | _TOOL_BINARIES
 
 # A tf_runtime is binary:SemVer. The version lands in the generated bash, the
@@ -27,6 +28,10 @@ class PinnedInstaller:
 # version installs from its own release, checked against that release's
 # SHA256SUMS file (runtime_release, render_installer).
 PINNED_INSTALLERS: dict[tuple[str, str], PinnedInstaller] = {
+    OPA_INSTALLER: PinnedInstaller(
+        url="https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_linux_amd64_static",
+        sha256="287fd4055e516c612d6beaf04d29413cdea2c3bcbac57d8e0b385f83ec025c5b",
+    ),
     ("tfsec", "1.28.10"): PinnedInstaller(
         url="https://github.com/aquasecurity/tfsec/releases/download/v1.28.10/tfsec_1.28.10_linux_amd64.tar.gz",
         sha256="16601d830bf13590cf2e9537e48d1a9c33f87b2f715f46e359f93fc4457320bc",
@@ -205,6 +210,13 @@ def render_installer(binary: str, version: str, target: str) -> str:
     legacy_cache_put = _legacy_environment_name(binary, "CACHE_PUT_URL")
     legacy_upstream = _legacy_environment_name(binary, "UPSTREAM_URL")
     extract = "python3 -c 'import zipfile, sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \"$archive\" \"$extract_dir\"" if binary == "terraform" else "python3 -c 'import tarfile, sys; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter=\"data\")' \"$archive\" \"$extract_dir\""
+    check_hit = ""
+    if binary == "opa":
+        check_hit = f'''else
+  {_expected_sha256(binary, version)}
+  echo "$expected  $archive" | sha256sum -c -
+'''
+        extract = 'mv "$archive" "$extract_dir/opa"'
     return f'''BIN_DIR={directory!r}
 mkdir -p "$BIN_DIR"
 archive="$BIN_DIR/{binary}-{version}.download"
@@ -219,7 +231,7 @@ if ! s3_curl "$archive" "$cache_get_url"; then
   {_expected_sha256(binary, version)}
   echo "$expected  $archive" | sha256sum -c -
   s3_curl - -H 'Content-Type: application/octet-stream' --upload-file "$archive" "$cache_put_url"
-fi
+{check_hit}fi
 {extract}
 installed="$extract_dir/{binary}"
 if [ ! -f "$installed" ]; then installed="$extract_dir/{binary}-linux-amd64"; fi

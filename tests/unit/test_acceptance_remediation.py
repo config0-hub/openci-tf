@@ -153,6 +153,7 @@ def test_manifest_collect_binding_validation_accepts_complete_manifest(monkeypat
     monkeypatch.setenv("PACKAGE_BUCKET_NAME", "pkg")
     collect.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "exec_id": "run.abc.0",
             "attempt": 0,
             "succeeded": True,
@@ -464,6 +465,8 @@ def test_finalizer_rehydrates_compact_map_items_without_execution_id_mismatch(mo
         {
             "run_id": "1787618846778.538c5fed",
             "map_shared": {
+                "rules_commit": None,
+                "rules_tree": None,
                 "upstream_urls": {"tofu:1.10.6": "https://example.com/tofu"},
                 "repo_name": "org/repo",
                 "git_url": "https://github.com/org/repo.git",
@@ -719,6 +722,7 @@ def test_writer_then_persister_use_byte_equivalent_outcome(monkeypatch):
         lambda **kwargs: persisted.append(kwargs),
     )
     event = {
+        "rules_commit": None, "rules_tree": None,
         "run_id": "run",
         "folder": "infra/a",
         "action": "plan",
@@ -766,6 +770,7 @@ def test_write_failure_manifest_reconciles_existing_success_manifest(monkeypatch
     )
     summary = write_failure_manifest.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "run_id": "run",
             "folder": "infra/a",
             "action": "plan",
@@ -1013,6 +1018,7 @@ def test_collect_reconciles_committed_success_on_failed_event(monkeypatch):
     )
     summary = collect.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "exec_id": exec_id,
             "attempt": 0,
             "succeeded": False,

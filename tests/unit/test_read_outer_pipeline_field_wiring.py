@@ -71,6 +71,8 @@ def _full_map_item(
         "commit_hash": "a" * 40,
         "ssm_openci_tf_github_token": "/openci-tf/github/token",
         "ssm_infracost_api_key": "/openci-tf/infracost/key",
+        "rules_commit": None,
+        "rules_tree": None,
         "step_index": 0,
         "pipeline_plan_focus": pipeline_plan_focus,
     }
@@ -130,6 +132,7 @@ def _wire_validate_handler(
         lambda *_args, **_kwargs: str(clone_dir),
     )
     monkeypatch.setattr(validate_and_resolve, "cleanup_clone", lambda *_: None)
+    monkeypatch.setattr(validate_and_resolve, "resolve_rules", lambda *_, **__: (None, None))
     monkeypatch.setattr(
         validate_and_resolve, "validate_reserved_package_names", lambda *_: None
     )
@@ -244,6 +247,8 @@ def test_regular_single_folder_resolve_emits_pipeline_fields(monkeypatch, read_o
     _wire_validate_handler(monkeypatch, folders=folders)
     resolved = validate_and_resolve.handler(_handler_event(folders=folders), object())
 
+    assert resolved["map_shared"]["rules_tree"] is None
+    assert resolved["map_shared"]["rules_commit"] is None
     assert resolved["pipeline_plan_focus"] is False
     assert resolved["pipeline_mutation_plan_first"] is False
     assert resolved["pending_mutation_action"] is None
@@ -263,18 +268,32 @@ def test_pipeline_preview_resolve_emits_pipeline_fields(
     )
     monkeypatch.chdir(tmp_path)
     _wire_validate_handler(monkeypatch, folders=[], clone_dir=tmp_path, use_real_outer_state=True)
+    pins = iter([("b" * 40, "c" * 40)])
+    monkeypatch.setattr(validate_and_resolve, "resolve_rules", lambda *_, **__: next(pins))
     event = _handler_event(
         action="plan",
         folders=[],
         pipeline="data/primary",
     )
+    event["settings"]["upstream_urls"] = {**_UPSTREAMS, "opa:1.23.2": "https://example/opa"}
     resolved = validate_and_resolve.handler(event, object())
 
     assert resolved["pipeline_plan_focus"] is True
     assert resolved["pipeline_mutation_plan_first"] is False
     assert resolved["pending_mutation_action"] is None
     assert all(item["pipeline_plan_focus"] is True for item in resolved["map_items"])
+    assert set(resolved["map_shared"]["upstream_urls"]) == {"tofu:1.10.6", "opa:1.23.2"}
     _assert_read_outer_paths_resolve(resolved, read_outer_definition)
+    for name in ("RunFolders", "RunStepFolders"):
+        selector = read_outer_definition["States"][name]["ItemSelector"]
+        for field in ("rules_commit", "rules_tree"):
+            shared = resolved["map_shared"].copy()
+            missing = shared.pop(field)
+            for item in resolved["map_items"]:
+                assert field not in item
+                assert _resolve_item_selector(selector, state=resolved, map_item=item)[field] == missing
+                with pytest.raises(KeyError):
+                    _resolve_item_selector(selector, state={**resolved, "map_shared": shared}, map_item=item)
 
 
 @pytest.mark.parametrize(
@@ -297,20 +316,23 @@ def test_plan_first_mutation_resolve_emits_pipeline_fields(
     )
     monkeypatch.chdir(tmp_path)
     _wire_validate_handler(monkeypatch, folders=[], clone_dir=tmp_path, use_real_outer_state=True)
-    event = _handler_event(
-        action=resolved_action,
-        folders=[],
-        pipeline="data/primary",
-        pipeline_step=1,
-        pipeline_mutation_plan_first=True,
-        pending_mutation_action=pending_action,
-    )
+    from src.services.resolve import handler as parse_handler
+
+    event = _handler_event()
+    del event["action"]
+    event["webhook_info"]["comment_body"] = f"tf {pending_action} pipeline data/primary step 1"
+    event = parse_handler.handler(event, None)
+    monkeypatch.setattr(validate_and_resolve, "resolve_rules", lambda *_, **__: ("b" * 40, "c" * 40))
+    event["settings"]["upstream_urls"] = {**_UPSTREAMS, "opa:1.23.2": "https://example/opa"}
     resolved = validate_and_resolve.handler(event, object())
 
+    assert resolved["map_shared"]["rules_tree"] == "c" * 40
+    assert "opa:1.23.2" in resolved["map_shared"]["upstream_urls"]
     assert resolved["action"] == resolved_action
     assert resolved["pipeline_plan_focus"] is True
     assert resolved["pipeline_mutation_plan_first"] is True
     assert resolved["pending_mutation_action"] == pending_action
+    assert resolved["map_items"][0]["folder"] == ("infra/rds" if pending_action == "destroy" else "infra/vpc")
     assert resolved["map_items"][0]["pipeline_plan_focus"] is True
     _assert_read_outer_paths_resolve(resolved, read_outer_definition)
 

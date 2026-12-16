@@ -27,7 +27,7 @@ from tests.helpers.frozen_account import apply_prepare_handler_env, frozen_accou
 
 _CLONE_TOKEN = "/openci-tf/clone-token/test"
 _INFRACOST_KEY = "/openci-tf/infracost/api_key"
-_PREPARE_BINDING = frozen_account_fields()
+_PREPARE_BINDING = {**frozen_account_fields(), "rules_commit": None, "rules_tree": None}
 _FULL_SHA = "a" * 40
 # A tofu cache miss also fetches the release's SHA256SUMS file. sha256sum is
 # faked in these scripts, so any entry for the archive passes.

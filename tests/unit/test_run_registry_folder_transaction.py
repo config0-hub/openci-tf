@@ -59,6 +59,21 @@ def test_put_folder_attempt_serializes_update_key(mock_table, mock_client):
     )
 
 
+@patch("src.platform.aws.run_registry._shared.transact_write_items")
+@patch("src.platform.aws.run_registry._shared._table")
+def test_checks_follow_the_winning_attempt_and_clear_on_replacement(table, transact):
+    table.return_value.name = "registry"
+    checks = [{"kind": "opa", "name": "tags", "status": "deny", "message": "Missing tag.", "rules_commit": "d" * 40}]
+    for attempt, result in enumerate((checks, None)):
+        put_folder_attempt(run_id="run", folder="infra/a", account_id="998038917735", execution_id=f"exec-{attempt}",
+                           attempt=attempt, status="failed", checks=result)
+        put, update = transact.call_args.kwargs["transact_items"]
+        assert put["Put"]["Item"].get("checks") == result
+        assert update["Update"]["ExpressionAttributeValues"].get(":checks") == result
+        assert ":attempt > #attempt" in update["Update"]["ConditionExpression"]
+        assert ("REMOVE #checks" in update["Update"]["UpdateExpression"]) == (result is None)
+
+
 def test_put_folder_attempt_rejects_out_of_bounds_step_index():
     with pytest.raises(ValueError, match="step_index"):
         put_folder_attempt(

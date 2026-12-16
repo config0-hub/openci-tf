@@ -126,6 +126,8 @@ def _full_map_item(folder: str, *, config: dict | None = None) -> dict:
         "repo_name": "org/repo",
         "git_url": "https://github.com/org/repo.git",
         "commit_hash": "a" * 40,
+        "rules_commit": None,
+        "rules_tree": None,
         "ssm_openci_tf_github_token": "/openci-tf/github/token",
         "ssm_infracost_api_key": "/openci-tf/infracost/key",
     }
@@ -175,6 +177,7 @@ def _wire_handler(monkeypatch, *, folders: list[str], config: dict) -> list[tupl
         lambda *_args, **_kwargs: "/tmp/fake-clone",
     )
     monkeypatch.setattr(validate_and_resolve, "cleanup_clone", lambda *_: None)
+    monkeypatch.setattr(validate_and_resolve, "resolve_rules", lambda *_, **__: (None, None))
     monkeypatch.setattr(
         validate_and_resolve, "validate_reserved_package_names", lambda *_: None
     )
@@ -182,7 +185,7 @@ def _wire_handler(monkeypatch, *, folders: list[str], config: dict) -> list[tupl
     monkeypatch.setattr(
         validate_and_resolve,
         "resolve_outer_state",
-        lambda *_: {
+        lambda *_, **__: {
             "folder_configs": {folder: config for folder in folders},
             "upstream_urls": _upstream_urls(),
         },
@@ -573,6 +576,8 @@ def test_rendered_outer_map_item_selector_merges_shared_fields():
 
 def test_credential_retry_merge_preserves_required_fields():
     shared = {
+        "rules_commit": None,
+        "rules_tree": None,
         "upstream_urls": _upstream_urls(),
         "repo_name": "org/repo",
         "git_url": "https://github.com/org/repo.git",
@@ -723,6 +728,7 @@ def test_malformed_marker_failure_writer_emits_single_item(monkeypatch):
     )
     summary = write_failure_manifest.handler(
         {
+            "rules_commit": None, "rules_tree": None,
             "run_id": "run123",
             "folder": "infra/a",
             "action": "plan",

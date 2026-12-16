@@ -3,10 +3,14 @@
 """Confirm apply/destroy intent tokens and start execution runs."""
 from __future__ import annotations
 
+from subprocess import TimeoutExpired
 from typing import Any
 
 from src.domain.intent.gates import evaluate_confirm_gates
 from src.domain.intent.models import IntentGateFailure
+from src.domain.intent.plan_lookup import find_newest_fresh_plan_run, load_checked_plans, pinned_plan_has_rules
+from src.platform.aws.ssm import get_github_token
+from src.platform.git.clone import resolve_rules
 from src.platform.aws.intent_registry import IntentTokenConflictError, IntentTokenNotReadyError
 from src.services.intent.registry import get_intent, mark_intent_used
 
@@ -19,6 +23,7 @@ def confirm_intent(
     trigger_id: str,
     pr_number: int,
     repo_name: str,
+    settings: dict[str, Any],
 ) -> tuple[list[IntentGateFailure], dict[str, Any] | None]:
     record = get_intent(token)
     if record is None:
@@ -40,6 +45,33 @@ def confirm_intent(
     )
     if failures:
         return failures, None
+    if not record.folder_pins or tuple(pin.folder for pin in record.folder_pins) != record.folders:
+        return [IntentGateFailure("Missing pinned plans. Run a fresh plan.")], None
+    github_token = get_github_token(settings["ssm_openci_tf_github_token"])
+    try:
+        _, tree = resolve_rules(settings["git_url"], repo_name=repo_name, token=github_token)
+        checked_plans = load_checked_plans(
+            trigger_id=trigger_id, repo_name=repo_name, pr_number=pr_number, rules_tree=tree,
+        )
+    except (ValueError, RuntimeError, TimeoutExpired):
+        return [IntentGateFailure("Could not verify the current repository rules or plan history. Run a fresh plan.")], None
+    for pin in record.folder_pins:
+        if checked_plans is None:
+            if pinned_plan_has_rules(
+                repo_name=repo_name, pr_number=pr_number, run_id=pin.source_run_id,
+                folder=pin.folder, mutation_action=action,
+            ):
+                return [IntentGateFailure("Pinned plan is no longer valid. Run a fresh plan.", folder=pin.folder)], None
+            continue
+        lookup = find_newest_fresh_plan_run(
+            trigger_id=trigger_id, repo_name=repo_name, pr_number=pr_number, folder=pin.folder,
+            mutation_action=action, commit_hash=commit_hash, account_id=pin.account_id,
+            expected_tf_runtime=pin.tf_runtime, checked_plans=checked_plans,
+        )
+        match = lookup.match
+        if (not match or match["run_id"] != pin.source_run_id or match["plan_sha256"] != pin.plan_sha256
+                or match["plan_artifact_name"] != pin.plan_artifact_name):
+            return [IntentGateFailure("Pinned plan is no longer valid. Run a fresh plan.", folder=pin.folder)], None
     try:
         confirmed = mark_intent_used(token, trigger_id=trigger_id, pr_number=pr_number)
     except (IntentTokenConflictError, IntentTokenNotReadyError) as error:
