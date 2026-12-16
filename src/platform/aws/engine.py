@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import time
 import uuid
 
 import boto3
+from botocore.exceptions import BotoCoreError, ClientError
 
 from src.core.aws_ids import is_valid_codebuild_build_id
 from src.core.errors import EngineAckError
@@ -68,10 +70,17 @@ def resolve_codebuild_build_id(
                 request["nextToken"] = next_token
             else:
                 request["sortOrder"] = "DESCENDING"
-            response = client.list_builds_for_project(**request)
-            build_ids = response.get("ids") if isinstance(response.get("ids"), list) else []
+            try:
+                response = client.list_builds_for_project(**request)
+                build_ids = response.get("ids") if isinstance(response.get("ids"), list) else []
+                if build_ids:
+                    details = client.batch_get_builds(ids=build_ids[:page_size]).get("builds", [])
+            except (ClientError, BotoCoreError) as error:
+                logging.getLogger(__name__).warning(
+                    "CodeBuild lookup failed for trigger %s: %s", trigger_id, error
+                )
+                return None
             if build_ids:
-                details = client.batch_get_builds(ids=build_ids[:page_size]).get("builds", [])
                 for build in details:
                     if not isinstance(build, dict):
                         continue
