@@ -151,7 +151,7 @@ def test_saved_plan_checks_use_private_show_and_upload_before_exit(
     if status in {"warn", "deny"}:
         rule = f'checks := [{{"name":"guard","status":"{status}","message":"Check tags."}}] if input.format_version'
     errors = {
-        "syntax_error": (f"checks if {{\n  input.foo ==\n}} # {sentinel}", "4: unexpected } token"),
+        "syntax_error": (f"checks if {{\n  input.foo ==\n}} # {sentinel}", "4: unexpected closing brace"),
         "eval_error": ("checks := [1 / 0] if input.format_version", "2: div: divide by zero"),
         "private_error": (
             "checks := [to_number(input.planned_values.outputs.private.value)]",

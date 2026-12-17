@@ -22,9 +22,15 @@ _ERROR = "Could not evaluate the saved plan against the rules."
 _OVERFLOW = "Plan check results exceed the size limit."
 _MAX_ERROR_DETAIL = 256
 _RULE_ERROR = re.compile(r"\.openci_tf/rules/([^\\]*\.rego):[1-9][0-9]*: (.+)")
+_OPA_TOKEN_ERRORS = {
+    "unexpected { token": "unexpected opening brace",
+    "unexpected } token": "unexpected closing brace",
+    "unexpected = token": "unexpected equals sign",
+}
 # Allow module paths and count/for_each addresses, not attribute values or JSON.
 _ADDRESS_PART = r'[\w-]+(?:\[(?:[0-9]+|"(?:[^"\\]|\\.)*")\])?'
 _ADDRESS = re.compile(rf"{_ADDRESS_PART}(?:\.{_ADDRESS_PART})+")
+# Mirror PlanCheck in Config0's config0_cli/gitops/models.py for all public check text.
 _PRIVATE = re.compile(
     r"(?i)://|[={}\x60]|-----BEGIN|\bbearer\s|(?:AKIA|ASIA)[0-9A-Z]{16}|"
     r"gh[pousr]_[a-z0-9]{20,}|github_pat_|\bconfirm\s+\S+|"
@@ -104,17 +110,12 @@ def _opa_result(commit: str, status: str, message: str) -> dict[str, str]:
 
 def _public_rule_error(message: str) -> bool:
     match = _RULE_ERROR.fullmatch(message)
-    if not match or not message.isprintable():
+    if not match or not message.isprintable() or _PRIVATE.search(message):
         return False
     path, detail = match.groups()
-    if any(part in ("", ".", "..", ".git") for part in path.split("/")) or _PRIVATE.search(path):
+    if any(part in ("", ".", "..", ".git") for part in path.split("/")):
         return False
-    # OPA names punctuation literally and quotes required Rego keywords.
-    if len(detail) > _MAX_ERROR_DETAIL or not detail.strip():
-        return False
-    return not _PRIVATE.search(detail) or bool(re.fullmatch(
-        r"unexpected [{}=] token|`(?:if|contains)` keyword is required [a-z ]+", detail
-    ))
+    return len(detail) <= _MAX_ERROR_DETAIL and bool(detail.strip())
 
 
 def _opa_error(body: bytes, rule_paths: dict[str, str]) -> str:
@@ -143,6 +144,10 @@ def _opa_error(body: bytes, rule_paths: dict[str, str]) -> str:
             detail = f"{builtin}: {code}" if re.fullmatch(r"[a-z][a-z0-9_.]*", builtin) else code
     if len(detail) > _MAX_ERROR_DETAIL:
         detail = code if _PRIVATE.search(detail) else detail[:_MAX_ERROR_DETAIL - 3] + "..."
+    # Rewrite only known OPA diagnostics. Stripping punctuation from arbitrary text could expose values.
+    detail = _OPA_TOKEN_ERRORS.get(detail, detail)
+    if re.fullmatch(r"`(?:if|contains)` keyword is required [a-z ]+", detail):
+        detail = detail.replace("`", "")
     prefix = f".openci_tf/rules/{path}:{row}: "
     if _public_rule_error(prefix + detail):
         return prefix + detail

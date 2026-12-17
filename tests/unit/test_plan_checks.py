@@ -102,8 +102,39 @@ def test_invalid_or_undefined_decision_becomes_one_private_blocking_error(output
     assert blocks_mutation(checks)
 
 
+@pytest.mark.parametrize("finding", [_WARN, _DENY])
+@pytest.mark.parametrize("character", ["{", "}", "=", "`"])
+def test_rule_authors_cannot_use_private_punctuation(finding: dict[str, str], character: str) -> None:
+    output = _output([{**finding, "message": f"unexpected {character} token"}])
+    body = build_plan_checks(output, metadata=_METADATA, **_RULES)
+    check, = parse_plan_checks(body, metadata=_METADATA, **_RULES)
+    assert check["status"] == "error"
+    assert check["message"] == "Could not evaluate the saved plan against the rules."
+
+
+@pytest.mark.parametrize(("detail", "expected"), [
+    ("unexpected } token", "unexpected closing brace"),
+    ("unexpected { token", "unexpected opening brace"),
+    ("unexpected = token", "unexpected equals sign"),
+    ("`if` keyword is required before rule body", "if keyword is required before rule body"),
+    ("`contains` keyword is required for partial set rules", "contains keyword is required for partial set rules"),
+])
+def test_opa_diagnostic_uses_public_text_and_keeps_the_rule_location(detail: str, expected: str) -> None:
+    staged = "/tmp/checks/rules/0.rego"
+    error = {"code": "rego_parse_error", "message": detail, "location": {"file": staged, "row": 9}}
+    body = build_plan_checks(json.dumps({"errors": [error]}).encode(), metadata=_METADATA, **_RULES,
+                             opa_failed=True, rule_paths={staged: "fixes-t4-broken.rego"})
+    check, = parse_plan_checks(body, metadata=_METADATA, **_RULES)
+    assert check["status"] == "error"
+    assert check["message"] == f".openci_tf/rules/fixes-t4-broken.rego:9: {expected}"
+    envelope = json.loads(body)
+    envelope["checks"][0]["message"] = f".openci_tf/rules/fixes-t4-broken.rego:9: {detail}"
+    with pytest.raises(ValueError, match="invalid generated OPA decision"):
+        parse_plan_checks(json.dumps(envelope).encode(), metadata=_METADATA, **_RULES)
+
+
 @pytest.mark.parametrize("detail", [
-    "Bearer PRIVATE_TOKEN", "ghp_" + "a" * 36, "https://bucket.example/key?X-Amz-Signature=PRIVATE",
+    "password=PRIVATE", "Bearer PRIVATE_TOKEN", "ghp_" + "a" * 36, "https://bucket.example/key?X-Amz-Signature=PRIVATE",
     "unexpected " + "x" * MAX_CHECKS_BYTES,
 ])
 def test_rule_error_keeps_location_without_private_or_unbounded_diagnostics(detail: str) -> None:
