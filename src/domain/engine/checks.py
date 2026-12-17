@@ -20,6 +20,8 @@ _CHECK_FIELDS = _FINDING_FIELDS | {"kind", "rules_commit"}
 _PASS = "No policy findings."
 _ERROR = "Could not evaluate the saved plan against the rules."
 _OVERFLOW = "Plan check results exceed the size limit."
+_MAX_ERROR_DETAIL = 256
+_RULE_ERROR = re.compile(r"\.openci_tf/rules/([^\\]*\.rego):[1-9][0-9]*: (.+)")
 # Allow module paths and count/for_each addresses, not attribute values or JSON.
 _ADDRESS_PART = r'[\w-]+(?:\[(?:[0-9]+|"(?:[^"\\]|\\.)*")\])?'
 _ADDRESS = re.compile(rf"{_ADDRESS_PART}(?:\.{_ADDRESS_PART})+")
@@ -100,6 +102,53 @@ def _opa_result(commit: str, status: str, message: str) -> dict[str, str]:
     return {"kind": "opa", "name": "openci.checks", "status": status, "message": message, "rules_commit": commit}
 
 
+def _public_rule_error(message: str) -> bool:
+    match = _RULE_ERROR.fullmatch(message)
+    if not match or not message.isprintable():
+        return False
+    path, detail = match.groups()
+    if any(part in ("", ".", "..", ".git") for part in path.split("/")) or _PRIVATE.search(path):
+        return False
+    # OPA names punctuation literally and quotes required Rego keywords.
+    if len(detail) > _MAX_ERROR_DETAIL or not detail.strip():
+        return False
+    return not _PRIVATE.search(detail) or bool(re.fullmatch(
+        r"unexpected [{}=] token|`(?:if|contains)` keyword is required [a-z ]+", detail
+    ))
+
+
+def _opa_error(body: bytes, rule_paths: dict[str, str]) -> str:
+    output = _decode(body)
+    errors = output.get("errors")
+    if output.keys() != {"errors"} or not isinstance(errors, list) or not errors or not isinstance(errors[0], dict):
+        return _ERROR
+    error = errors[0]
+    location = error.get("location")
+    if not isinstance(location, dict) or not isinstance(location.get("file"), str):
+        return _ERROR
+    path, row = rule_paths.get(location["file"]), location.get("row")
+    code, message = error.get("code"), error.get("message")
+    if not path or type(row) is not int or row < 1 or not isinstance(message, str) or not message.strip():
+        return _ERROR
+    if not isinstance(code, str) or not re.fullmatch(r"(?:rego|eval)_[a-z_]+_error", code):
+        return _ERROR
+    # Never quote source lines, stack traces or the conflicting values after the first line.
+    detail = message.splitlines()[0]
+    if code == "eval_builtin_error" and detail not in ("div: divide by zero", "rem: modulo by zero"):
+        # Builtins can interpolate arbitrary input, including sensitive saved-plan values.
+        if re.fullmatch(r'to_number: strconv.ParseFloat: parsing ".*": invalid syntax', detail):
+            detail = 'to_number: strconv.ParseFloat: parsing [redacted]: invalid syntax'
+        else:
+            builtin = detail.partition(":")[0]
+            detail = f"{builtin}: {code}" if re.fullmatch(r"[a-z][a-z0-9_.]*", builtin) else code
+    if len(detail) > _MAX_ERROR_DETAIL:
+        detail = code if _PRIVATE.search(detail) else detail[:_MAX_ERROR_DETAIL - 3] + "..."
+    prefix = f".openci_tf/rules/{path}:{row}: "
+    if _public_rule_error(prefix + detail):
+        return prefix + detail
+    return prefix + code if _public_rule_error(prefix + code) else _ERROR
+
+
 def _single_object(value: object) -> dict[str, Any]:
     if not isinstance(value, list) or len(value) != 1 or not isinstance(value[0], dict):
         raise ValueError("expected one OPA query result")
@@ -136,12 +185,17 @@ def _opa_checks(body: bytes, commit: str) -> list[dict[str, str]]:
 
 
 def build_plan_checks(
-    opa_output: bytes | None, *, metadata: dict[str, Any], rules_commit: str, rules_tree: str
+    opa_output: bytes | None, *, metadata: dict[str, Any], rules_commit: str, rules_tree: str,
+    opa_failed: bool = False, rule_paths: dict[str, str] | None = None,
 ) -> bytes:
-    """Encode checks.json. Pass None on command failure, never partial stdout."""
+    """Encode checks.json. A failed command can supply a diagnostic, never a decision."""
     binding = _binding(metadata, rules_commit, rules_tree)
     try:
-        checks = _opa_checks(opa_output or b"", rules_commit)
+        if opa_failed:
+            message = _opa_error(opa_output or b"", rule_paths or {})
+            checks = [_opa_result(rules_commit, "error", message)]
+        else:
+            checks = _opa_checks(opa_output or b"", rules_commit)
     except ValueError:
         checks = [_opa_result(rules_commit, "error", _ERROR)]
     body = _encode({**binding, "checks": checks})
@@ -168,7 +222,6 @@ def parse_plan_checks(
     for check in checks:
         if not isinstance(check, dict) or check.keys() - _CHECK_FIELDS:
             raise ValueError("unexpected check fields")
-        _validate_public_fields(check)
         kind = check.get("kind")
         if not isinstance(kind, str) or not re.fullmatch(r"[a-z][a-z0-9_-]*", kind):
             raise ValueError("invalid check kind")
@@ -178,15 +231,18 @@ def parse_plan_checks(
             raise ValueError("check rules commit mismatch")
         if kind == "opa":
             opa.append(check)
+        if kind != "opa" or check["status"] not in ("pass", "error"):
+            _validate_public_fields(check)
     if not opa:
         raise ValueError("missing OPA decision")
     # Rules can only emit warnings and denials. A generated decision replaces
     # the entire OPA collection, never an individual finding within it.
     if any(item["status"] in ("pass", "error") for item in opa):
-        if opa not in (
-            [_opa_result(rules_commit, "pass", _PASS)],
-            [_opa_result(rules_commit, "error", _ERROR)],
-            [_opa_result(rules_commit, "error", _OVERFLOW)],
+        message = opa[0].get("message")
+        if not isinstance(message, str) or not (
+            opa == [_opa_result(rules_commit, "pass", _PASS)]
+            or (opa == [_opa_result(rules_commit, "error", message)]
+                and (message in (_ERROR, _OVERFLOW) or _public_rule_error(message)))
         ):
             raise ValueError("invalid generated OPA decision")
     return checks

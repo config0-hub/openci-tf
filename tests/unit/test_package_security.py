@@ -236,6 +236,7 @@ def test_prepare_stages_only_verified_rules_outside_repository(tmp_path: Path, m
         package.extractall(engine)
     script = (engine / "openci_tf_run.sh").read_text()
     assert "CACHE_GET_URL_OPA_1_23_2" in script and "tfsec" not in script
+    assert "nested/check.rego" in script and "github-token" not in script
     stage = script.split("BIN_DIR=", 1)[0] + '''
 echo "$checks_dir"
 ls "$checks_dir/rules"

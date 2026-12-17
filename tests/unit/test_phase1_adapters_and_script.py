@@ -17,6 +17,7 @@ from src.domain.engine import checks
 from src.domain.cmd_builder.installers import runtime_release
 from src.domain.cmd_builder.script_generator import S3_CURL_HELPER, ScriptParams, render
 from src.domain.config.outer_state import resolve_outer_state
+from src.domain.formatters.artifacts import plan_check_section
 from src.platform.aws.sops import encrypt_file
 
 
@@ -130,7 +131,8 @@ def test_plan_and_report_scripts_still_install_and_execute_shared_tools(verb):
 
 @pytest.mark.parametrize(("tool", "action", "status"), [
     ("terraform", "plan", "pass"), ("tofu", "report", "warn"),
-    ("terraform", "plan_destroy", "deny"), ("tofu", "plan", "error"),
+    ("terraform", "plan_destroy", "deny"), ("tofu", "plan", "syntax_error"),
+    ("terraform", "plan", "eval_error"), ("tofu", "plan", "private_error"),
     ("terraform", "plan", "upload_failure"),
 ])
 def test_saved_plan_checks_use_private_show_and_upload_before_exit(
@@ -148,9 +150,18 @@ def test_saved_plan_checks_use_private_show_and_upload_before_exit(
     rule = 'checks := [] if input.format_version'
     if status in {"warn", "deny"}:
         rule = f'checks := [{{"name":"guard","status":"{status}","message":"Check tags."}}] if input.format_version'
-    if status == "error":
-        rule = f'checks := broken {sentinel}'
-    (root / "0.rego").write_text(f"package openci\n{rule}\n")
+    errors = {
+        "syntax_error": (f"checks if {{\n  input.foo ==\n}} # {sentinel}", "4: unexpected } token"),
+        "eval_error": ("checks := [1 / 0] if input.format_version", "2: div: divide by zero"),
+        "private_error": (
+            "checks := [to_number(input.planned_values.outputs.private.value)]",
+            "2: to_number: strconv.ParseFloat: parsing [redacted]: invalid syntax",
+        ),
+    }
+    if status in errors:
+        rule, detail = errors[status]
+    (root / "0.rego").write_text("package helper\nok := true\n")
+    (root / "1.rego").write_text(f"package openci\n{rule}\n")
     (root / "checks.py").write_bytes(Path(checks.__file__).read_bytes())
     digests = tuple((p.name, hashlib.sha256(p.read_bytes()).hexdigest()) for p in root.iterdir())
     # The image installs the verified binaries. Replace only the network boundaries.
@@ -158,6 +169,7 @@ def test_saved_plan_checks_use_private_show_and_upload_before_exit(
     script = render(ScriptParams(
         action, "codebuild", binary=tool, folder="app", pipeline_plan_focus=True,
         check_digests=digests, rules_pin=("b" * 40, "c" * 40), execution_budget=900,
+        rule_paths=("helper.rego", "nested/guard.rego"),
     ))
     script = script.replace(S3_CURL_HELPER, 's3_curl() { cp "$5" "$6"; }')
     prefix = "DESTROY_PLAN" if action == "plan_destroy" else "PLAN"
@@ -180,6 +192,13 @@ def test_saved_plan_checks_use_private_show_and_upload_before_exit(
     assert sentinel not in evidence
     envelope = json.loads(evidence)
     assert envelope["plan_sha256"] == hashlib.sha256((tmp_path / "BINARY").read_bytes()).hexdigest()
+    if status in errors:
+        status = "error"
+        message = envelope["checks"][0]["message"]
+        assert message == f".openci_tf/rules/nested/guard.rego:{detail}"
+        assert message in result.stderr
+        assert message in (tmp_path / "artifacts/tf/plan.out").read_text()
+        assert message in plan_check_section([{"folder": "app", "checks": envelope["checks"]}])
     assert envelope["action"] == action and envelope["checks"][0]["status"] == status
     assert not list((tmp_path / "artifacts").glob("*show*"))
 

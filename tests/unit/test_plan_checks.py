@@ -102,6 +102,33 @@ def test_invalid_or_undefined_decision_becomes_one_private_blocking_error(output
     assert blocks_mutation(checks)
 
 
+@pytest.mark.parametrize("detail", [
+    "Bearer PRIVATE_TOKEN", "ghp_" + "a" * 36, "https://bucket.example/key?X-Amz-Signature=PRIVATE",
+    "unexpected " + "x" * MAX_CHECKS_BYTES,
+])
+def test_rule_error_keeps_location_without_private_or_unbounded_diagnostics(detail: str) -> None:
+    staged = "/tmp/checks/rules/0.rego"
+    error = {"code": "rego_parse_error", "message": detail, "location": {"file": staged, "row": 7},
+             "details": {"line": "PRIVATE_SOURCE"}}
+    raw = json.dumps({"errors": [error, {**error, "message": "PRIVATE_SECOND"}]}).encode()
+    body = build_plan_checks(raw, metadata=_METADATA, **_RULES, opa_failed=True, rule_paths={staged: "bad.rego"})
+    checks = parse_plan_checks(body, metadata=_METADATA, **_RULES)
+    assert blocks_mutation(checks) and checks[0]["status"] == "error"
+    assert checks[0]["message"].startswith(".openci_tf/rules/bad.rego:7: ")
+    assert detail.encode() not in body and b"PRIVATE" not in body and staged.encode() not in body
+
+
+@pytest.mark.parametrize("raw", [
+    _output([]), b'{"errors":[null]}', b'{"errors":[{"location":null}]}',
+    b'{"errors":[{"code":"rego_parse_error","message":"PRIVATE","location":{"file":"/other/0.rego","row":2}}]}',
+])
+def test_failed_pipeline_never_accepts_a_decision_or_an_unmapped_file(raw: bytes) -> None:
+    body = build_plan_checks(raw, metadata=_METADATA, **_RULES, opa_failed=True, rule_paths={"/rules/0.rego": "a.rego"})
+    checks = parse_plan_checks(body, metadata=_METADATA, **_RULES)
+    assert blocks_mutation(checks) and checks[0]["status"] == "error"
+    assert b"PRIVATE" not in body and b"a.rego" not in body
+
+
 def test_limits_replace_the_whole_result_and_reject_oversized_artifacts() -> None:
     findings = [_WARN] * 30 + [_DENY]
     body = build_plan_checks(_output(findings), metadata=_METADATA, **_RULES)

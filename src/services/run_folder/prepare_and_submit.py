@@ -478,12 +478,14 @@ def handler(event: dict, _context: object) -> dict:
         )
     git_url, commit_hash, token = _clone_inputs(event)
     check_files: dict[str, bytes] = {}
+    rule_paths: tuple[str, ...] = ()
     if pin is not None:
         rules = read_rules(
             git_url, repo_name=event["repo_name"], token=token, rules_commit=pin[0], rules_tree=pin[1]
         )
         # Generated names avoid path traversal and OPA's hidden-file exclusions.
-        check_files = {f"{i}.rego": rules[path] for i, path in enumerate(sorted(rules))}
+        rule_paths = tuple(sorted(rules))
+        check_files = {f"{i}.rego": rules[path] for i, path in enumerate(rule_paths)}
         check_files["checks.py"] = Path(checks.__file__).read_bytes()
     script = render(
         ScriptParams(
@@ -497,6 +499,7 @@ def handler(event: dict, _context: object) -> dict:
             pipeline_plan_focus=pipeline_plan_focus,
             check_digests=tuple((name, hashlib.sha256(data).hexdigest()) for name, data in check_files.items()),
             rules_pin=pin,
+            rule_paths=rule_paths,
             execution_budget=execution_budget,
         )
     )

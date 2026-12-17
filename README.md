@@ -21,7 +21,10 @@ branch to check every folder. Without that directory, checks are off. OPA reads
 `show -json` as `input`. Define `data.openci.checks` as a collection of findings
 with `name`, `status` (`warn` or `deny`), `message` and an optional `resource`
 address. Use public explanations, never plan values. An empty collection passes.
-A denial or a broken check fails the plan.
+A denial or a broken check fails the plan. When OPA locates a rule error, the
+check, pull request comment and plan output name the file and line. For example:
+`.openci_tf/rules/nested/guard.rego:4: unexpected } token`. Diagnostics that
+could reveal plan values use a redacted message or the OPA error code.
 
 If the parser rejects even one finding, the whole check fails, even for a `warn`.
 Keep URLs containing `://`, `=`, braces and backticks out of rule messages.

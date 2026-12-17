@@ -300,6 +300,7 @@ class ScriptParams:
     check_digests: tuple[tuple[str, str], ...] = ()
     rules_pin: tuple[str, str] | None = None
     execution_budget: int | None = None
+    rule_paths: tuple[str, ...] = ()
 
 
 def _stage_checks(params: ScriptParams) -> str:
@@ -355,7 +356,7 @@ def _artifact_names(verb: str, *, pipeline_plan_focus: bool = False, checked: bo
     return names
 
 
-def _render_plan_checks(params: ScriptParams) -> str:
+def _render_plan_checks(params: ScriptParams, output_path: str) -> str:
     if not params.check_digests and params.rules_pin is None:
         return ""
     if not params.check_digests or not params.rules_pin or not params.execution_budget:
@@ -379,11 +380,13 @@ parser = runpy.run_path(str(root / "checks.py"))
 metadata = json.loads(metadata_path.read_bytes())
 commit, tree = {params.rules_pin!r}
 binding = dict(metadata=metadata, rules_commit=commit, rules_tree=tree)
-# Leave time for the EXIT trap. Neither command's diagnostics are public.
+rule_paths = {{str(root / "rules" / f"{{i}}.rego"): path for i, path in enumerate({params.rule_paths!r})}}
+# Leave time for the EXIT trap. Never publish either command's raw output.
 timeout = min(60, {params.execution_budget} - int(sys.argv[5]) - 15)
 with plan.open("rb") as handle:
     digest = hashlib.file_digest(handle, "sha256").hexdigest()
 output = None
+failed = True
 if digest == metadata["sha256"] and timeout > 0:
     pipeline = subprocess.Popen([
         "bash", "-o", "pipefail", "-c",
@@ -399,13 +402,18 @@ if digest == metadata["sha256"] and timeout > 0:
         os.killpg(pipeline.pid, signal.SIGKILL)
         pipeline.communicate()
     else:
-        if pipeline.returncode == 0 and len(raw) <= 65536:
+        if len(raw) <= 65536:
             output = raw
-body = parser["build_plan_checks"](output, **binding)
+            failed = pipeline.returncode != 0
+body = parser["build_plan_checks"](output, opa_failed=failed, rule_paths=rule_paths, **binding)
 checks = parser["parse_plan_checks"](body, **binding)
 with destination.open("xb") as handle:
     handle.write(body)
 if parser["blocks_mutation"](checks):
+    if checks[0]["status"] == "error":
+        with (destination.parent / {output_path!r}).open("a", encoding="utf-8") as handle:
+            print(checks[0]["message"], file=handle)
+        print(checks[0]["message"], file=sys.stderr)
     raise SystemExit("Saved plan checks failed.")
 OPENCI_TF_CHECK_PLAN'''
 
@@ -455,7 +463,7 @@ def _render_plan_like(params: ScriptParams) -> str:
         out_flag = ""
         plan_upload = ""
         output_path = "tf/plan.out"
-    plan_checks = _render_plan_checks(params)
+    plan_checks = _render_plan_checks(params, output_path)
     scan_block = """
 set +e
 tfsec . --format json --soft-fail --out "${ARTIFACTS_DIR:-/tmp}/tfsec.json"
