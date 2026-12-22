@@ -74,14 +74,13 @@ def test_script_is_generated_for_each_safe_verb(verb):
 
 
 @pytest.mark.parametrize("verb", ["plan", "drift", "report", "plan_destroy", "apply", "destroy"])
-def test_every_s3_transfer_in_the_script_goes_through_the_retrying_helper(verb):
-    """Plain curl only fetches from a release host: the archive and the runtime's SHA256SUMS file."""
+def test_every_transfer_in_the_script_goes_through_the_retrying_helper(verb):
     script = render(ScriptParams(verb=verb, execution_target="lambda"))
-    assert script.count("s3_curl() {") == 1
+    assert script.count(S3_CURL_HELPER) == 1
     body = script.replace(S3_CURL_HELPER, "")
     curl_lines = [line.strip() for line in body.splitlines() if "curl " in line and "s3_curl " not in line]
-    archive = 'curl --fail-with-body --show-error --location "$upstream_url" -o "$archive"'
-    sums = f'curl --fail-with-body --show-error --location {runtime_release("tofu", "1.10.6").sums_url!r} -o "$sums"'
+    archive = 'upstream_curl "$archive" "$upstream_url"'
+    sums = f'upstream_curl "$sums" {runtime_release("tofu", "1.10.6").sums_url!r}'
     assert set(curl_lines) == {archive, sums}
 
 
@@ -120,7 +119,7 @@ def test_plan_and_report_scripts_still_install_and_execute_shared_tools(verb):
     script = render(ScriptParams(verb=verb, execution_target="lambda"))
     assert "UPSTREAM_URL_TFSEC_1_28_10" in script
     assert "UPSTREAM_URL_INFRACOST_0_10_39" in script
-    assert 'curl --fail-with-body --show-error --location "$upstream_url" -o "$archive"' in script
+    assert 'upstream_curl "$archive" "$upstream_url"' in script
     assert 's3_curl - -H \'Content-Type: application/octet-stream\' --upload-file "$archive" "$cache_put_url"' in script
     put_lines = [line for line in script.splitlines() if '--upload-file "$archive"' in line and "cache_put_url" in line]
     assert put_lines

@@ -33,7 +33,7 @@ _FULL_SHA = "a" * 40
 # faked in these scripts, so any entry for the archive passes.
 _TOFU_SUMS_ROUTE = (
     'case "$*" in *_SHA256SUMS*) while [ "$1" != "-o" ]; do shift; done; '
-    "printf '%064d  tofu_1.10.6_linux_amd64.tar.gz\\n' 0 > \"$2\"; exit 0 ;; esac"
+    "printf '%064d  tofu_1.10.6_linux_amd64.tar.gz\\n' 0 > \"$2\"; ok; exit 0 ;; esac"
 )
 
 _TFSEC_WRITE = '''if echo "$*" | grep -q -- '--out'; then
@@ -73,7 +73,7 @@ def test_report_script_uses_tfsec_soft_fail_out_and_silent_curl():
     script = render(ScriptParams("report", "lambda", folder="infra"))
     assert "tfsec . --format json --soft-fail --out" in script
     assert 's3_curl - -H "Content-Type: $ctype" --upload-file "$artifact" "$url"' in script
-    assert 'curl --fail-with-body --show-error --location "$upstream_url" -o "$archive"' in script
+    assert 'upstream_curl "$archive" "$upstream_url"' in script
     assert 's3_curl - -H \'Content-Type: application/octet-stream\' --upload-file "$archive" "$cache_put_url"' in script
     put_lines = [line for line in script.splitlines() if '--upload-file "$archive"' in line and "cache_put_url" in line]
     assert put_lines

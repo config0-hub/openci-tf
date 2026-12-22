@@ -37,7 +37,7 @@ _FULL_SHA = "a" * 40
 # faked in these scripts, so any entry for the archive passes.
 _TOFU_SUMS_ROUTE = (
     'case "$*" in *_SHA256SUMS*) while [ "$1" != "-o" ]; do shift; done; '
-    "printf '%064d  tofu_1.10.6_linux_amd64.tar.gz\\n' 0 > \"$2\"; exit 0 ;; esac"
+    "printf '%064d  tofu_1.10.6_linux_amd64.tar.gz\\n' 0 > \"$2\"; ok; exit 0 ;; esac"
 )
 _HUB_ACCOUNT_ID = HUB_ACCOUNT_ID
 _TARGET_EXTERNAL_ID = frozen_account_fields()["account_binding"]["external_id"]

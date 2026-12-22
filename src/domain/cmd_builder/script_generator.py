@@ -14,20 +14,21 @@ from src.domain.cmd_builder.installers import (
 
 _SAFE_VERBS = frozenset({"plan", "report", "drift", "plan_destroy", "apply", "destroy"})
 
-# Every presigned S3 GET and PUT in the generated script goes through s3_curl.
-# A freshly created bucket answers 503 SlowDown while S3 scales the prefix, so
-# transient answers (curl's own set: HTTP 408, 429, 500, 502, 503, 504 and a
-# curl timeout) are retried with jittered exponential backoff (waits of
-# [delay, 2*delay) seconds, delay 1, 2, 4, 8, 8, ...) until the next wait
-# would pass 90 s, so a throttled call keeps trying for at least 75 s. Only a
-# 2xx answer is success. Any other answer (a 403 cache miss, a 307 redirect)
-# returns at once with the status and the first 1024 bytes of the body on
-# stderr. Usage: s3_curl DEST ARGS... where DEST receives the body on success
-# and "-" discards it.
+# Presigned S3 requests and upstream downloads share jittered exponential
+# backoff (waits of [delay, 2*delay) seconds, delay 1, 2, 4, 8, 8, ...) until
+# the next wait would pass 90 s. Both retry timeouts, 408, 429 and transient
+# server errors including S3 SlowDown. Only upstream downloads follow redirects
+# and retry the entire 5xx range. DEST receives the body on 2xx, "-" discards it.
 S3_CURL_HELPER = r'''
 s3_curl() {
-  local dest="$1"
-  shift
+  curl_with_retry S3 "$@"
+}
+upstream_curl() {
+  curl_with_retry upstream "$1" --location "$2"
+}
+curl_with_retry() {
+  local service="$1" dest="$2"
+  shift 2
   local body start deadline delay attempt pause status code retryable s3_error
   body="$(mktemp)"
   start=$SECONDS
@@ -43,17 +44,18 @@ s3_curl() {
         if [ "$dest" = "-" ]; then rm -f "$body"; else mv "$body" "$dest"; fi
         return 0
         ;;
-    esac
-    case "$status:$code" in
       0:408|0:429|0:500|0:502|0:503|0:504|28:*) retryable=1 ;;
+      0:5[0-9][0-9]) if [ "$service" = upstream ]; then retryable=1; fi ;;
     esac
     pause=$((delay + RANDOM % delay))
     if [ "$retryable" -eq 0 ] || [ $((SECONDS + pause)) -gt "$deadline" ]; then
-      { head -c 1024 "$body"; echo; } >&2
-      s3_error="$(sed -n 's:.*<Code>\([A-Za-z]*\)</Code>.*:\1:p' "$body" | head -n 1)" || s3_error=""
+      if [ "$service" = S3 ]; then
+        { head -c 1024 "$body"; echo; } >&2
+        s3_error="$(sed -n 's:.*<Code>\([A-Za-z]*\)</Code>.*:\1:p' "$body" | head -n 1)" || s3_error=""
+      fi
       rm -f "$body"
       if [ "$retryable" -eq 1 ]; then
-        echo "Error: S3 request still failing (HTTP ${code:-none} ${s3_error:-}, curl exit $status) after $attempt attempts over $((SECONDS - start))s" >&2
+        echo "Error: $service request still failing (HTTP ${code:-none}${s3_error:+ $s3_error}, curl exit $status) after $attempt attempts over $((SECONDS - start))s" >&2
       elif [ "$status" -eq 0 ]; then
         echo "curl: (22) The requested URL returned error: $code" >&2
       fi
@@ -62,7 +64,7 @@ s3_curl() {
       fi
       return 22
     fi
-    echo "Warning: S3 request returned HTTP ${code:-none} (curl exit $status), attempt $attempt; retrying in ${pause}s" >&2
+    echo "Warning: $service request returned HTTP ${code:-none} (curl exit $status), attempt $attempt; retrying in ${pause}s" >&2
     sleep "$pause"
     attempt=$((attempt + 1))
     if [ "$delay" -lt 8 ]; then delay=$((delay * 2)); fi

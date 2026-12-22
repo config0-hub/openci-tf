@@ -64,7 +64,7 @@ def test_installer_version_selects_a_versioned_archive():
     assert "UPSTREAM_URL_TOFU_1_10_6" in old_version
     assert "UPSTREAM_URL_TOFU_1_12_6" in new_version
     assert old_version != new_version
-    assert 'curl --fail-with-body --show-error --location "$upstream_url" -o "$archive"' in old_version
+    assert 'upstream_curl "$archive" "$upstream_url"' in old_version
     assert 'if ! s3_curl "$archive" "$cache_get_url"; then' in old_version
     assert 's3_curl - -H \'Content-Type: application/octet-stream\' --upload-file "$archive" "$cache_put_url"' in old_version
     put_lines = [line for line in old_version.splitlines() if '--upload-file "$archive"' in line and "cache_put_url" in line]
@@ -113,7 +113,7 @@ s3_curl() {{
   if [ "$1" = - ]; then cp "$5" "{tmp_path}/cached"; return; fi
   {"cp " + str(binary) + ' "$1"' if hit else "return 22"}
 }}
-curl() {{ cp "{binary}" "${{@: -1}}"; }}
+upstream_curl() {{ cp "{binary}" "$1"; }}
 CACHE_GET_URL_OPA_1_23_2=get
 CACHE_PUT_URL_OPA_1_23_2=put
 UPSTREAM_URL_OPA_1_23_2=upstream
@@ -185,7 +185,8 @@ def _runtime_archive(tmp_path: Path, binary: str) -> Path:
 
 
 def _run_runtime_install(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary: str, version: str, sums: str, *, hit: bool = False
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, binary: str, version: str, sums: str,
+    *, hit: bool = False, first_status: int = 200,
 ):
     """Serve the archive from cache or upstream, and SHA256SUMS from the release."""
     archive = _runtime_archive(tmp_path, binary)
@@ -203,9 +204,9 @@ def _run_runtime_install(
         }[sums]
     )
     sums_answer = (
-        'echo "curl: (22) The requested URL returned error: 404" >&2; exit 22'
+        'printf 404'
         if sums == "missing_file"
-        else f'cp "{sums_file}" "$out"'
+        else f'cp "{sums_file}" "$out"; printf 200'
     )
     cache_answer = (
         f'cp "{archive}" "$out"; printf 200'
@@ -214,9 +215,10 @@ def _run_runtime_install(
     calls = tmp_path / "curl-calls.log"
     curl = tmp_path / "curl"
     curl.write_text(f'''#!/usr/bin/env bash
-out=""; url=""
+out=""; url=""; follow=false
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --location) follow=true ;;
     -o) out="$2"; shift ;;
     -w|-H|--upload-file) shift ;;
     https://*) url="$1" ;;
@@ -225,9 +227,17 @@ while [ "$#" -gt 0 ]; do
 done
 echo "$url" >> "{calls}"
 case "$url" in
+  https://upstream/*|{release.sums_url})
+    $follow || exit 99
+    if [ {first_status} -ne 200 ] && [ "$(grep -Fxc "$url" "{calls}")" -eq 1 ]; then
+      echo "download failed" > "$out"
+      printf {first_status}; exit 0
+    fi ;;
+esac
+case "$url" in
   https://cache-put/*) : > "$out"; printf 200 ;;
   https://cache/*) {cache_answer} ;;
-  https://upstream/*) cp "{archive}" "$out" ;;
+  https://upstream/*) cp "{archive}" "$out"; printf 200 ;;
   {release.sums_url}) {sums_answer} ;;
   *) exit 99 ;;
 esac
@@ -238,10 +248,34 @@ esac
     monkeypatch.setenv(f"CACHE_GET_URL_{name}", f"https://cache/{binary}")
     monkeypatch.setenv(f"CACHE_PUT_URL_{name}", f"https://cache-put/{binary}")
     monkeypatch.setenv(f"UPSTREAM_URL_{name}", f"https://upstream/{binary}")
-    script = "set -euo pipefail\n" + S3_CURL_HELPER + "\n" + render_installer(binary, version, "lambda")
+    script = "set -euo pipefail\n" + _SLEEP_ADVANCES_CLOCK + S3_CURL_HELPER + "\n" + render_installer(binary, version, "lambda")
     script = script.replace(bin_dir("lambda"), str(tmp_path / "bin"))
     completed = subprocess.run(["bash", "-c", script], text=True, capture_output=True, check=False)
     return completed, calls.read_text().splitlines(), release
+
+
+@pytest.mark.parametrize("status", [408, 429, 502, 599])
+def test_installer_retries_both_upstream_downloads(tmp_path, monkeypatch, status):
+    completed, calls, release = _run_runtime_install(
+        tmp_path, monkeypatch, "tofu", "1.10.6", "match", first_status=status
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stderr.count(f"Warning: upstream request returned HTTP {status}") == 2
+    assert calls == [
+        "https://cache/tofu",
+        "https://upstream/tofu", "https://upstream/tofu",
+        release.sums_url, release.sums_url,
+        "https://cache-put/tofu",
+    ]
+
+
+def test_installer_stops_on_upstream_archive_404(tmp_path, monkeypatch):
+    completed, calls, _ = _run_runtime_install(tmp_path, monkeypatch, "tofu", "1.10.6", "match", first_status=404)
+
+    assert completed.returncode == 22
+    assert "returned error: 404" in completed.stderr
+    assert calls == ["https://cache/tofu", "https://upstream/tofu"]
 
 
 @pytest.mark.parametrize(("binary", "version"), RUNTIMES)
@@ -276,10 +310,12 @@ def test_runtime_installs_once_its_release_checksum_file_matches(tmp_path, monke
 def test_runtime_install_fails_loud_without_a_matching_checksum(
     tmp_path, monkeypatch, binary, version, sums, returncode, message, hit
 ):
-    completed, calls, _release = _run_runtime_install(tmp_path, monkeypatch, binary, version, sums, hit=hit)
+    completed, calls, release = _run_runtime_install(tmp_path, monkeypatch, binary, version, sums, hit=hit)
 
     assert completed.returncode == returncode
     assert message in completed.stdout + completed.stderr
+    assert calls.count(release.sums_url) == 1
+    assert calls.count(f"https://upstream/{binary}") == (0 if hit else 1)
     assert not (tmp_path / "bin" / binary).exists()
     assert not [call for call in calls if call.startswith("https://cache-put/")], "an unverified archive is never cached"
 
@@ -316,8 +352,8 @@ case "$url" in
     fi
     : > "$out"; printf 200 ;;
   https://cache/*) printf '%s' '<Error><Code>AccessDenied</Code></Error>' > "$out"; printf 403 ;;
-  https://upstream/*) cp "{archive}" "$out" ;;
-  {_TOFU_SUMS_URL}) cp "{sums}" "$out" ;;
+  https://upstream/*) cp "{archive}" "$out"; printf 200 ;;
+  {_TOFU_SUMS_URL}) cp "{sums}" "$out"; printf 200 ;;
   *) exit 99 ;;
 esac
 ''')

@@ -182,7 +182,7 @@ def _expected_sha256(binary: str, version: str) -> str:
         return f"expected={require_pinned_installer(binary, version).sha256}"
     release = runtime_release(binary, version)
     return f'''sums="$(mktemp)"
-curl --fail-with-body --show-error --location {release.sums_url!r} -o "$sums"
+upstream_curl "$sums" {release.sums_url!r}
 expected="$(python3 -c 'import sys; print(*[line.split()[0] for line in open(sys.argv[1]) if line.split()[1:] == [sys.argv[2]]])' "$sums" {release.archive!r})"
 rm -f "$sums"
 if [ -z "$expected" ]; then
@@ -196,8 +196,7 @@ def render_installer(binary: str, version: str, target: str) -> str:
 
     On a cache miss, upload the archive only after its sha256 matches.
 
-    The cache GET and PUT call ``s3_curl``, which the generated script defines
-    (``script_generator.S3_CURL_HELPER``) so S3 throttling is retried.
+    Cache transfers and upstream downloads share the generated retry loop.
     """
     _require_installer(binary, version)
     directory = bin_dir(target)
@@ -222,7 +221,7 @@ if ! s3_curl "$archive" "$cache_get_url"; then
   cache_miss=true
   test -n "$upstream_url"
   test -n "$cache_put_url"
-  curl --fail-with-body --show-error --location "$upstream_url" -o "$archive"
+  upstream_curl "$archive" "$upstream_url"
 fi
 {_expected_sha256(binary, version)}
 echo "$expected  $archive" | sha256sum -c -
