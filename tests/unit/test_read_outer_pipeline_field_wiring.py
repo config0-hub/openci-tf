@@ -100,8 +100,6 @@ def _handler_event(**overrides: object) -> dict:
         "all_flag": False,
         "affected_flag": False,
         "notification_target": {"type": "github_pr", "pr_number": 1},
-        "pipeline_mutation_plan_first": False,
-        "pending_mutation_action": None,
         "pipeline_plan_focus": False,
     }
     event.update(overrides)
@@ -250,8 +248,8 @@ def test_regular_single_folder_resolve_emits_pipeline_fields(monkeypatch, read_o
     assert resolved["map_shared"]["rules_tree"] is None
     assert resolved["map_shared"]["rules_commit"] is None
     assert resolved["pipeline_plan_focus"] is False
-    assert resolved["pipeline_mutation_plan_first"] is False
-    assert resolved["pending_mutation_action"] is None
+    assert "pipeline_mutation_plan_first" not in resolved
+    assert "pending_mutation_action" not in resolved
     assert resolved["map_items"][0]["pipeline_plan_focus"] is False
     _assert_read_outer_paths_resolve(resolved, read_outer_definition)
 
@@ -279,8 +277,8 @@ def test_pipeline_preview_resolve_emits_pipeline_fields(
     resolved = validate_and_resolve.handler(event, object())
 
     assert resolved["pipeline_plan_focus"] is True
-    assert resolved["pipeline_mutation_plan_first"] is False
-    assert resolved["pending_mutation_action"] is None
+    assert "pipeline_mutation_plan_first" not in resolved
+    assert "pending_mutation_action" not in resolved
     assert all(item["pipeline_plan_focus"] is True for item in resolved["map_items"])
     assert set(resolved["map_shared"]["upstream_urls"]) == {"tofu:1.10.6", "opa:1.23.2"}
     _assert_read_outer_paths_resolve(resolved, read_outer_definition)

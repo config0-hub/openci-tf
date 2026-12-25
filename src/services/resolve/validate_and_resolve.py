@@ -284,7 +284,6 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             raise ConfigResolutionError("pipeline must be a non-empty string")
         pipeline = raw_pipeline if isinstance(raw_pipeline, str) else None
         pipeline_plan_focus = pipeline is not None and action in {"plan", "plan_destroy"}
-        pipeline_mutation_plan_first = event.get("pipeline_mutation_plan_first") is True
         if pipeline is None:
             folders = _selected_folders(event, clone_dir, token, commit_hash)
             if not folders:
@@ -305,8 +304,6 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                         "skipped": [],
                         "no_op_reason": "no configured Terraform folders are affected by this pull request",
                         "pipeline_plan_focus": False,
-                        "pipeline_mutation_plan_first": False,
-                        "pending_mutation_action": None,
                     }
                 raise ConfigResolutionError("no configured folders found")
         else:
@@ -451,12 +448,6 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         "no_op_reason": None,
     }
     resolved_event["pipeline_plan_focus"] = pipeline_plan_focus
-    resolved_event["pipeline_mutation_plan_first"] = pipeline_mutation_plan_first
-    resolved_event["pending_mutation_action"] = (
-        event.get("pending_mutation_action")
-        if pipeline_mutation_plan_first
-        else None
-    )
     build_compact_resolve_result(
         resolved_event, run_id=run_id, full_items=candidates, skipped=[]
     )
