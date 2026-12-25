@@ -88,7 +88,6 @@ def test_presign_urls_use_regional_host(monkeypatch, region) -> None:
     urls = [
         s3_platform.presign_get("openci-tf-tmp-1", key, 900),
         s3_platform.presign_put("openci-tf-tmp-1", key, 900),
-        s3_platform.presign_create_put("openci-tf-tmp-1", key, 900),
     ]
 
     for url in urls:

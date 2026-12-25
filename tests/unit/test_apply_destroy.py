@@ -42,7 +42,7 @@ from src.services.intent.registry import (
 )
 from src.platform.aws.run_registry import RunRegistryError
 from src.platform.github.client import PullRequestState
-from src.services.render.handler import _pipeline_apply_footer
+from src.services.render.handler import _pipeline_mutation_footer
 from tests.helpers.fake_locks_table import FakeLocksTable
 
 
@@ -1182,7 +1182,7 @@ def test_pipeline_apply_footer_renders_next_step_and_completion():
     outcomes = [{"folder": "infra/vpc", "status": "succeeded", "succeeded": True}]
 
     assert (
-        _pipeline_apply_footer(event, "apply", outcomes, [])
+        _pipeline_mutation_footer(event, "apply", outcomes, [])
         == "> [!NOTE]\n> Next step: `tf apply pipeline data/primary step 2`"
     )
 
@@ -1194,10 +1194,10 @@ def test_pipeline_apply_footer_renders_next_step_and_completion():
         }
     }
     assert (
-        _pipeline_apply_footer(complete_event, "apply", outcomes, [])
+        _pipeline_mutation_footer(complete_event, "apply", outcomes, [])
         == "> [!NOTE]\n> Pipeline `data/primary` complete (2 folders applied)."
     )
-    assert _pipeline_apply_footer(event, "apply", [{"status": "failed"}], []) is None
+    assert _pipeline_mutation_footer(event, "apply", [{"status": "failed"}], []) is None
 
 
 def test_pipeline_apply_footer_destroy_renders_next_step():
@@ -1210,7 +1210,7 @@ def test_pipeline_apply_footer_destroy_renders_next_step():
     }
     outcomes = [{"folder": "infra/vpc", "status": "succeeded", "succeeded": True}]
     assert (
-        _pipeline_apply_footer(event, "destroy", outcomes, [])
+        _pipeline_mutation_footer(event, "destroy", outcomes, [])
         == "> [!NOTE]\n> Next step: `tf destroy pipeline data/primary step 2`"
     )
 

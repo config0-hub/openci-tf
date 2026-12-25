@@ -24,7 +24,7 @@ _FULL_SHA = "a" * 40
 
 
 def _noop_render_client():
-    return SimpleNamespace(find_comments_by_tag=lambda *_: [], delete_comment=lambda *_, **__: None)
+    return SimpleNamespace(delete_comment=lambda *_, **__: None)
 
 
 def _managed_comment_slot(action: str, folder: str, *, report_all: bool = False) -> str:
@@ -645,97 +645,6 @@ def test_render_no_op_posts_clear_skip_and_deletes_transient_status(monkeypatch)
 
 
 
-def test_render_early_placeholder_posts_ci_status_before_folder_work(monkeypatch):
-    from src.domain.engine.invocation_id import derive_run_id
-    from src.domain.formatters.artifacts import status_comment_marker_prefix
-
-    execution_arn = "arn:aws:states:us-east-1:123456789012:execution:openci-tf:abc"
-    monkeypatch.setenv("AWS_REGION", "us-east-1")
-    monkeypatch.setattr(render, "get_github_token", lambda _: "token")
-    created: list[tuple[str, int]] = []
-    deleted: list[int] = []
-
-    class Client:
-        def __init__(self, _token=None):
-            pass
-
-        def create_comment(self, repo, pr, body):
-            created.append((body, pr))
-            return 424242
-
-        def find_comments_by_tag(self, *_args):
-            return []
-
-        def delete_comment(self, _repo, comment_id):
-            deleted.append(comment_id)
-
-    monkeypatch.setattr(render, "GitHubClient", Client)
-    webhook = {
-        "repo_name": "org/repo",
-        "pr_number": 7,
-        "commit_hash": _FULL_SHA,
-        "trigger_id": "trigger",
-        "event_type": "issue_comment",
-        "comment_id": 99,
-    }
-    result = render.handler({
-        "early_placeholder": True,
-        "action": "plan",
-        "all_flag": True,
-        "folders": [],
-        "execution_arn": execution_arn,
-        "webhook_info": webhook,
-        "settings": {"ssm_openci_tf_github_token": _CLONE_TOKEN},
-    }, None)
-    assert result["early_placeholder_rendered"] is True
-    assert result["status_comment_id"] == 424242
-    assert len(created) == 1
-    body, pr = created[0]
-    assert pr == 7
-    assert "## CI Details" in body
-    assert f"+ {_FULL_SHA}" in body
-    assert "+ status: in_progress" in body
-    assert "[ci pipeline](" in body and execution_arn in body
-    run_id = derive_run_id(webhook)
-    assert status_comment_marker_prefix(run_id) in body
-    assert "Terraform Multi-Folder Summary" not in body
-    assert deleted == [99]
-
-
-def test_render_early_placeholder_skips_without_console_url(monkeypatch):
-    monkeypatch.setattr(render, "get_github_token", lambda _: "token")
-    monkeypatch.setattr(render, "GitHubClient", lambda _: pytest.fail("must not post without console_url"))
-    result = render.handler({
-        "early_placeholder": True,
-        "webhook_info": {"repo_name": "org/repo", "pr_number": 7, "commit_hash": _FULL_SHA, "trigger_id": "t", "event_type": "issue_comment", "comment_id": 1},
-        "settings": {"ssm_openci_tf_github_token": _CLONE_TOKEN},
-    }, None)
-    assert result["early_placeholder_rendered"] is False
-
-
-def test_render_early_placeholder_does_not_post_folder_comments(monkeypatch):
-    monkeypatch.setenv("AWS_REGION", "us-east-1")
-    monkeypatch.setattr(render, "get_github_token", lambda _: "token")
-    upserts = []
-    monkeypatch.setattr(render, "_delete_and_repost", lambda *_args: upserts.append(_args) or pytest.fail("early placeholder must not upsert folder comments"))
-    created = []
-    monkeypatch.setattr(render, "GitHubClient", lambda _: SimpleNamespace(
-        create_comment=lambda *_a, **_k: created.append(_a) or 1,
-        delete_comment=lambda *_a, **_k: None,
-    ))
-    render.handler({
-        "early_placeholder": True,
-        "action": "plan",
-        "all_flag": False,
-        "folders": ["infra/a", "infra/b"],
-        "execution_arn": "arn:aws:states:us-east-1:1:execution:openci-tf:run",
-        "webhook_info": {"repo_name": "org/repo", "pr_number": 7, "commit_hash": _FULL_SHA, "trigger_id": "trigger", "event_type": "issue_comment", "comment_id": 11},
-        "settings": {"ssm_openci_tf_github_token": _CLONE_TOKEN},
-    }, None)
-    assert len(created) == 1
-    assert not upserts
-
-
 def test_render_placeholder_delete_and_reposts_two_folders_without_lock_release_or_artifacts(monkeypatch):
     _assert_render_placeholder_for_action(monkeypatch, "plan", "Planning at")
 
@@ -1051,19 +960,11 @@ def test_render_repeated_run_replaces_generated_comments_at_bottom(monkeypatch):
         def get_comment_body(self, repo, comment_id):
             return session.store.get(comment_id)
 
-        def find_comments_by_tag(self, repo, pr, tag):
-            return [cid for cid, body in session.store.items() if tag in body]
-
         def delete_comment(self, repo, comment_id):
             session.delete(f"/comments/{comment_id}")
 
         def create_comment(self, repo, pr, body):
             return session.post("/comments", json={"body": body}).json()["id"]
-
-        def delete_and_repost(self, repo, pr, body, tag):
-            for comment_id in self.find_comments_by_tag(repo, pr, tag):
-                self.delete_comment(repo, comment_id)
-            return self.create_comment(repo, pr, body)
 
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setattr(render, "get_github_token", lambda _: "token")
@@ -1128,9 +1029,6 @@ def test_terminal_mutation_delete_and_repost_is_markerless_history(action):
             self.deleted: list[int] = []
             self.next_id = 1
 
-        def find_comments_by_tag(self, _repo, _pr, tag):
-            return [cid for cid, body in self.store.items() if tag in body]
-
         def delete_comment(self, _repo, comment_id):
             self.deleted.append(comment_id)
             del self.store[comment_id]
@@ -1192,9 +1090,6 @@ def test_replaceable_terminal_actions_still_carry_markers_and_replace(
         def get_comment_body(self, _repo, comment_id):
             return self.store.get(comment_id)
 
-        def find_comments_by_tag(self, _repo, _pr, tag):
-            return [cid for cid, body in self.store.items() if tag in body]
-
         def delete_comment(self, _repo, comment_id):
             self.deleted.append(comment_id)
             del self.store[comment_id]
@@ -1225,9 +1120,6 @@ def test_apply_placeholder_still_carries_replace_marker(monkeypatch):
     class Client:
         def __init__(self):
             self.bodies: list[str] = []
-
-        def find_comments_by_tag(self, *_args):
-            return []
 
         def delete_comment(self, *_args):
             raise AssertionError("placeholder has no existing managed comments")

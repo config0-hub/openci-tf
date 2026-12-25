@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from dataclasses import dataclass
 
 import requests
@@ -92,39 +91,6 @@ class GitHubClient:
         resp = self.session.delete(url)
         resp.raise_for_status()
 
-    def find_comment_by_tag(
-        self, repo: str, pr_number: int, tag: str
-    ) -> int | None:
-        """Search PR comments for one containing the search tag. Returns comment_id or None."""
-        url = f"{GITHUB_API}/repos/{repo}/issues/{pr_number}/comments"
-        page = 1
-        while True:
-            resp = self.session.get(url, params={"page": page, "per_page": 100})
-            resp.raise_for_status()
-            comments = resp.json()
-            if not comments:
-                break
-            for comment in comments:
-                if tag in comment.get("body", ""):
-                    return comment["id"]
-            page += 1
-        return None
-
-    def find_comments_by_tag(
-        self, repo: str, pr_number: int, tag: str
-    ) -> list[int]:
-        """Find all PR comments containing the search tag."""
-        return self.find_comment_ids_by_body_substring(repo, pr_number, tag)
-
-    def find_comment_ids_by_body_substring(
-        self, repo: str, pr_number: int, needle: str
-    ) -> list[int]:
-        """Find all PR comment ids whose body contains ``needle``."""
-        return [
-            comment_id
-            for comment_id, _login in self.find_comments_by_body_substring(repo, pr_number, needle)
-        ]
-
     def find_comments_by_body_substring(
         self, repo: str, pr_number: int, needle: str
     ) -> list[tuple[int, str]]:
@@ -165,38 +131,6 @@ class GitHubClient:
                     )
             page += 1
         return matches
-
-    def upsert_comment(
-        self, repo: str, pr_number: int, body: str, tag: str
-    ) -> int:
-        """Find existing comments by tag, collapse duplicates, update or create."""
-        matches = self.find_comments_by_tag(repo, pr_number, tag)
-        for comment_id in matches[1:]:
-            self.delete_comment(repo, comment_id)
-        if matches:
-            self.update_comment(repo, matches[0], body)
-            return matches[0]
-        return self.create_comment(repo, pr_number, body)
-
-    def delete_and_repost(
-        self, repo: str, pr_number: int, body: str, tag: str
-    ) -> int:
-        """Delete all existing comments matching tag, then post one new comment at bottom."""
-        for comment_id in self.find_comments_by_tag(repo, pr_number, tag):
-            self.delete_comment(repo, comment_id)
-        return self.create_comment(repo, pr_number, body)
-
-    def cleanup_comments(
-        self, repo: str, pr_number: int, tags: list[str]
-    ) -> int:
-        """Delete all comments matching any of the given tags. Returns count deleted."""
-        deleted = 0
-        for tag in tags:
-            comment_ids = self.find_comments_by_tag(repo, pr_number, tag)
-            for cid in comment_ids:
-                self.delete_comment(repo, cid)
-                deleted += 1
-        return deleted
 
     def get_pr_changed_files(
         self,
@@ -276,24 +210,6 @@ class GitHubClient:
         return any(state == "APPROVED" for _, state in latest_by_user.values())
 
 
-def get_pr_head_sha(pr_api_url: str, token: str) -> str:
-    """Fetch the head SHA for a pull request via GitHub API.
-
-    Args:
-        pr_api_url: Full GitHub API URL (e.g. https://api.github.com/repos/org/repo/pulls/123)
-        token: GitHub token for authentication
-    """
-    resp = requests.get(
-        pr_api_url,
-        headers={
-            "Authorization": f"token {token}",
-            "Accept": "application/vnd.github.v3+json",
-        },
-        timeout=10,
-    )
-    resp.raise_for_status()
-    return resp.json()["head"]["sha"]
-
 def get_pull_request(pr_api_url: str, token: str) -> dict:
     """Fetch one PR document for immutable SHA and fork checks."""
     response = requests.get(pr_api_url, headers={"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}, timeout=10)
@@ -311,10 +227,3 @@ def get_collaborator_permission(repo: str, username: str, token: str) -> str:
 def comment_url(repo: str, pr_number: int, comment_id: int) -> str:
     """Return a stable browser URL for a PR issue comment."""
     return f"https://github.com/{repo}/pull/{pr_number}#issuecomment-{comment_id}"
-
-
-def generate_search_tag(repo_name: str, pr_number: int, suffix: str = "") -> str:
-    """Generate a deterministic legacy search tag for PR comment migration."""
-    raw = f"{repo_name}{pr_number}{suffix}"
-    md5 = hashlib.md5(raw.encode()).hexdigest()
-    return f"openci-tf:::tag::{md5}"

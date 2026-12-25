@@ -59,7 +59,7 @@ from src.platform.aws.s3 import (
 )
 from src.services.api.artifact_access import (
     _artifact_expired,
-    _confined_uri,
+    _authorized_entry_uri,
     _expected_manifest_uri,
     _presign_ttl,
     _s3_parts,
@@ -441,9 +441,9 @@ def _get_artifact(event: dict[str, Any]) -> dict[str, Any]:
     if not match:
         return _error_response(404, "artifact not in manifest")
     uri = str(match.get("s3_uri") or "")
-    if not _confined_uri(
-        uri,
+    if not _authorized_entry_uri(
         name=name,
+        uri=uri,
         tmp_bucket=tmp_bucket,
         done_bucket=done_bucket,
         execution_id=execution_id,

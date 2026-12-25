@@ -366,9 +366,6 @@ def test_render_delete_and_repost_retains_marker_when_body_exceeds_github_limit(
             self.bodies: list[str] = []
             self.ids = 5202721251
 
-        def find_comments_by_tag(self, repo, pr, tag):
-            return []
-
         def create_comment(self, repo, pr, body):
             self.bodies.append(body)
             return self.ids
@@ -464,7 +461,6 @@ def _prepare_env(monkeypatch, tmp_path):
     monkeypatch.setattr(prepare_handler.sts, "assume_role", lambda *_args, **_kwargs: {"AWS_ACCESS_KEY_ID": "target"})
     monkeypatch.setattr(prepare_handler.s3, "presign_get", lambda *_: "get-url")
     monkeypatch.setattr(prepare_handler.s3, "presign_put", lambda *_args, **_kwargs: "put-url")
-    monkeypatch.setattr(prepare_handler.s3, "presign_create_put", lambda *_: "create-put-url")
     monkeypatch.setattr(prepare_handler, "shallow_clone", lambda *_args, **_kwargs: str(tmp_path))
     monkeypatch.setattr(prepare_handler, "cleanup_clone", lambda _: None)
     monkeypatch.setattr(prepare_handler, "get_github_token", lambda _: "github-token")

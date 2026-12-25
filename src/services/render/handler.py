@@ -27,7 +27,6 @@ from src.domain.formatters.artifacts import (
     pending_summary,
     pipeline_plan_preview_comment,
     pipeline_mutation_aggregate_comment,
-    status_comment_in_progress,
     summary,
     _pipeline_mutation_result_label,
 )
@@ -467,15 +466,6 @@ def _pipeline_mutation_aggregate_body(
     return body, checkpoint_rows, existing_comment_id
 
 
-def _pipeline_apply_footer(
-    event: dict[str, Any],
-    action: str,
-    outcomes: list[dict[str, Any]],
-    skipped: list[dict[str, Any]],
-) -> str | None:
-    return _pipeline_mutation_footer(event, action, outcomes, skipped)
-
-
 def _append_footer(body: str, footer: str | None) -> str:
     if footer is None:
         return body
@@ -560,7 +550,6 @@ def _render_folder_body(
     console_url: str | None,
     run_id: str,
     repo: str,
-    render_items: list[dict[str, Any]],
     pr_number: int | None = None,
     existing_names: frozenset[str] | None = None,
     approved_plan_pointer_key: str | None = None,
@@ -614,46 +603,6 @@ def _should_post_final_summary(
     return action == "report" or len(render_items) > 1
 
 
-def _render_early_placeholder(event: dict[str, Any]) -> dict[str, Any]:
-    if not _uses_github_pr(event):
-        return {
-            "early_placeholder_rendered": False,
-            "early_placeholder_skipped": "registry-only ingress",
-        }
-    webhook = event["webhook_info"]
-    repo, pr = webhook["repo_name"], webhook["pr_number"]
-    commit_hash = webhook.get("commit_hash") or ""
-    console_url = _console_url(event.get("execution_arn"))
-    if not console_url or not commit_hash:
-        return {
-            "early_placeholder_rendered": False,
-            "early_placeholder_skipped": "missing console_url or commit_hash",
-        }
-    run_id = _resolve_run_id(event)
-    token = get_github_token(event["settings"]["ssm_openci_tf_github_token"])
-    client = GitHubClient(token)
-    body = _with_command_context(
-        event,
-        status_comment_in_progress(commit_hash, console_url, run_id),
-        run_id=run_id,
-    )
-    comment_id = client.create_comment(repo, pr, body)
-    cleanup_warnings: list[str] = []
-    action = str(event.get("action") or webhook.get("action") or "plan")
-    if not defer_command_comment_cleanup(action):
-        cleanup_warnings.extend(
-            delete_acknowledged_command_comment(
-                client,
-                repo,
-                webhook.get("comment_id") if isinstance(webhook.get("comment_id"), int) else None,
-            )
-        )
-    return _with_cleanup_warnings(
-        {"early_placeholder_rendered": True, "status_comment_id": comment_id},
-        cleanup_warnings,
-    )
-
-
 def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
     if not _uses_github_pr(event):
         return {
@@ -689,16 +638,6 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
     client = GitHubClient(token)
     if _is_pipeline_mutation(event, action) and action in {"apply", "destroy"}:
         cleanup_warnings: list[str] = []
-        if not defer_command_comment_cleanup(action):
-            cleanup_warnings.extend(
-                delete_acknowledged_command_comment(
-                    client,
-                    repo,
-                    webhook.get("comment_id")
-                    if isinstance(webhook.get("comment_id"), int)
-                    else None,
-                )
-            )
         return _with_cleanup_warnings(
             {
                 "placeholder_rendered": False,
@@ -1194,8 +1133,6 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         return _collect_step_outcomes(event)
     if event.get("pipeline_failure"):
         return _render_pipeline_failure(event)
-    if event.get("early_placeholder"):
-        return _render_early_placeholder(event)
     if event.get("placeholder"):
         return _render_placeholder(event)
     event = _event_with_recovered_intent_metadata(event)
@@ -1218,7 +1155,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     if action in {"plan", "report", "plan_destroy"}:
         _load_folder_checks(event, outcomes)
     render_items = outcomes + [_outcome(item) for item in skipped_items]
-    pipeline_footer = _pipeline_apply_footer(event, action, outcomes, skipped_items)
+    pipeline_footer = _pipeline_mutation_footer(event, action, outcomes, skipped_items)
     if not _uses_github_pr(event):
         table = cast(Any, boto3.resource("dynamodb")).Table(
             os.environ["LOCKS_TABLE_NAME"]
@@ -1311,7 +1248,6 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                                 console_url=console_url,
                                 run_id=run_id,
                                 repo=repo,
-                                render_items=render_items,
                                 pr_number=scoped_pr,
                                 existing_names=existing_names,
                                 approved_plan_pointer_key=approved_plan_pointer_key,

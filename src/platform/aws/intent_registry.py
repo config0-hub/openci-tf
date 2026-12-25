@@ -60,10 +60,6 @@ def get_intent_record(token: str) -> dict[str, Any] | None:
     return item
 
 
-def delete_intent_record(token: str) -> None:
-    _table().delete_item(Key={"pk": intent_pk(token), "sk": intent_sk()})
-
-
 def delete_unused_intent_record(token: str) -> bool:
     try:
         _table().delete_item(

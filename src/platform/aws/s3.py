@@ -119,16 +119,6 @@ def presign_put(bucket: str, key: str, expires_in: int, *, content_type: str | N
     )
 
 
-def presign_create_put(bucket: str, key: str, expires_in: int, *, content_type: str | None = None) -> str:
-    """Presign a create-only S3 PUT; callers must send ``If-None-Match: *``."""
-    ctype = content_type or _content_type_for_key(key)
-    return _presign_client().generate_presigned_url(
-        "put_object",
-        Params={"Bucket": bucket, "Key": key, "ContentType": ctype, "IfNoneMatch": "*"},
-        ExpiresIn=expires_in,
-    )
-
-
 def upload_file(path: str, bucket: str, key: str, *, content_type: str | None = None) -> None:
     """Upload a local file to S3, optionally setting an explicit ContentType."""
     client = s3_client()
@@ -221,24 +211,6 @@ def get_bounded_json_with_meta(
     return payload, meta
 
 
-def get_json_with_meta(bucket: str, key: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """Download JSON from S3 with object metadata. Returns (payload, meta)."""
-    client = s3_client()
-    try:
-        resp = client.get_object(Bucket=bucket, Key=key)
-        payload = json.loads(resp["Body"].read().decode("utf-8"))
-        meta = {
-            "version_id": resp.get("VersionId"),
-            "last_modified": resp["LastModified"],
-            "content_type": resp.get("ContentType", "application/json"),
-        }
-        return payload, meta
-    except ClientError as e:
-        if e.response["Error"]["Code"] == "NoSuchKey":
-            return None, None
-        raise
-
-
 def get_bounded_json(bucket: str, key: str, max_bytes: int) -> dict[str, Any] | None:
     """Download a bounded JSON sidecar. Returns None if absent."""
     client = s3_client()
@@ -258,16 +230,6 @@ def get_bounded_json(bucket: str, key: str, max_bytes: int) -> dict[str, Any] | 
         if e.response["Error"]["Code"] in {"404", "NoSuchKey"}:
             return None
         raise
-
-
-def copy_object(*, bucket: str, source_key: str, dest_key: str) -> None:
-    """Copy one object within the same bucket."""
-    client = s3_client()
-    client.copy_object(
-        Bucket=bucket,
-        Key=dest_key,
-        CopySource={"Bucket": bucket, "Key": source_key},
-    )
 
 
 def get_bounded_text(bucket: str, key: str, max_bytes: int, allowed_content_types: frozenset[str]) -> tuple[str, str] | None:

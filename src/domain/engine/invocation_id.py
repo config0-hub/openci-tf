@@ -62,17 +62,6 @@ def extract_delivery_id(headers: dict[str, str]) -> str | None:
     return _normalize_guid(raw, field="delivery_id")
 
 
-def extract_request_id(event: dict[str, Any]) -> str | None:
-    """Read API Gateway requestContext.requestId when present."""
-    request_context = event.get("requestContext")
-    if not isinstance(request_context, dict):
-        return None
-    raw = request_context.get("requestId")
-    if raw is None:
-        return None
-    return _normalize_guid(str(raw), field="request_id")
-
-
 def validate_comment_id(value: Any) -> str:
     return str(_positive_bounded_int(value, field="comment_id"))
 

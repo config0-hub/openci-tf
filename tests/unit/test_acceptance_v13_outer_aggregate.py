@@ -252,7 +252,6 @@ def test_maximum_canonical_installation_collect_and_reconciliation_share_schema(
     )
     monkeypatch.setattr(collect, "head_object", head_object)
     monkeypatch.setattr(collect, "get_object_bytes", read_object_bytes)
-    monkeypatch.setattr(collect, "copy_object", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "put_json_create_only", lambda *_args, **_kwargs: "v1")
     collect_summary = collect.handler(
         {

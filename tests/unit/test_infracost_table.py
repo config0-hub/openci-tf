@@ -126,46 +126,6 @@ def test_render_truncation_never_keeps_orphan_component_rows():
             assert "aws_instance." in table.split(line)[0]
 
 
-def test_github_client_delete_and_repost_deletes_all_duplicates_before_post():
-    deleted: list[int] = []
-    posted: list[str] = []
-
-    class Session:
-        def __init__(self):
-            self.store = {101: "old-1", 202: "old-2"}
-            self.next_id = 303
-
-        def get(self, url, params=None):
-            page = (params or {}).get("page", 1)
-            comments = []
-            if page == 1:
-                comments = [{"id": cid, "body": f"body {cid} #openci-tf:::tag::dup"} for cid in self.store]
-            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: comments)
-
-        def patch(self, url, json=None):
-            raise AssertionError("delete_and_repost must not PATCH")
-
-        def delete(self, url):
-            cid = int(url.rsplit("/", 1)[-1])
-            deleted.append(cid)
-            del self.store[cid]
-            return SimpleNamespace(raise_for_status=lambda: None)
-
-        def post(self, url, json=None):
-            posted.append(json["body"])
-            cid = self.next_id
-            self.store[cid] = json["body"]
-            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: {"id": cid})
-
-    client = GitHubClient("token")
-    client.session = Session()
-    comment_id = client.delete_and_repost("org/repo", 4, "new body #openci-tf:::tag::dup", "openci-tf:::tag::dup")
-    assert comment_id == 303
-    assert deleted == [101, 202]
-    assert posted == ["new body #openci-tf:::tag::dup"]
-    assert client.session.store == {303: "new body #openci-tf:::tag::dup"}
-
-
 def test_render_repeated_folder_and_summary_delete_and_repost_gets_new_ids(monkeypatch):
     class Session:
         def __init__(self):

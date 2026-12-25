@@ -28,10 +28,6 @@ def folder_attempt_sk(folder: str, attempt: int) -> str:
     return f"folder#{folder_opaque_key(folder)}#attempt#{attempt:04d}"
 
 
-def folder_attempt_prefix(folder: str) -> str:
-    return f"folder#{folder_opaque_key(folder)}#attempt#"
-
-
 def folder_submission_sk(folder: str, attempt: int) -> str:
     return f"submission#{folder_opaque_key(folder)}#attempt#{attempt:04d}"
 
@@ -93,28 +89,6 @@ def pipeline_checkpoint_gsi_pk(
         )
     )
     return f"pipeline-checkpoint#{hashlib.sha256(identity.encode('utf-8')).hexdigest()}"
-
-
-def pipeline_apply_gsi_pk(
-    *,
-    trigger_id: str,
-    repo_name: str,
-    pipeline: str,
-    step_index: int,
-    pr_number: int,
-    commit_hash: str,
-    pipeline_sha256: str,
-) -> str:
-    return pipeline_checkpoint_gsi_pk(
-        trigger_id=trigger_id,
-        repo_name=repo_name,
-        pipeline=pipeline,
-        action="apply",
-        step_index=step_index,
-        pr_number=pr_number,
-        commit_hash=commit_hash,
-        pipeline_sha256=pipeline_sha256,
-    )
 
 
 def pipeline_aggregate_pk(

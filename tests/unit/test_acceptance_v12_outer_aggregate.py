@@ -203,7 +203,6 @@ def test_maximum_collect_output_reaches_renderer_with_plan_pointer(monkeypatch):
     )
     monkeypatch.setattr(collect, "head_object", head_object)
     monkeypatch.setattr(collect, "get_object_bytes", read_object_bytes)
-    monkeypatch.setattr(collect, "copy_object", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "put_json_create_only", lambda *_args, **_kwargs: "v1")
     summary = collect.handler(
         {

@@ -117,7 +117,6 @@ def publish_codebuild_link(
     action: str,
     commit_hash: str,
     grace_seconds: int,
-    outer_execution_arn: str | None,
     codebuild_project: str,
     codebuild_build_id: str,
     ssm_github_token_path: str,
@@ -149,15 +148,10 @@ def publish_codebuild_link(
         identity_center_start_url=os.environ.get("AWS_CONSOLE_START_URL") or None,
         identity_center_role_name=os.environ.get("AWS_CONSOLE_ROLE_NAME") or None,
     )
-    console_url = (
-        step_functions_execution_url(outer_execution_arn, region=region)
-        if outer_execution_arn
-        else None
-    )
-    if not console_url:
-        stored = run.get("sfn_execution_arn")
-        if isinstance(stored, str) and stored:
-            console_url = step_functions_execution_url(stored, region=region)
+    console_url = None
+    stored = run.get("sfn_execution_arn")
+    if isinstance(stored, str) and stored:
+        console_url = step_functions_execution_url(stored, region=region)
     if not console_url:
         return {"updated": False, "reason": "missing outer execution ARN"}
     status_body = mutation_status_comment_in_progress(

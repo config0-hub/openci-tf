@@ -335,8 +335,6 @@ def test_placeholder_handler_returns_tiny_ack_without_duplicating_input(monkeypa
         "GitHubClient",
         lambda *_: SimpleNamespace(
             create_comment=lambda *_args, **_kwargs: 1,
-            delete_and_repost=lambda *_args, **_kwargs: 1,
-            find_comments_by_tag=lambda *_args, **_kwargs: [],
             delete_comment=lambda *_args, **_kwargs: None,
         ),
     )

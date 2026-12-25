@@ -12,7 +12,6 @@ from botocore.exceptions import ClientError  # type: ignore[import-not-found]
 from .keys import (
     idempotency_pk,
     pipeline_checkpoint_gsi_pk,
-    pipeline_apply_gsi_pk,
     pipeline_apply_gsi_sk,
     run_meta_sk,
     run_pk,
@@ -231,40 +230,10 @@ def mark_pipeline_checkpoint_succeeded(
     )
 
 
-def mark_pipeline_apply_succeeded(
-    run_id: str,
-    *,
-    trigger_id: str,
-    repo_name: str,
-    pipeline: str,
-    step_index: int,
-    step_count: int,
-    pipeline_sha256: str,
-    pr_number: int,
-    commit_hash: str,
-    completed_at: int | None = None,
-) -> None:
-    """Index one successful pipeline apply checkpoint for later step-order checks."""
-    mark_pipeline_checkpoint_succeeded(
-        run_id,
-        trigger_id=trigger_id,
-        repo_name=repo_name,
-        pipeline=pipeline,
-        action="apply",
-        step_index=step_index,
-        step_count=step_count,
-        pipeline_sha256=pipeline_sha256,
-        pr_number=pr_number,
-        commit_hash=commit_hash,
-        completed_at=completed_at,
-    )
-
-
 def update_run_status(
     run_id: str,
     status: str,
     *,
-    sfn_execution_arn: str | None = None,
     drift_detected: bool | None = None,
 ) -> None:
     if drift_detected is not None and type(drift_detected) is not bool:
@@ -280,9 +249,6 @@ def update_run_status(
     }
     expression = "SET #status = :status, updated_at = :updated, status_rank = :rank"
     names = {"#status": "status"}
-    if sfn_execution_arn:
-        expression += ", sfn_execution_arn = :arn"
-        values[":arn"] = sfn_execution_arn
     if drift_detected is not None:
         expression += ", drift_detected = :drift_detected"
         values[":drift_detected"] = drift_detected

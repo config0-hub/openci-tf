@@ -144,7 +144,6 @@ def test_collect_rejects_wrong_existing_execution_id(monkeypatch):
     monkeypatch.setattr(collect, "head_object", head_object)
     monkeypatch.setattr(collect, "get_object_bytes", read_object_bytes)
     monkeypatch.setattr(collect, "get_bounded_json", lambda *_args, **_kwargs: plan_metadata)
-    monkeypatch.setattr(collect, "copy_object", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "put_json_create_only", lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("exists")))
     monkeypatch.setattr(collect, "get_bounded_json", lambda *_args, **_kwargs: committed)
     with pytest.raises(ValueError, match="execution_id mismatch"):

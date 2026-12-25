@@ -122,7 +122,6 @@ def _notify_after_acceptance(
             action=str(event["action"]),
             commit_hash=str(event["commit_hash"]),
             grace_seconds=grace_seconds,
-            outer_execution_arn=None,
             codebuild_project=project_name,
             codebuild_build_id=codebuild_build_id,
             ssm_github_token_path=str(event["ssm_openci_tf_github_token"]),

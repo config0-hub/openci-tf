@@ -32,7 +32,6 @@ from src.domain.engine.pointer_publish import publish_execution_pointer
 from src.platform.aws.run_registry import put_folder_attempt
 from src.platform.aws.run_registry.step_index import registry_step_index_from_state
 from src.platform.aws.s3 import (
-    copy_object,  # noqa: F401 - retained as a unit-test compatibility seam
     get_bounded_json,
     get_object_bytes,
     head_object,

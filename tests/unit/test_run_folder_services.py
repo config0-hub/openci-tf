@@ -497,11 +497,6 @@ def test_state_machine_follows_rendered_retry_transitions(monkeypatch, tmp_path)
     monkeypatch.setattr(
         prepare_handler.s3, "presign_put", lambda *args, **_kwargs: f"put://{args[1]}"
     )
-    monkeypatch.setattr(
-        prepare_handler.s3,
-        "presign_create_put",
-        lambda *args: f"create-put://{args[1]}",
-    )
     monkeypatch.setattr(prepare_handler, "get_github_token", lambda _: "token")
     monkeypatch.setattr(
         prepare_handler, "shallow_clone", lambda *_args, **_kwargs: str(tmp_path)
@@ -835,11 +830,6 @@ def test_prepare_uploads_execution_scoped_package_key(monkeypatch, tmp_path):
     )
     monkeypatch.setattr(
         prepare_handler.s3, "presign_put", lambda *args, **_kwargs: f"put://{args[1]}"
-    )
-    monkeypatch.setattr(
-        prepare_handler.s3,
-        "presign_create_put",
-        lambda *args: f"create-put://{args[1]}",
     )
     monkeypatch.setattr(prepare_handler, "get_github_token", lambda _: "token")
     monkeypatch.setattr(

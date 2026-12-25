@@ -22,10 +22,10 @@ def _github_response(status: int, body: bytes) -> HTTPResponse:
     )
 
 
-def test_find_comment_ids_by_body_substring_empty_needle_returns_empty():
+def test_find_comment_details_by_body_substring_empty_needle_returns_empty():
     client = GitHubClient("token")
     client.session = Mock()
-    assert client.find_comment_ids_by_body_substring("org/repo", 7, "") == []
+    assert client.find_comment_details_by_body_substring("org/repo", 7, "") == []
     client.session.get.assert_not_called()
 
 

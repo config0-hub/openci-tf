@@ -652,7 +652,6 @@ def test_credential_retry_registry_only_skips_canonical_manifest_before_attempt_
         "put_json_create_only",
         lambda _bucket, key, _manifest: s3_writes.append(key),
     )
-    monkeypatch.setattr(collect, "copy_object", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "publish_execution_pointer", lambda **_kwargs: None)
     monkeypatch.setattr(
         collect, "put_folder_attempt", lambda **kwargs: registry_calls.append(kwargs)

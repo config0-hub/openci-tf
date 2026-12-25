@@ -91,11 +91,6 @@ def test_prepare_presigns_only_pr_scoped_artifact_keys(monkeypatch, tmp_path):
 
   monkeypatch.setattr(prepare_handler.s3, "presign_put", capture_presign_put)
   monkeypatch.setattr(prepare_handler.s3, "presign_get", lambda *_: "get-url")
-  monkeypatch.setattr(
-      prepare_handler.s3,
-      "presign_create_put",
-      lambda *_args, **_kwargs: "create-put-url",
-  )
   monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
   monkeypatch.setattr(
       "src.services.run_folder.prepare_and_submit.put_folder_submission",

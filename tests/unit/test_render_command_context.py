@@ -323,9 +323,6 @@ def test_terminal_apply_recovers_metadata_and_deletes_request_intent_and_confirm
     swept_tokens: list[str | None] = []
 
     class Client:
-        def find_comments_by_tag(self, *_args):
-            return []
-
         def delete_comment(self, *_args):
             return None
 
@@ -762,9 +759,6 @@ def test_render_cleanup_404_is_not_an_error(monkeypatch):
     monkeypatch.setattr(render, "_delete_transient_status_comment", lambda *_args: [])
 
     class Client:
-        def find_comments_by_tag(self, *_args):
-            return []
-
         def delete_comment(self, *_args):
             response = SimpleNamespace(status_code=404)
             raise requests.HTTPError(response=response)
@@ -777,7 +771,7 @@ def test_render_cleanup_404_is_not_an_error(monkeypatch):
     assert "comment_cleanup_warnings" not in result
 
 
-@pytest.mark.parametrize("flag", ["early_placeholder", "placeholder", "pipeline_failure"])
+@pytest.mark.parametrize("flag", ["placeholder", "pipeline_failure"])
 def test_render_paths_prefix_command_context(flag, monkeypatch):
     monkeypatch.setenv("AWS_REGION", "us-east-1")
     monkeypatch.setattr(render, "get_github_token", lambda _: "token")
@@ -788,15 +782,8 @@ def test_render_paths_prefix_command_context(flag, monkeypatch):
             captured.append(body)
             return 1
 
-        def find_comments_by_tag(self, *_args):
-            return []
-
         def delete_comment(self, *_args):
             return None
-
-        def delete_and_repost(self, _repo, _pr, body, _tag):
-            captured.append(body)
-            return 1
 
     monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
     monkeypatch.setattr(render, "_delete_and_repost", lambda *_args, **kwargs: captured.append(_args[3]) or 1)
@@ -809,16 +796,7 @@ def test_render_paths_prefix_command_context(flag, monkeypatch):
     monkeypatch.setattr(render.run_lock, "release", lambda *_, **__: None)
 
     base = _plan_event()
-    if flag == "early_placeholder":
-        render.handler(
-            {
-                **base,
-                "early_placeholder": True,
-                "execution_arn": "arn:aws:states:us-east-1:123456789012:execution:openci-tf:run",
-            },
-            None,
-        )
-    elif flag == "placeholder":
+    if flag == "placeholder":
         render.handler(
             {
                 **base,

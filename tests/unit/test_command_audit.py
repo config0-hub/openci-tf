@@ -228,12 +228,6 @@ class _SimpleAuditClient:
     def token_login(self):
         return "openci-bot"
 
-    def find_comment_by_tag(self, _repo, _pr, tag):
-        return next((cid for cid, body in self.comments.items() if tag in body), None)
-
-    def find_comments_by_tag(self, _repo, _pr, tag):
-        return [cid for cid, body in self.comments.items() if tag in body]
-
     def find_comments_by_body_substring(self, _repo, _pr, needle):
         return [
             (cid, "openci-bot")
@@ -624,12 +618,6 @@ class _DuplicateAuditClient:
     def token_login(self):
         return "openci-bot"
 
-    def find_comment_by_tag(self, _repo, _pr, _tag):
-        return None
-
-    def find_comments_by_tag(self, _repo, _pr, tag):
-        return [cid for cid, body in self.comments.items() if tag in body]
-
     def find_comments_by_body_substring(self, _repo, _pr, needle):
         return [
             (cid, "openci-bot")
@@ -682,12 +670,6 @@ class _HumanMarkerAuditClient:
 
     def token_login(self):
         return "openci-bot"
-
-    def find_comment_by_tag(self, _repo, _pr, tag):
-        return next((cid for cid, body in self.comments.items() if tag in body), None)
-
-    def find_comments_by_tag(self, _repo, _pr, tag):
-        return [cid for cid, body in self.comments.items() if tag in body]
 
     def find_comments_by_body_substring(self, _repo, _pr, needle):
         return [

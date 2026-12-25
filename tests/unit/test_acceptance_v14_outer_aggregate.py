@@ -278,7 +278,6 @@ def test_collect_bounds_engine_failure_before_manifest_commit(monkeypatch, engin
         call_order.append("registry")
         persisted.append(kwargs)
 
-    monkeypatch.setattr(collect, "copy_object", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "publish_execution_pointer", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "put_json_create_only", fake_put)
     monkeypatch.setattr(collect, "put_folder_attempt", fake_registry)

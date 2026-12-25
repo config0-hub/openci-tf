@@ -29,7 +29,6 @@ from .folders import (
     record_folder_submission_notification,
 )
 from .queries import (
-    find_latest_successful_pipeline_apply,
     find_latest_successful_pipeline_checkpoint,
     list_folder_gate_projections,
     list_runs_authorized,
@@ -42,7 +41,6 @@ from .runs import (
     finalize_run_if_running,
     get_idempotency,
     get_run,
-    mark_pipeline_apply_succeeded,
     mark_pipeline_checkpoint_succeeded,
     set_run_deadline,
     set_run_pipeline_metadata,
@@ -58,7 +56,6 @@ __all__ = [
     "claim_idempotent_run",
     "expire_ttl",
     "finalize_run_if_running",
-    "find_latest_successful_pipeline_apply",
     "find_latest_successful_pipeline_checkpoint",
     "folder_submission_sk",
     "get_folder_attempt",
@@ -70,7 +67,6 @@ __all__ = [
     "list_folder_records",
     "list_runs_authorized",
     "list_runs_for_repo",
-    "mark_pipeline_apply_succeeded",
     "mark_pipeline_checkpoint_succeeded",
     "put_folder_attempt",
     "put_folder_gate_observations",

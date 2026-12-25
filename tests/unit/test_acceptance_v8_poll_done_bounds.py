@@ -452,7 +452,6 @@ def test_collect_after_bounded_poll_shape_produces_single_manifest(monkeypatch):
     monkeypatch.setenv("DONE_BUCKET_NAME", "done")
     monkeypatch.setenv("PACKAGE_BUCKET_NAME", "packages")
     monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
-    monkeypatch.setattr(collect, "copy_object", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "publish_execution_pointer", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "put_json_create_only", lambda *_args, **_kwargs: "v1")
     monkeypatch.setattr(

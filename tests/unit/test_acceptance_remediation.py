@@ -146,7 +146,6 @@ def test_manifest_collect_binding_validation_accepts_complete_manifest(monkeypat
     monkeypatch.setattr(
         collect, "get_bounded_json", lambda *_args, **_kwargs: plan_metadata
     )
-    monkeypatch.setattr(collect, "copy_object", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "put_json_create_only", fake_put)
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
     monkeypatch.setenv("DONE_BUCKET_NAME", "done")
@@ -1010,7 +1009,6 @@ def test_collect_reconciles_committed_success_on_failed_event(monkeypatch):
         return plan_metadata
 
     monkeypatch.setattr(collect, "get_bounded_json", fake_get_bounded_json)
-    monkeypatch.setattr(collect, "copy_object", lambda **_kwargs: None)
     monkeypatch.setattr(
         collect,
         "put_json_create_only",

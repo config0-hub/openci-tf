@@ -128,15 +128,6 @@ def _wire_webhook(
         def token_login(self):
             return "openci-bot"
 
-        def find_comment_by_tag(self, repo, pr, tag):
-            for cid, body in audit_bodies.items():
-                if tag in body:
-                    return cid
-            return None
-
-        def find_comments_by_tag(self, repo, pr, tag):
-            return [cid for cid, body in audit_bodies.items() if tag in body]
-
         def find_comments_by_body_substring(self, repo, pr, needle):
             return [
                 (comment["id"], comment["author_login"])
@@ -278,7 +269,6 @@ def test_map_item_execution_id_matches_prepare_for_its_attempt(tmp_path, monkeyp
     )
     monkeypatch.setattr(prepare_and_submit.s3, "presign_get", lambda *args: f"get://{args[1]}")
     monkeypatch.setattr(prepare_and_submit.s3, "presign_put", lambda *args, **_kwargs: f"put://{args[1]}")
-    monkeypatch.setattr(prepare_and_submit.s3, "presign_create_put", lambda *args: f"create-put://{args[1]}")
     monkeypatch.setattr(prepare_and_submit, "get_github_token", lambda _: "token")
     monkeypatch.setattr(prepare_and_submit, "shallow_clone", lambda *_args, **_kwargs: clone_dir)
     monkeypatch.setattr(prepare_and_submit, "cleanup_clone", lambda _: None)
@@ -814,9 +804,6 @@ def test_webhook_closed_pr_rejection_failure_returns_502(monkeypatch):
 
         def token_login(self):
             return "openci-bot"
-
-        def find_comment_by_tag(self, *_args, **_kwargs):
-            return None
 
         def find_comments_by_body_substring(self, *_args, **_kwargs):
             return []

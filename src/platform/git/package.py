@@ -22,11 +22,6 @@ def _relative_under_root(root: Path, path: Path) -> Path:
     return path.relative_to(root)
 
 
-def _reject_symlink(root: Path, path: Path) -> None:
-    if path.is_symlink():
-        raise PackagePathError(f"symlink rejected: {_relative_under_root(root, path)}")
-
-
 def _reject_special_entry(root: Path, path: Path) -> None:
     mode = path.lstat().st_mode
     if stat.S_ISLNK(mode):

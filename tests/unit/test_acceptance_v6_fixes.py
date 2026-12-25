@@ -252,7 +252,6 @@ def test_collect_rejects_wrong_existing_physical_bucket(bucket_field: str, patte
     monkeypatch.setenv("PACKAGE_BUCKET_NAME", "pkg")
     monkeypatch.setattr(collect, "head_object", head_object)
     monkeypatch.setattr(collect, "get_object_bytes", read_object_bytes)
-    monkeypatch.setattr(collect, "copy_object", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "put_json_create_only", lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("exists")))
     monkeypatch.setattr(collect, "get_bounded_json", lambda bucket, key, limit: committed if key.endswith("manifest.json") else plan_metadata)
     with pytest.raises(ValueError, match=pattern):
