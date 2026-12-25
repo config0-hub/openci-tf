@@ -25,6 +25,7 @@ RUN python3 -m pip install -r requirements.txt --target ${LAMBDA_TASK_ROOT}
 
 # Copy function code
 COPY src/ ${LAMBDA_TASK_ROOT}/src/
+RUN python3 -m compileall -q --invalidation-mode unchecked-hash ${LAMBDA_TASK_ROOT}/src
 
 # Default handler — overridden per-Lambda via image_config.command
 CMD ["src.services.webhook.handler.handler"]
