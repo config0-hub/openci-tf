@@ -19,6 +19,7 @@ import pytest
 import requests
 from botocore.exceptions import ClientError
 
+from src.domain.engine.artifact_limits import MAX_BINARY_PLAN_BYTES, MAX_PLAN_METADATA_BYTES
 from src.domain.engine.artifact_paths import (
     build_folder_artifact_keys_for_run,
     expected_plan_artifact_uris,
@@ -26,8 +27,13 @@ from src.domain.engine.artifact_paths import (
     pr_pointer_key,
     serialize_execution_pointer,
 )
-from src.domain.engine.manifest import BucketSet, ManifestBinding, build_manifest
-from src.domain.intent.plan_lookup import find_newest_fresh_plan_run
+from src.domain.engine.manifest import (
+    BucketSet,
+    ManifestBinding,
+    _canonical_manifest_digest,
+    build_manifest,
+)
+from src.domain.intent.plan_lookup import PlanLookupResult, find_newest_fresh_plan_run
 from src.platform.aws.run_registry.keys import folder_summary_sk
 from src.platform.aws.s3 import get_object_bytes, head_object
 from src.platform.github.client import GitHubClient
@@ -91,6 +97,8 @@ class _World:
         self.pointer_folders: dict[str, str] = {}
         self.pointer_reads: list[str] = []
         self.alias_reads: list[str] = []
+        self.run_reads: list[str] = []
+        self.s3_requests: list[str] = []
         self.run_list_queries = 0
         self.rows[("repo", "trigger-1")] = {
             "sk": "trigger-1",
@@ -126,6 +134,8 @@ class _World:
     def get_item(self, *, Key: dict[str, str], **_kwargs: Any) -> dict[str, Any]:
         if Key["pk"] == "account":
             self.alias_reads.append(Key["sk"])
+        if Key["pk"].startswith("run#") and Key["sk"] == "meta":
+            self.run_reads.append(Key["pk"].removeprefix("run#"))
         row = self.rows.get((Key["pk"], Key["sk"]))
         return {} if row is None else {"Item": row}
 
@@ -175,9 +185,11 @@ class _World:
         }
 
     def head_object(self, *, Bucket: str, Key: str, **_kwargs: Any) -> dict[str, Any]:
+        self.s3_requests.append(f"HEAD {Key.rsplit('/', 1)[-1]}")
         return self._object(Bucket, Key, "404")
 
     def get_object(self, *, Bucket: str, Key: str, **_kwargs: Any) -> dict[str, Any]:
+        self.s3_requests.append(f"GET {Key.rsplit('/', 1)[-1]}")
         if Key in self.pointer_folders:
             self.pointer_reads.append(self.pointer_folders[Key])
         answer = self._object(Bucket, Key, "NoSuchKey")
@@ -356,6 +368,19 @@ def _apply_intent(
     )
 
 
+def _newest_plan() -> PlanLookupResult:
+    return find_newest_fresh_plan_run(
+        trigger_id="trigger-1",
+        repo_name=_REPO,
+        pr_number=_PR,
+        folder="infra/a",
+        mutation_action="apply",
+        commit_hash=_COMMIT,
+        account_id=_ACCOUNT,
+        expected_tf_runtime="tofu:1.10.6",
+    )
+
+
 def _resolve_plan(**fields: Any) -> dict[str, Any]:
     return validate_and_resolve.handler(
         {
@@ -515,16 +540,7 @@ def test_supersession_scan_pages(
         )
     assert [run["run_id"] for run in world.runs].index(_PLAN_RUN) == 30
 
-    result = find_newest_fresh_plan_run(
-        trigger_id="trigger-1",
-        repo_name=_REPO,
-        pr_number=_PR,
-        folder="infra/a",
-        mutation_action="apply",
-        commit_hash=_COMMIT,
-        account_id=_ACCOUNT,
-        expected_tf_runtime="tofu:1.10.6",
-    )
+    result = _newest_plan()
 
     assert result.stale is stale
     if stale:
@@ -534,3 +550,53 @@ def test_supersession_scan_pages(
         assert result.match["run_id"] == _PLAN_RUN
         assert result.match["created_at"] == _PLAN_CREATED_AT
     assert world.run_list_queries == queries
+
+
+def test_one_plan_lookup_reads_the_run_once_and_sends_no_head(world: _World) -> None:
+    world.add_plan(["infra/a"])
+    world.s3_requests.clear()
+
+    result = _newest_plan()
+
+    assert result.match is not None and result.match["created_at"] == _PLAN_CREATED_AT
+    assert world.run_reads == [_PLAN_RUN]
+    assert world.s3_requests == [
+        "GET plan.env",
+        "GET manifest.json",
+        "GET plan-metadata.json",
+        "GET plan.tfplan",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("artifact_name", "max_bytes"),
+    [
+        pytest.param("plan-metadata.json", MAX_PLAN_METADATA_BYTES, id="metadata"),
+        pytest.param("plan.tfplan", MAX_BINARY_PLAN_BYTES, id="plan"),
+    ],
+)
+@pytest.mark.parametrize("oversize", [False, True], ids=["size-mismatch", "oversize"])
+def test_size_mismatch_and_oversize_give_no_plan(
+    world: _World, artifact_name: str, max_bytes: int, oversize: bool
+) -> None:
+    world.add_plan(["infra/a"])
+    assert _newest_plan().match is not None
+    key = manifest_key(_REPO, _PLAN_RUN, "infra/a", pr_number=_PR, pointer_type="plan")
+    body, content_type = world.objects[("tmp", key)]
+    manifest = json.loads(body)
+    [entry] = [item for item in manifest["entries"] if item["name"] == artifact_name]
+    if oversize:
+        stored = ("tmp", entry["s3_uri"].removeprefix("s3://tmp/"))
+        world.objects[stored] = (b"x" * (max_bytes + 1), world.objects[stored][1])
+    else:
+        # The checksum still fits the object, so only the size check can refuse it.
+        entry["size"] += 1
+        manifest["manifest_sha256"] = _canonical_manifest_digest(manifest)
+        world.objects[("tmp", key)] = (json.dumps(manifest).encode(), content_type)
+        row = world.rows[(f"run#{_PLAN_RUN}", folder_summary_sk("infra/a"))]
+        row["manifest_sha256"] = manifest["manifest_sha256"]
+    world.run_reads.clear()
+
+    assert _newest_plan() == PlanLookupResult(match=None)
+    # The pointer route refuses the plan. The scan then reads the run again.
+    assert world.run_reads == [_PLAN_RUN, _PLAN_RUN]
