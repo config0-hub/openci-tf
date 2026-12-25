@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Config0, Inc.
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The stored intent record, the intent clones and the token reads of one intent call."""
+"""The stored intent record, the intent clones, the token reads and the refused pull requests."""
 from __future__ import annotations
 
 from dataclasses import fields, replace
@@ -111,6 +111,11 @@ class _GitHub:
     """One open pull request with the user's command comment."""
 
     def __init__(self) -> None:
+        self.pull_request: dict[str, Any] | Exception = {
+            "head": {"sha": _COMMIT},
+            "state": "open",
+            "merged": False,
+        }
         self.comments: dict[int, dict[str, Any]] = {
             _COMMAND_COMMENT_ID: self._comment(_COMMAND_COMMENT_ID, "octocat", "tf apply")
         }
@@ -139,7 +144,9 @@ class _GitHub:
         if (method, path) == ("GET", "/user"):
             return _Response({"login": "openci-bot"})
         if (method, path) == ("GET", "/repos/org/repo/pulls/7"):
-            return _Response({"head": {"sha": _COMMIT}, "state": "open", "merged": False})
+            if isinstance(self.pull_request, Exception):
+                raise self.pull_request
+            return _Response(self.pull_request)
         if (method, path) == ("GET", "/repos/org/repo/pulls/7/reviews"):
             return _Response([])
         if (method, path) == ("GET", "/repos/org/repo/issues/7/comments"):
@@ -537,3 +544,74 @@ def test_create_clones_with_the_token_of_the_stored_settings(
     assert result["intent_failures"] == [_REACHED_THE_GATES]
     assert clone_tokens == ["clone-token"]
     assert github.authorizations == {"token old-token"}
+
+
+_BOTH_HANDLERS = pytest.mark.parametrize(
+    ("handler", "ignored"),
+    [
+        pytest.param(create_handler, "intent", id="create"),
+        pytest.param(confirm_handler, "confirmation", id="confirm"),
+    ],
+)
+
+
+@_BOTH_HANDLERS
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(requests.ConnectionError("proxy secret-host is down"), id="no-answer"),
+        pytest.param({"message": "Server Error"}, id="answer-without-a-pull-request"),
+    ],
+)
+def test_github_error_is_reported_as_a_github_error(
+    aws: _Aws, github: _GitHub, handler: Any, ignored: str, answer: Any
+) -> None:
+    github.pull_request = answer
+    event = _event(confirm_token="0a1b2c3d")
+    event["webhook_info"]["comment_body"] = "tf apply confirm 0a1b2c3d"
+
+    result = handler(event, object())
+
+    assert result == {
+        **event,
+        "confirm_token": None,
+        "intent_failed": True,
+        "intent_failures": [f"GitHub could not be read; {ignored} ignored"],
+    }
+    assert aws.run_statuses == ["failed"]
+    # The command stays refused: its comment is gone, and the audit row says so.
+    audit, refusal = github.comments.values()
+    assert "not supported" in audit["body"]
+    assert refusal["body"].endswith(
+        "## tf apply refused\n\n"
+        "- openci-tf could not read this pull request from GitHub. "
+        "Post the command again to retry."
+    )
+    for text in ("closed", "merged", "secret-host", "0a1b2c3d"):
+        assert text not in refusal["body"]
+
+
+@_BOTH_HANDLERS
+@pytest.mark.parametrize(
+    "state",
+    [
+        pytest.param({"state": "closed", "merged": False}, id="closed"),
+        pytest.param({"state": "closed", "merged": True}, id="merged"),
+    ],
+)
+def test_closed_pr_keeps_its_message(
+    aws: _Aws, github: _GitHub, handler: Any, ignored: str, state: dict[str, Any]
+) -> None:
+    github.pull_request = {"head": {"sha": _COMMIT}, **state}
+
+    result = handler(_event(confirm_token="0a1b2c3d"), object())
+
+    assert result["intent_failures"] == [f"pull request is not open; {ignored} ignored"]
+    assert aws.run_statuses == ["failed"]
+    _audit, rejection = github.comments.values()
+    assert rejection["body"] == (
+        "openci-tf ignored the command because this pull request is closed or merged. "
+        "Commands must be posted on an open pull request.\n\n"
+        "Ignored command ([comment 4242](https://github.com/org/repo/pull/7#issuecomment-4242)): "
+        "`tf apply infra/a`"
+    )
