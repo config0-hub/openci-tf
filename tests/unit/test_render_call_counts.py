@@ -12,6 +12,7 @@ import pytest
 
 from src.domain.engine.artifact_paths import artifact_names, build_folder_artifact_keys_for_run
 from src.domain.formatters.artifacts import (
+    PRINTED_ARTIFACTS,
     folder_comment,
     pipeline_plan_preview_comment,
     summary,
@@ -189,17 +190,7 @@ def test_formatters_read_only_the_listed_artifacts(monkeypatch):
             )
             summary([outcome], {_FOLDER: artifacts}, action=action)
 
-    assert read == {
-        "init.out",
-        "validate.out",
-        "tf/plan.out",
-        "destroy.plan.out",
-        "plan-show.out",
-        "tfsec.json",
-        "tfsec.output",
-        "infracost.json",
-        "infracost.output",
-    }
+    assert read == PRINTED_ARTIFACTS
 
 
 def test_artifact_downloads_per_planned_folder(monkeypatch):
@@ -235,8 +226,9 @@ def test_artifact_downloads_per_planned_folder(monkeypatch):
 
     render.handler(_render_event("plan", {}), None)
 
-    assert sorted(downloads) == sorted(_PLAN_ARTIFACTS)
-    assert len(downloads) == 12
+    assert sorted(downloads) == sorted(PRINTED_ARTIFACTS.intersection(_PLAN_ARTIFACTS))
+    assert len(downloads) == 7
     assert len(posted) == 1
+    # A name that is listed and not downloaded still gets its link.
     for name in ("manifest.json", "plan.tfplan", "plan.tfplan.sha256", "plan-metadata.json"):
         assert f"[{name}](" in posted[0]

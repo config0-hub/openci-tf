@@ -19,6 +19,7 @@ from src.domain.engine.artifact_limits import (
     MAX_ARTIFACT_BYTES,
 )
 from src.domain.formatters.artifacts import (
+    PRINTED_ARTIFACTS,
     folder_comment,
     mutation_status_comment_in_progress,
     mutation_terminal_comment,
@@ -1156,6 +1157,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                     prefix,
                     MAX_ARTIFACT_BYTES,
                     ALLOWED_ARTIFACT_CONTENT_TYPES,
+                    PRINTED_ARTIFACTS,
                 )
                 existing_names = frozenset(artifacts)
             else:

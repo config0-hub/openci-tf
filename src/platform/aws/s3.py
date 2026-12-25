@@ -322,10 +322,17 @@ def list_execution_prefixes(bucket: str, prefix: str, *, max_scan: int) -> tuple
     raise ValueError("PR execution history exceeds plan lookup budget")
 
 
-def list_text_prefix(bucket: str, prefix: str, max_bytes: int, allowed_content_types: frozenset[str]) -> dict[str, str]:
+def list_text_prefix(
+    bucket: str,
+    prefix: str,
+    max_bytes: int,
+    allowed_content_types: frozenset[str],
+    read_names: frozenset[str] | None = None,
+) -> dict[str, str]:
     """Read approved, bounded text artifacts beneath one execution prefix.
 
     The caller receives a bounded rejection marker rather than an untrusted body.
+    With ``read_names``, any other object is listed with "" and is not downloaded.
     """
     client = s3_client()
     response = client.list_objects_v2(Bucket=bucket, Prefix=prefix)
@@ -335,6 +342,9 @@ def list_text_prefix(bucket: str, prefix: str, max_bytes: int, allowed_content_t
         name = key.removeprefix(prefix)
         if size > max_bytes:
             artifacts[name] = "[artifact rejected: exceeds size limit]"
+            continue
+        if read_names is not None and name not in read_names:
+            artifacts[name] = ""
             continue
         response = client.get_object(Bucket=bucket, Key=key)
         content_type = response.get("ContentType", "application/octet-stream").split(";", 1)[0]

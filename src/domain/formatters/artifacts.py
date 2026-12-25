@@ -589,6 +589,23 @@ def _append_plan_truncation_note(body: str, *, truncated: bool) -> str:
     return f"{body}\n\n{_PLAN_TRUNCATION_NOTE}"
 
 
+# The artifacts whose text goes into a comment. The renderer downloads only these; a
+# formatter gets "" for any other name.
+PRINTED_ARTIFACTS = frozenset(
+    {
+        "init.out",
+        "validate.out",
+        "tf/plan.out",
+        "destroy.plan.out",
+        "plan-show.out",
+        "tfsec.json",
+        "tfsec.output",
+        "infracost.json",
+        "infracost.output",
+    }
+)
+
+
 def _human_plan_output_key(action: str) -> str:
     if action == "plan_destroy":
         return "destroy.plan.out"

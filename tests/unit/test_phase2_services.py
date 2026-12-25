@@ -379,6 +379,11 @@ def test_list_text_prefix_allows_text_and_rejects_size_and_content_type(monkeypa
     assert s3.list_text_prefix("tmp", "run/", 4, frozenset({"text/plain", "application/json"})) == {"ok.txt": "ok", "big.txt": "[artifact rejected: exceeds size limit]", "bad.bin": "[artifact rejected: unsupported content type]"}
 
 
+def test_list_text_prefix_lists_an_object_it_was_not_asked_to_read_without_its_text(monkeypatch):
+    monkeypatch.setattr(s3.boto3, "client", lambda *_args, **_kwargs: _S3())
+    assert s3.list_text_prefix("tmp", "run/", 4, frozenset({"text/plain"}), frozenset({"ok.txt"})) == {"ok.txt": "ok", "big.txt": "[artifact rejected: exceeds size limit]", "bad.bin": ""}
+
+
 def _render_event():
     return {
         "webhook_info": _webhook_for_run_id(),
