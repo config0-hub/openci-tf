@@ -1088,16 +1088,21 @@ def test_discover_folder_paths_maps_nfd_physical_to_nfc_key(tmp_path):
 
 
 def test_justfile_passes_lifecycle_variables_to_foundation_and_deploy():
-    justfile = (Path(__file__).parents[2] / "justfile").read_text().replace(" ", "")
-    for key in (
-        "tmp_lifecycle_days",
-        "package_lifecycle_days",
-        "done_lifecycle_days",
-        "plan_retention_days",
-    ):
-        assert f"get-or{key}" in justfile
-    assert "tmp_lifecycle_days=${TMP_LIFECYCLE_DAYS}" in justfile
-    assert "plan_retention_days=${PLAN_RETENTION_DAYS}" in justfile
+    repo_root = Path(__file__).parents[2]
+    justfile = (repo_root / "justfile").read_text()
+    for builder in ("foundation_tfvars.sh", "deploy_tfvars.sh"):
+        # The apply recipe and the destroy recipe both call the one builder.
+        assert justfile.count(f"./scripts/{builder} ") == 2
+        script = (repo_root / "scripts" / builder).read_text().replace(" ", "")
+        for key in (
+            "tmp_lifecycle_days",
+            "package_lifecycle_days",
+            "done_lifecycle_days",
+            "plan_retention_days",
+        ):
+            assert f"get-or{key}" in script
+        assert "tmp_lifecycle_days=${TMP_LIFECYCLE_DAYS}" in script
+        assert "plan_retention_days=${PLAN_RETENTION_DAYS}" in script
 
 
 def test_engine_install_script_targets_adjacent_engine_tree():
@@ -1840,7 +1845,8 @@ def _run_recipe_journey(
         (work / "infra" / root).mkdir(parents=True)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    shutil.copy(repo_root / "scripts/phase_timing.sh", work / "scripts/phase_timing.sh")
+    for script in ("phase_timing.sh", "foundation_tfvars.sh", "deploy_tfvars.sh"):
+        shutil.copy(repo_root / "scripts" / script, work / "scripts" / script)
     calls = tmp_path / "calls"
     every_stub = {"aws": 'echo 123456789012\n'} | stubs
     for name, text in every_stub.items():

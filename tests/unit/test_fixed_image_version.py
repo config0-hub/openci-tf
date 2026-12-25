@@ -30,9 +30,13 @@ def test_deploy_paths_do_not_derive_or_accept_image_tags() -> None:
 
     assert "docker-push tag:" not in justfile
     assert "docker-push:" in justfile
-    assert "get-or image_tag" not in justfile
-    assert "git rev-parse --short HEAD" not in justfile
-    assert justfile.count('IMAGE_TAG="$(./scripts/image_tag.sh)"') == 3
+    # deploy and deploy-destroy get the image tag from the one tfvars builder.
+    assert justfile.count("./scripts/deploy_tfvars.sh ") == 2
+    deploy_tfvars = (_REPO_ROOT / "scripts/deploy_tfvars.sh").read_text(encoding="utf-8")
+    for text in (justfile, deploy_tfvars):
+        assert "get-or image_tag" not in text
+        assert "git rev-parse --short HEAD" not in text
+        assert text.count('IMAGE_TAG="$(./scripts/image_tag.sh)"') == 1
 
 
 def test_terraform_resolves_fixed_tag_to_current_digest() -> None:

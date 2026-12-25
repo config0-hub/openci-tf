@@ -179,11 +179,7 @@ foundation:
     ACCT="$(aws sts get-caller-identity --query Account --output text)"
     BUCKET="{{OPENCI_TF_PROJECT}}-state-${ACCT}"
     foundation_apply() {
-    TMP_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or tmp_lifecycle_days 3)"
-    PACKAGE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or package_lifecycle_days 30)"
-    DONE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or done_lifecycle_days 365)"
-    PLAN_RETENTION_DAYS="$(./scripts/ssm_config.sh get-or plan_retention_days 1)"
-    ./scripts/write_tfvars.sh infra/foundation "aws_region={{OPENCI_TF_REGION}}" "name_prefix={{OPENCI_TF_PROJECT}}" "tmp_lifecycle_days=${TMP_LIFECYCLE_DAYS}" "package_lifecycle_days=${PACKAGE_LIFECYCLE_DAYS}" "done_expiration_days=${DONE_LIFECYCLE_DAYS}" "plan_retention_days=${PLAN_RETENTION_DAYS}"
+    ./scripts/foundation_tfvars.sh "{{OPENCI_TF_REGION}}" "{{OPENCI_TF_PROJECT}}"
     ./scripts/generate_backend.sh "$BUCKET" foundation "{{OPENCI_TF_REGION}}" infra/foundation
     terraform -chdir=infra/foundation init -reconfigure -input=false -backend-config=use_lockfile=true
     terraform -chdir=infra/foundation apply -input=false -auto-approve
@@ -199,11 +195,7 @@ foundation-destroy:
     ACCT="$(aws sts get-caller-identity --query Account --output text)"
     BUCKET="{{OPENCI_TF_PROJECT}}-state-${ACCT}"
     foundation_destroy() {
-    TMP_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or tmp_lifecycle_days 3)"
-    PACKAGE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or package_lifecycle_days 30)"
-    DONE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or done_lifecycle_days 365)"
-    PLAN_RETENTION_DAYS="$(./scripts/ssm_config.sh get-or plan_retention_days 1)"
-    ./scripts/write_tfvars.sh infra/foundation "aws_region={{OPENCI_TF_REGION}}" "name_prefix={{OPENCI_TF_PROJECT}}" "tmp_lifecycle_days=${TMP_LIFECYCLE_DAYS}" "package_lifecycle_days=${PACKAGE_LIFECYCLE_DAYS}" "done_expiration_days=${DONE_LIFECYCLE_DAYS}" "plan_retention_days=${PLAN_RETENTION_DAYS}"
+    ./scripts/foundation_tfvars.sh "{{OPENCI_TF_REGION}}" "{{OPENCI_TF_PROJECT}}"
     ./scripts/generate_backend.sh "$BUCKET" foundation "{{OPENCI_TF_REGION}}" infra/foundation
     terraform -chdir=infra/foundation init -reconfigure -input=false -backend-config=use_lockfile=true
     terraform -chdir=infra/foundation destroy -input=false -auto-approve
@@ -243,19 +235,7 @@ deploy:
     source ./scripts/phase_timing.sh
     ACCT="$(aws sts get-caller-identity --query Account --output text)"
     BUCKET="{{OPENCI_TF_PROJECT}}-state-${ACCT}"
-    TARGET_ACCOUNT_IDS="$(./scripts/ssm_config.sh get target_account_ids)" || { echo "ERROR: set target accounts first: just config set target_account_ids '[\"123456789012\"]'" >&2; exit 1; }
-    IMAGE_TAG="$(./scripts/image_tag.sh)"
-    RUN_HISTORY_RETENTION_DAYS="$(./scripts/ssm_config.sh get-or run_history_retention_days 90)"
-    RUN_FOLDER_MAX_CONCURRENCY="$(./scripts/ssm_config.sh get-or run_folder_max_concurrency 40)"
-    TMP_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or tmp_lifecycle_days 3)"
-    PACKAGE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or package_lifecycle_days 30)"
-    DONE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or done_lifecycle_days 365)"
-    PLAN_RETENTION_DAYS="$(./scripts/ssm_config.sh get-or plan_retention_days 1)"
-    API_CALLER_POLICY_JSON="$(./scripts/ssm_config.sh get-or api_caller_policy_json '{}')"
-    ENABLE_APPLY="$(./scripts/ssm_config.sh get-or enable_apply false)"
-    AWS_CONSOLE_START_URL="$(./scripts/ssm_config.sh get-or aws_console_start_url '')"
-    AWS_CONSOLE_ROLE_NAME="$(./scripts/ssm_config.sh get-or aws_console_role_name '')"
-    ./scripts/write_tfvars.sh infra/deploy "aws_region={{OPENCI_TF_REGION}}" "image_tag=${IMAGE_TAG}" "target_account_ids=${TARGET_ACCOUNT_IDS}" "run_history_retention_days=${RUN_HISTORY_RETENTION_DAYS}" "run_folder_max_concurrency=${RUN_FOLDER_MAX_CONCURRENCY}" "tmp_lifecycle_days=${TMP_LIFECYCLE_DAYS}" "package_lifecycle_days=${PACKAGE_LIFECYCLE_DAYS}" "done_lifecycle_days=${DONE_LIFECYCLE_DAYS}" "plan_retention_days=${PLAN_RETENTION_DAYS}" "api_caller_policy_json=${API_CALLER_POLICY_JSON}" "enable_apply=${ENABLE_APPLY}" "aws_console_start_url=${AWS_CONSOLE_START_URL}" "aws_console_role_name=${AWS_CONSOLE_ROLE_NAME}"
+    ./scripts/deploy_tfvars.sh "{{OPENCI_TF_REGION}}" --require-target-accounts
     deploy_terraform_init() {
     ./scripts/generate_backend.sh "$BUCKET" deploy "{{OPENCI_TF_REGION}}" infra/deploy
     terraform -chdir=infra/deploy init -reconfigure -input=false -backend-config=use_lockfile=true
@@ -289,20 +269,8 @@ deploy-destroy:
     source ./scripts/phase_timing.sh
     ACCT="$(aws sts get-caller-identity --query Account --output text)"
     BUCKET="{{OPENCI_TF_PROJECT}}-state-${ACCT}"
-    TARGET_ACCOUNT_IDS="$(./scripts/ssm_config.sh get-or target_account_ids '[]')"
-    IMAGE_TAG="$(./scripts/image_tag.sh)"
-    RUN_HISTORY_RETENTION_DAYS="$(./scripts/ssm_config.sh get-or run_history_retention_days 90)"
-    RUN_FOLDER_MAX_CONCURRENCY="$(./scripts/ssm_config.sh get-or run_folder_max_concurrency 40)"
-    TMP_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or tmp_lifecycle_days 3)"
-    PACKAGE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or package_lifecycle_days 30)"
-    DONE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or done_lifecycle_days 365)"
-    PLAN_RETENTION_DAYS="$(./scripts/ssm_config.sh get-or plan_retention_days 1)"
-    API_CALLER_POLICY_JSON="$(./scripts/ssm_config.sh get-or api_caller_policy_json '{}')"
-    ENABLE_APPLY="$(./scripts/ssm_config.sh get-or enable_apply false)"
-    AWS_CONSOLE_START_URL="$(./scripts/ssm_config.sh get-or aws_console_start_url '')"
-    AWS_CONSOLE_ROLE_NAME="$(./scripts/ssm_config.sh get-or aws_console_role_name '')"
+    ./scripts/deploy_tfvars.sh "{{OPENCI_TF_REGION}}"
     deploy_destroy() {
-    ./scripts/write_tfvars.sh infra/deploy "aws_region={{OPENCI_TF_REGION}}" "image_tag=${IMAGE_TAG}" "target_account_ids=${TARGET_ACCOUNT_IDS}" "run_history_retention_days=${RUN_HISTORY_RETENTION_DAYS}" "run_folder_max_concurrency=${RUN_FOLDER_MAX_CONCURRENCY}" "tmp_lifecycle_days=${TMP_LIFECYCLE_DAYS}" "package_lifecycle_days=${PACKAGE_LIFECYCLE_DAYS}" "done_lifecycle_days=${DONE_LIFECYCLE_DAYS}" "plan_retention_days=${PLAN_RETENTION_DAYS}" "api_caller_policy_json=${API_CALLER_POLICY_JSON}" "enable_apply=${ENABLE_APPLY}" "aws_console_start_url=${AWS_CONSOLE_START_URL}" "aws_console_role_name=${AWS_CONSOLE_ROLE_NAME}"
     ./scripts/generate_backend.sh "$BUCKET" deploy "{{OPENCI_TF_REGION}}" infra/deploy
     terraform -chdir=infra/deploy init -reconfigure -input=false -backend-config=use_lockfile=true
     ./scripts/terraform_unlock_stale_lock.sh infra/deploy "$BUCKET" deploy
