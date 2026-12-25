@@ -63,4 +63,4 @@ echo "Registered account alias $ALIAS ($ACCOUNT_ID) with readonly role $ROLE_NAM
 if [[ -n "$POWERUSER_ROLE_NAME" ]]; then
   echo "Poweruser role name: $POWERUSER_ROLE_NAME"
 fi
-echo "Reminder: add $ACCOUNT_ID to target_account_ids and run just deploy-infra before using this account."
+echo "Reminder: add $ACCOUNT_ID to target_account_ids and re-run just deploy before using this account."

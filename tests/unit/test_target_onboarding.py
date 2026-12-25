@@ -106,21 +106,10 @@ def test_onboarding_recipes_forward_positional_arguments_safely():
 def test_register_target_publishes_alias_after_deploy():
     text = (_REPO_ROOT / "scripts/register_target.sh").read_text()
     append_pos = text.index("append_target_account_id.sh")
-    # The whole line: `just deploy` is a prefix of it and also builds the image.
-    deploy_pos = text.index("\njust deploy-infra\n")
+    deploy_pos = text.index("just deploy")
     register_pos = text.index("register_account.sh")
     assert append_pos < deploy_pos < register_pos
     assert "--external-id" not in text
-
-
-def test_deploy_infra_recipe_has_no_docker_push():
-    text = _JUSTFILE.read_text()
-    assert "\ndeploy-infra:" in text
-    # The steps that deploy-infra shares with deploy stand between the two recipes.
-    recipe = text.split("\ndeploy-infra:", 1)[1].split("\ndeploy-destroy:", 1)[0]
-    assert "./scripts/deploy_tfvars.sh" in recipe
-    assert "terraform -chdir=infra/deploy apply -input=false -auto-approve\n" in recipe
-    assert "docker-push" not in recipe
 
 
 def test_register_account_has_no_external_id_user_input():

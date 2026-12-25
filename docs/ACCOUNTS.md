@@ -92,12 +92,9 @@ targets/<repo>/<folder>.tfstate
    just register-target <alias> <target-account-id>
    ```
 
-   `register-target` appends the target account ID to `target_account_ids`, runs
-   `just deploy-infra` so the hub may assume the target role, and writes the
-   account alias row. `just deploy-infra` applies the deploy stack with the image
-   that ECR already holds for the checked-out `IMAGE_VERSION`. It builds and
-   pushes no image, and it fails when that image is not in ECR. Code changes ship
-   with `just deploy`.
+   `register-target` writes the account alias row, appends the target account ID
+   to `target_account_ids`, and redeploys hub IAM so the hub may assume the target
+   role.
 
 The ExternalId is derived in both accounts as `openci-tf-` plus the first 16
 lowercase hex characters of SHA-256 over:
@@ -132,7 +129,7 @@ Use lower-level recipes only when the bundled journey cannot run.
 1. Register or update the account row with `just register-account` or
    `just register-target`.
 2. Ensure `target_account_ids` includes the target account ID.
-3. Run `just deploy-infra` to refresh the hub assume-role allow list.
+3. Run `just deploy` to refresh the hub assume-role allow list.
 
 ## How `account_alias` selects the account
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Hub-side target registration: target_account_ids append, deploy-infra, alias row.
+# Hub-side target registration: alias row, target_account_ids append, deploy.
 set -euo pipefail
 
 PROJECT="${OPENCI_TF_PROJECT:-openci-tf}"
@@ -42,7 +42,7 @@ ROLE_NAME="${PROJECT}-executor-readonly"
 POWERUSER_ROLE_NAME="${PROJECT}-executor-poweruser"
 
 ./scripts/append_target_account_id.sh "$TARGET_ACCOUNT_ID"
-just deploy-infra
+just deploy
 
 ./scripts/register_account.sh \
   --alias "$ALIAS" \

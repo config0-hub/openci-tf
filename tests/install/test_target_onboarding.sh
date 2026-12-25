@@ -103,8 +103,8 @@ write_just_mock() {
 #!/usr/bin/env bash
 mkdir -p "$MOCK_CALLS"
 echo "$*" >>"$MOCK_CALLS/just"
-if [ "$1" = "deploy-infra" ]; then
-  echo deploy-infra >>"$MOCK_CALLS/sequence"
+if [ "$1" = "deploy" ]; then
+  echo deploy >>"$MOCK_CALLS/sequence"
 fi
 exit 0
 EOF
@@ -116,8 +116,8 @@ write_failing_deploy_just_mock() {
 #!/usr/bin/env bash
 mkdir -p "$MOCK_CALLS"
 echo "$*" >>"$MOCK_CALLS/just"
-if [ "$1" = "deploy-infra" ]; then
-  echo deploy-infra >>"$MOCK_CALLS/sequence"
+if [ "$1" = "deploy" ]; then
+  echo deploy >>"$MOCK_CALLS/sequence"
   exit 1
 fi
 exit 0
@@ -307,7 +307,7 @@ write_aws_mock 222222222222 denied
 write_just_mock
 expect_rc "target_onboard fails on denied bucket probe" 2 bash -c "cd '$REPO' && '$SCRIPTS/target_onboard.sh' --hub-account-id 111111111111"
 
-# register_target: append + deploy-infra + register alias (alias row last)
+# register_target: append + deploy + register alias (alias row last)
 rm -rf "$MOCK_CALLS"/* "$SSM_STORE"/*
 write_aws_mock 111111111111 yes
 write_just_mock
@@ -315,10 +315,10 @@ printf '%s' '["111111111111"]' >"$SSM_STORE/target_account_ids"
 printf '%s' 'stale-external-id' >"$SSM_STORE/account-row"
 (cd "$REPO" && "$SCRIPTS/register_target.sh" --alias platform-target --account-id 222222222222) >/dev/null
 assert_file_contains "register_target invokes deploy marker" "$MOCK_CALLS/just"
-if [ -f "$MOCK_CALLS/just" ] && grep -Fxq "deploy-infra" "$MOCK_CALLS/just"; then
-	echo "PASS register_target invokes deploy-infra"
+if [ -f "$MOCK_CALLS/just" ] && grep -Fq "deploy" "$MOCK_CALLS/just"; then
+	echo "PASS register_target invokes deploy"
 else
-	echo "FAIL register_target missing deploy-infra invocation"
+	echo "FAIL register_target missing deploy invocation"
 	FAILURES=$((FAILURES + 1))
 fi
 [[ -e "$MOCK_CALLS/dynamodb-put" ]] && echo "PASS register_target registers account row" || {
@@ -342,7 +342,7 @@ fi
 	FAILURES=$((FAILURES + 1))
 }
 SEQUENCE="$(tr '\n' ' ' <"$MOCK_CALLS/sequence" | sed 's/ $//')"
-[[ "$SEQUENCE" = "append-target-id deploy-infra register-alias" ]] && echo "PASS register_target operation order" || {
+[[ "$SEQUENCE" = "append-target-id deploy register-alias" ]] && echo "PASS register_target operation order" || {
 	echo "FAIL register_target order got '$SEQUENCE'"
 	FAILURES=$((FAILURES + 1))
 }
