@@ -27,6 +27,7 @@ def prepare_and_submit(
     """Encrypt and upload before the final checked engine-submission boundary."""
     check_payload_size(json.dumps(payload, separators=(",", ":")).encode())
     fd, plain = tempfile.mkstemp(prefix="openci-tf-secrets-", suffix=".json")
+    encrypted = archive = None
     try:
         with open(fd, "w", closefd=True) as handle:
             json.dump(secrets, handle)
@@ -44,4 +45,7 @@ def prepare_and_submit(
                     result[key] = ack[key]
         return result
     finally:
-        Path(plain).unlink(missing_ok=True)
+        # A warm Lambda keeps /tmp, so nothing of one folder may stay behind.
+        for path in (plain, encrypted, archive):
+            if path is not None:
+                Path(path).unlink(missing_ok=True)
