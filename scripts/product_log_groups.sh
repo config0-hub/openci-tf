@@ -3,7 +3,7 @@
 product_log_group_names() {
   local p="$1"
   local hub_lambdas=(
-    trigger-stepf validate-and-resolve render-pr api
+    trigger-stepf parse-command validate-and-resolve render-pr api
     intent-create intent-confirm finalize-run console
   )
   local engine_lambdas=(init-job worker finalizer)

@@ -7,6 +7,11 @@ locals {
       timeout     = 30
       description = "Webhook receiver: HMAC validation, event filtering, starts Step Function"
     }
+    parse-command = {
+      handler     = "src.services.resolve.handler.handler"
+      timeout     = 30
+      description = "Parse PR comment into action + folders"
+    }
     validate-and-resolve = {
       handler     = "src.services.resolve.validate_and_resolve.handler"
       timeout     = 300
