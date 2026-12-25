@@ -35,6 +35,7 @@ def test_deploy_paths_do_not_derive_or_accept_image_tags() -> None:
     deploy_tfvars = (_REPO_ROOT / "scripts/deploy_tfvars.sh").read_text(encoding="utf-8")
     for text in (justfile, deploy_tfvars):
         assert "get-or image_tag" not in text
+        assert "setting image_tag" not in text
         assert "git rev-parse --short HEAD" not in text
         assert text.count('IMAGE_TAG="$(./scripts/image_tag.sh)"') == 1
 

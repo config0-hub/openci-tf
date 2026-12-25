@@ -1100,7 +1100,7 @@ def test_justfile_passes_lifecycle_variables_to_foundation_and_deploy():
             "done_lifecycle_days",
             "plan_retention_days",
         ):
-            assert f"get-or{key}" in script
+            assert f"setting{key}" in script
         assert "tmp_lifecycle_days=${TMP_LIFECYCLE_DAYS}" in script
         assert "plan_retention_days=${PLAN_RETENTION_DAYS}" in script
 
@@ -1916,7 +1916,7 @@ def test_deploy_destroy_stops_when_the_stale_lock_guard_fails(tmp_path):
         "deploy-destroy",
         {
             "terraform": "",
-            "scripts/ssm_config.sh": 'echo "$3"\n',
+            "scripts/ssm_config.sh": "echo '{}'\n",
             "scripts/image_tag.sh": "echo 1.13\n",
             "scripts/write_tfvars.sh": "",
             "scripts/generate_backend.sh": "",
@@ -1937,7 +1937,7 @@ def test_foundation_destroy_stops_at_the_first_failed_step(tmp_path, failing):
     """A failed write_tfvars, generate_backend or init never reaches terraform destroy."""
     stubs = {
         "terraform": "",
-        "scripts/ssm_config.sh": 'echo "$3"\n',
+        "scripts/ssm_config.sh": "echo '{}'\n",
         "scripts/write_tfvars.sh": "",
         "scripts/generate_backend.sh": "",
     }

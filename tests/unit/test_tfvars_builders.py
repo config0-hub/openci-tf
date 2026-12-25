@@ -257,3 +257,11 @@ def test_missing_key_keeps_its_error(tmp_path: Path) -> None:
     ) in completed.stderr
     assert not (work / "infra/deploy/terraform.tfvars").exists()
     assert not [call for call in calls if call.startswith("terraform ")]
+
+
+@pytest.mark.parametrize("recipe", ["foundation", "foundation-destroy", "deploy", "deploy-destroy"])
+def test_each_recipe_reads_ssm_once(tmp_path: Path, recipe: str) -> None:
+    completed, _, calls = _run_recipe(tmp_path, recipe, _ALL_SET)
+
+    assert completed.returncode == 0, completed.stderr
+    assert len([call for call in calls if call.startswith("aws ssm ")]) == 1

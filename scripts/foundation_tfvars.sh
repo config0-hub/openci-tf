@@ -10,10 +10,18 @@ set -euo pipefail
 REGION="${1:?Usage: foundation_tfvars.sh <region> <project>}"
 PROJECT="${2:?Usage: foundation_tfvars.sh <region> <project>}"
 
-TMP_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or tmp_lifecycle_days 3)"
-PACKAGE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or package_lifecycle_days 30)"
-DONE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or done_lifecycle_days 365)"
-PLAN_RETENTION_DAYS="$(./scripts/ssm_config.sh get-or plan_retention_days 1)"
+# The JSON holds the secrets of the namespace too, so jq gets it on stdin only.
+SETTINGS="$(./scripts/ssm_config.sh get-all)"
+
+setting() { # <key> <default>
+  printf '%s' "$SETTINGS" |
+    jq -r --arg key "$1" --arg default "$2" 'if has($key) then .[$key] else $default end'
+}
+
+TMP_LIFECYCLE_DAYS="$(setting tmp_lifecycle_days 3)"
+PACKAGE_LIFECYCLE_DAYS="$(setting package_lifecycle_days 30)"
+DONE_LIFECYCLE_DAYS="$(setting done_lifecycle_days 365)"
+PLAN_RETENTION_DAYS="$(setting plan_retention_days 1)"
 
 ./scripts/write_tfvars.sh infra/foundation \
   "aws_region=${REGION}" \
