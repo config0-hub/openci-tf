@@ -28,7 +28,7 @@ from src.domain.engine.result import (
     parse_result,
 )
 from src.platform.aws import engine
-from src.platform.aws.s3 import get_bounded_json_with_meta
+from src.platform.aws.s3 import ObjectTooLargeError, get_bounded_json_with_meta
 
 logger = get_logger(__name__)
 
@@ -120,12 +120,9 @@ def _stale_note(
 def _load_done_marker(bucket: str, key: str) -> tuple[dict | None, dict | None]:
     try:
         return get_bounded_json_with_meta(bucket, key, MAX_DONE_MARKER_BYTES)
-    except ValueError as error:
-        message = str(error)
-        if "exceeds" in message and "bytes" in message:
-            raise DoneMarkerTooLargeError(message) from error
-        raise MalformedResultError(message) from error
-    except TypeError as error:
+    except ObjectTooLargeError as error:
+        raise DoneMarkerTooLargeError(str(error)) from error
+    except (ValueError, TypeError) as error:
         raise MalformedResultError(str(error)) from error
 
 

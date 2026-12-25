@@ -242,7 +242,7 @@ def test_poll_done_rejects_300kb_engine_marker_at_read(monkeypatch):
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
 
     def oversized(*_args, **_kwargs):
-        raise ValueError(f"JSON object exceeds {MAX_DONE_MARKER_BYTES} bytes: s3://done/run.abc.0/done")
+        raise s3.ObjectTooLargeError(f"JSON object exceeds {MAX_DONE_MARKER_BYTES} bytes: s3://done/run.abc.0/done")
 
     monkeypatch.setattr(poll_done, "get_bounded_json_with_meta", oversized)
     with pytest.raises(DoneMarkerTooLargeError, match="exceeds"):
@@ -254,7 +254,7 @@ def test_poll_done_rejects_multi_mib_engine_marker_at_read(monkeypatch):
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
 
     def oversized(*_args, **_kwargs):
-        raise ValueError(f"JSON object exceeds {MAX_DONE_MARKER_BYTES} bytes: s3://done/run.big.0/done")
+        raise s3.ObjectTooLargeError(f"JSON object exceeds {MAX_DONE_MARKER_BYTES} bytes: s3://done/run.big.0/done")
 
     monkeypatch.setattr(poll_done, "get_bounded_json_with_meta", oversized)
     with pytest.raises(DoneMarkerTooLargeError, match="exceeds"):
@@ -331,7 +331,7 @@ def test_marker_above_done_limit_raises_typed_error(monkeypatch):
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
 
     def oversized(*_args, **_kwargs):
-        raise ValueError(f"JSON object exceeds {MAX_DONE_MARKER_BYTES} bytes: s3://done/run/done")
+        raise s3.ObjectTooLargeError(f"JSON object exceeds {MAX_DONE_MARKER_BYTES} bytes: s3://done/run/done")
 
     monkeypatch.setattr(poll_done, "get_bounded_json_with_meta", oversized)
     with pytest.raises(DoneMarkerTooLargeError, match="exceeds"):

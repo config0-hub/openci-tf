@@ -46,6 +46,10 @@ _ARTIFACT_CONTENT_TYPES: dict[str, str] = {
 }
 
 
+class ObjectTooLargeError(ValueError):
+    """The object is longer than the reader allows."""
+
+
 def _content_type_for_key(key: str) -> str:
     name = key.rsplit("/", 1)[-1]
     if name in _ARTIFACT_CONTENT_TYPES:
@@ -128,22 +132,68 @@ def upload_file(path: str, bucket: str, key: str, *, content_type: str | None = 
         client.upload_file(path, bucket, key)
 
 
-def get_object_bytes(bucket: str, key: str, max_bytes: int) -> bytes | None:
-    """Read bounded object bytes. Returns None when the object is absent."""
+def put_text(*, bucket: str, key: str, body: bytes, if_match: str | None = None) -> None:
+    """Write a text object. With ``if_match``, only over the version with that ETag."""
+    params: dict[str, Any] = {
+        "Bucket": bucket,
+        "Key": key,
+        "Body": body,
+        "ContentType": "text/plain",
+    }
+    if if_match is not None:
+        params["IfMatch"] = if_match
+    s3_client().put_object(**params)
+
+
+def _media_type(content_type: str | None) -> str:
+    return (content_type or "application/octet-stream").split(";", 1)[0]
+
+
+def read_bounded(
+    bucket: str,
+    key: str,
+    max_bytes: int,
+    *,
+    label: str,
+    allowed_content_types: frozenset[str] | None = None,
+) -> tuple[bytes, dict[str, Any]] | None:
+    """Read one object of at most ``max_bytes``. Returns (body, meta) or None if absent.
+
+    The size and the content type are checked before the body is read. ``label``
+    names the kind of object in the size error.
+    """
+    too_large = f"{label} exceeds {max_bytes} bytes"
+    if label != "artifact":  # that error has never named its object
+        too_large += f": s3://{bucket}/{key}"
     client = s3_client()
     try:
         head = client.head_object(Bucket=bucket, Key=key, ChecksumMode="ENABLED")
-        if head["ContentLength"] > max_bytes:
-            raise ValueError(f"object exceeds {max_bytes} bytes: s3://{bucket}/{key}")
+        content_length = int(head["ContentLength"])
+        content_type = head.get("ContentType")
+        if content_length > max_bytes:
+            raise ObjectTooLargeError(too_large)
+        if allowed_content_types is not None and _media_type(content_type) not in allowed_content_types:
+            raise ValueError(f"{label} content type is not allowed")
         response = client.get_object(Bucket=bucket, Key=key)
         body = response["Body"].read(max_bytes + 1)
-        if len(body) > max_bytes:
-            raise ValueError(f"object exceeds {max_bytes} bytes: s3://{bucket}/{key}")
-        return body
     except ClientError as error:
         if error.response["Error"]["Code"] in {"404", "NoSuchKey"}:
             return None
         raise
+    if len(body) > max_bytes:
+        raise ObjectTooLargeError(too_large)
+    return body, {
+        "version_id": response.get("VersionId"),
+        "last_modified": response.get("LastModified"),
+        "content_type": content_type,
+        "content_length": content_length,
+    }
+
+
+def get_object_bytes(bucket: str, key: str, max_bytes: int) -> bytes | None:
+    """Read bounded object bytes. Returns None when the object is absent."""
+    stored = read_bounded(bucket, key, max_bytes, label="object")
+    return None if stored is None else stored[0]
 
 
 def put_json_create_only(bucket: str, key: str, payload: dict[str, Any]) -> str:
@@ -175,26 +225,11 @@ def get_bounded_json_with_meta(
     max_bytes: int,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Download bounded JSON from S3 with object metadata. Returns (payload, meta)."""
-    client = s3_client()
-    try:
-        head = client.head_object(Bucket=bucket, Key=key, ChecksumMode="ENABLED")
-    except ClientError as error:
-        if error.response["Error"]["Code"] in {"404", "NoSuchKey"}:
-            return None, None
-        raise
-    content_length = int(head["ContentLength"])
-    if content_length > max_bytes:
-        raise ValueError(f"JSON object exceeds {max_bytes} bytes: s3://{bucket}/{key}")
-    try:
-        response = client.get_object(Bucket=bucket, Key=key)
-        body = response["Body"].read(max_bytes + 1)
-    except ClientError as error:
-        if error.response["Error"]["Code"] in {"404", "NoSuchKey"}:
-            return None, None
-        raise
-    if len(body) > max_bytes:
-        raise ValueError(f"JSON object exceeds {max_bytes} bytes: s3://{bucket}/{key}")
-    if len(body) > content_length:
+    stored = read_bounded(bucket, key, max_bytes, label="JSON object")
+    if stored is None:
+        return None, None
+    body, meta = stored
+    if len(body) > meta["content_length"]:
         raise ValueError(f"JSON object exceeds declared content length: s3://{bucket}/{key}")
     try:
         payload = json.loads(body.decode("utf-8"))
@@ -202,55 +237,29 @@ def get_bounded_json_with_meta(
         raise ValueError(f"malformed JSON object: s3://{bucket}/{key}") from error
     if not isinstance(payload, dict):
         raise TypeError("JSON object must be an object")
-    meta = {
-        "version_id": response.get("VersionId"),
-        "last_modified": response["LastModified"],
-        "content_type": response.get("ContentType", "application/json"),
-        "content_length": content_length,
-    }
-    return payload, meta
+    return payload, {**meta, "content_type": meta["content_type"] or "application/json"}
 
 
 def get_bounded_json(bucket: str, key: str, max_bytes: int) -> dict[str, Any] | None:
     """Download a bounded JSON sidecar. Returns None if absent."""
-    client = s3_client()
-    try:
-        head = client.head_object(Bucket=bucket, Key=key, ChecksumMode="ENABLED")
-        if head["ContentLength"] > max_bytes:
-            raise ValueError(f"JSON sidecar exceeds {max_bytes} bytes: s3://{bucket}/{key}")
-        response = client.get_object(Bucket=bucket, Key=key)
-        body = response["Body"].read(max_bytes + 1)
-        if len(body) > max_bytes:
-            raise ValueError(f"JSON sidecar exceeds {max_bytes} bytes: s3://{bucket}/{key}")
-        payload = json.loads(body.decode("utf-8"))
-        if not isinstance(payload, dict):
-            raise TypeError("JSON sidecar must be an object")
-        return payload
-    except ClientError as e:
-        if e.response["Error"]["Code"] in {"404", "NoSuchKey"}:
-            return None
-        raise
+    stored = read_bounded(bucket, key, max_bytes, label="JSON sidecar")
+    if stored is None:
+        return None
+    payload = json.loads(stored[0].decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise TypeError("JSON sidecar must be an object")
+    return payload
 
 
 def get_bounded_text(bucket: str, key: str, max_bytes: int, allowed_content_types: frozenset[str]) -> tuple[str, str] | None:
     """Fetch exactly one bounded text object. Returns (content_type, body) or None."""
-    client = s3_client()
-    try:
-        head = client.head_object(Bucket=bucket, Key=key, ChecksumMode="ENABLED")
-        if head["ContentLength"] > max_bytes:
-            raise ValueError(f"artifact exceeds {max_bytes} bytes")
-        content_type = head.get("ContentType", "application/octet-stream").split(";", 1)[0]
-        if content_type not in allowed_content_types:
-            raise ValueError("artifact content type is not allowed")
-        response = client.get_object(Bucket=bucket, Key=key)
-        body = response["Body"].read(max_bytes + 1)
-        if len(body) > max_bytes:
-            raise ValueError(f"artifact exceeds {max_bytes} bytes")
-        return content_type, body.decode("utf-8", errors="replace")
-    except ClientError as error:
-        if error.response["Error"]["Code"] in {"404", "NoSuchKey"}:
-            return None
-        raise
+    stored = read_bounded(
+        bucket, key, max_bytes, label="artifact", allowed_content_types=allowed_content_types
+    )
+    if stored is None:
+        return None
+    body, meta = stored
+    return _media_type(meta["content_type"]), body.decode("utf-8", errors="replace")
 
 
 def list_execution_prefixes(bucket: str, prefix: str, *, max_scan: int) -> tuple[str, ...]:

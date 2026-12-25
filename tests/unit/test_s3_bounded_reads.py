@@ -91,10 +91,10 @@ STORED = {
     "forbidden_type": {"body": b'{"a":1}', "content_type": "text/html"},
 }
 
-OBJECT_TOO_LARGE = ValueError("object exceeds 16 bytes: s3://bucket/key")
-SIDECAR_TOO_LARGE = ValueError("JSON sidecar exceeds 16 bytes: s3://bucket/key")
-JSON_TOO_LARGE = ValueError("JSON object exceeds 16 bytes: s3://bucket/key")
-ARTIFACT_TOO_LARGE = ValueError("artifact exceeds 16 bytes")
+OBJECT_TOO_LARGE = s3.ObjectTooLargeError("object exceeds 16 bytes: s3://bucket/key")
+SIDECAR_TOO_LARGE = s3.ObjectTooLargeError("JSON sidecar exceeds 16 bytes: s3://bucket/key")
+JSON_TOO_LARGE = s3.ObjectTooLargeError("JSON object exceeds 16 bytes: s3://bucket/key")
+ARTIFACT_TOO_LARGE = s3.ObjectTooLargeError("artifact exceeds 16 bytes")
 
 TABLE = [
     ("bytes", "missing", None),
@@ -137,9 +137,10 @@ def test_bounded_read_errors_type_and_text(monkeypatch, reader, case, expected):
     if not isinstance(expected, Exception):
         assert READERS[reader]() == expected
         return
-    # A size error may become a subclass of ValueError. Its text may not change.
     with pytest.raises(type(expected)) as caught:
         READERS[reader]()
+    # Only the two size errors have their own type.
+    assert type(caught.value) is type(expected)
     assert str(caught.value) == str(expected)
     if case in {"declared_over", "forbidden_type"}:
         assert client.body.reads == 0
@@ -195,11 +196,15 @@ def test_probe_reports_a_marker_over_the_limit_as_too_large(monkeypatch):
     )
 
 
-def test_probe_reports_a_body_longer_than_declared_as_malformed(monkeypatch):
+@pytest.mark.parametrize("bucket", ["done", "done-bytes"])
+def test_probe_reports_a_body_longer_than_declared_as_malformed(monkeypatch, bucket):
+    """The name of the bucket does not change which error the probe reports."""
     _use(monkeypatch, _Client(b'{"a":1}', declared=4))
-    monkeypatch.setenv("DONE_BUCKET_NAME", "done")
+    monkeypatch.setenv("DONE_BUCKET_NAME", bucket)
 
     with pytest.raises(MalformedResultError) as caught:
         poll_done.handler(PROBE_EVENT, None)
 
-    assert str(caught.value) == "JSON object exceeds declared content length: s3://done/run/done"
+    assert str(caught.value) == (
+        f"JSON object exceeds declared content length: s3://{bucket}/run/done"
+    )
