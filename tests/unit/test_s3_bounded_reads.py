@@ -11,7 +11,8 @@ from datetime import datetime, timezone
 import pytest
 from botocore.exceptions import ClientError
 
-from src.core.errors import MalformedResultError
+from src.core.errors import DoneMarkerTooLargeError, MalformedResultError
+from src.domain.engine.artifact_limits import MAX_DONE_MARKER_BYTES
 from src.platform.aws import s3
 from src.services.run_folder import poll_done
 
@@ -43,6 +44,7 @@ class _Client:
     """One object, described the same way by HEAD and by GET. None is a missing object."""
 
     def __init__(self, body, *, content_type="application/json", declared=None):
+        self.requests = []
         self.body = None if body is None else _Body(body)
         self.answer = None if body is None else {
             "ContentLength": len(body) if declared is None else declared,
@@ -52,11 +54,13 @@ class _Client:
         }
 
     def head_object(self, **_kwargs):
+        self.requests.append("HEAD")
         if self.answer is None:
             raise ClientError({"Error": {"Code": "404", "Message": "Not Found"}}, "HeadObject")
         return dict(self.answer)
 
     def get_object(self, **_kwargs):
+        self.requests.append("GET")
         if self.answer is None:
             raise ClientError({"Error": {"Code": "NoSuchKey", "Message": "gone"}}, "GetObject")
         return {**self.answer, "Body": self.body}
@@ -141,6 +145,25 @@ def test_bounded_read_errors_type_and_text(monkeypatch, reader, case, expected):
         assert client.body.reads == 0
 
 
+@pytest.mark.parametrize(
+    ("reader", "found", "missing"),
+    [
+        ("bytes", ["HEAD", "GET"], ["HEAD"]),
+        ("json", ["HEAD", "GET"], ["HEAD"]),
+        ("json_meta", ["HEAD", "GET"], ["HEAD"]),
+        ("text", ["HEAD", "GET"], ["HEAD"]),
+    ],
+)
+def test_requests_of_one_bounded_read(monkeypatch, reader, found, missing):
+    client = _use(monkeypatch, _Client(EXACT))
+    READERS[reader]()
+    assert client.requests == found
+
+    client = _use(monkeypatch, _Client(None))
+    READERS[reader]()
+    assert client.requests == missing
+
+
 def test_body_longer_than_declared_is_a_plain_value_error(monkeypatch):
     _use(monkeypatch, _Client(b'{"a":1}', declared=4))
 
@@ -151,20 +174,32 @@ def test_body_longer_than_declared_is_a_plain_value_error(monkeypatch):
     assert str(caught.value) == "JSON object exceeds declared content length: s3://bucket/key"
 
 
+PROBE_EVENT = {
+    "exec_id": "run",
+    "attempt": 0,
+    "deadline_at": "2099-01-01T00:00:00Z",
+    "submitted_at": 1_700_000_000.0,
+    "done_baseline_version_id": None,
+}
+
+
+def test_probe_reports_a_marker_over_the_limit_as_too_large(monkeypatch):
+    _use(monkeypatch, _Client(b"{}", declared=MAX_DONE_MARKER_BYTES + 1))
+    monkeypatch.setenv("DONE_BUCKET_NAME", "done")
+
+    with pytest.raises(DoneMarkerTooLargeError) as caught:
+        poll_done.handler(PROBE_EVENT, None)
+
+    assert str(caught.value) == (
+        f"JSON object exceeds {MAX_DONE_MARKER_BYTES} bytes: s3://done/run/done"
+    )
+
+
 def test_probe_reports_a_body_longer_than_declared_as_malformed(monkeypatch):
     _use(monkeypatch, _Client(b'{"a":1}', declared=4))
     monkeypatch.setenv("DONE_BUCKET_NAME", "done")
 
     with pytest.raises(MalformedResultError) as caught:
-        poll_done.handler(
-            {
-                "exec_id": "run",
-                "attempt": 0,
-                "deadline_at": "2099-01-01T00:00:00Z",
-                "submitted_at": 1_700_000_000.0,
-                "done_baseline_version_id": None,
-            },
-            None,
-        )
+        poll_done.handler(PROBE_EVENT, None)
 
     assert str(caught.value) == "JSON object exceeds declared content length: s3://done/run/done"

@@ -2,12 +2,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import hashlib
 import json
+from collections import Counter
 from datetime import datetime, timezone
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest  # type: ignore[import-not-found]
+from botocore.exceptions import ClientError
 
 from src.core.errors import (
     MalformedResultError,
@@ -20,12 +23,15 @@ from src.domain.engine.artifact_paths import (
     expected_plan_artifact_uris,
     manifest_key,
     pr_pointer_key,
+    report_all_pointer_key,
+    serialize_execution_pointer,
 )
 from src.domain.engine import checks, run_artifact_layout
 from src.domain.engine.artifact_limits import MAX_OUTER_MAP_AGGREGATE_OUTCOMES_BYTES
 from src.domain.engine.manifest import validate_manifest_schema
 from src.domain.engine.prepare import prepare_and_submit
 from src.platform.aws import s3
+from src.services.render import artifact_access
 from src.services.run_folder import write_failure_manifest
 from src.domain.engine.result import ExecutionResult, parse_result
 from src.domain.formatters.artifacts import folder_comment
@@ -33,7 +39,7 @@ from src.services.run_folder import collect, poll_done
 from src.services.run_folder import prepare_and_submit as prepare_handler
 from tests.helpers.frozen_account import HUB_ACCOUNT_ID, apply_prepare_handler_env, frozen_account_fields
 from tests.helpers.rendered_run_folder_asl import load_rendered_run_folder_definition
-from tests.unit.manifest_fixtures import complete_plan_object_mocks
+from tests.unit.manifest_fixtures import complete_plan_object_mocks, plan_metadata_dict
 
 _PREPARE_BINDING = {**frozen_account_fields(hub_account_id=HUB_ACCOUNT_ID), "rules_commit": None, "rules_tree": None}
 
@@ -803,6 +809,140 @@ def test_collect_publishes_plan_pointer_when_pr_context_exists(monkeypatch):
     assert committed_manifest["manifest_s3_uri"] == (
         f"s3://tmp/{manifest_key(repo_name, run_id, folder, pr_number=7, pointer_type='plan')}"
     )
+
+
+class _FakeS3:
+    """Stored objects below the real S3 helpers. It notes every request."""
+
+    def __init__(self, objects: dict[tuple[str, str], bytes]) -> None:
+        self.objects = objects
+        self.requests: list[str] = []
+        self.writes: list[dict] = []
+
+    def _answer(self, operation: str, missing: str, bucket: str, key: str) -> dict:
+        self.requests.append(operation)
+        if (bucket, key) not in self.objects:
+            raise ClientError({"Error": {"Code": missing, "Message": "absent"}}, operation)
+        return {
+            "ContentLength": len(self.objects[(bucket, key)]),
+            "ContentType": s3._content_type_for_key(key),
+            "ETag": '"1"',
+            "LastModified": datetime(2026, 8, 10, tzinfo=timezone.utc),
+        }
+
+    def head_object(self, *, Bucket: str, Key: str, ChecksumMode: str) -> dict:
+        return self._answer("HeadObject", "404", Bucket, Key)
+
+    def get_object(self, *, Bucket: str, Key: str) -> dict:
+        answer = self._answer("GetObject", "NoSuchKey", Bucket, Key)
+        return {**answer, "Body": BytesIO(self.objects[(Bucket, Key)])}
+
+    def put_object(self, **kwargs) -> dict:
+        self.requests.append("PutObject")
+        self.writes.append(kwargs)
+        return {"VersionId": "v1"}
+
+
+def test_collect_s3_requests_for_one_planned_folder(monkeypatch):
+    """One finished plan of one folder, read through the real S3 helpers.
+
+    S3 returns no checksum for these objects, as for every presigned upload.
+    """
+    run_id = "1700000000000.deadbeef"
+    scope = {"pr_number": 7, "pointer_type": "plan"}
+    dims = {
+        "repo_name": "org/repo",
+        "run_id": run_id,
+        "commit_hash": "a" * 40,
+        "account_id": "123456789012",
+        "folder": "infra/a",
+    }
+    keys = build_folder_artifact_keys_for_run(
+        repo_name="org/repo", run_id=run_id, folder_path="infra/a", **scope
+    )
+    metadata = plan_metadata_dict(bucket="tmp", **dims, **scope)
+    client = _FakeS3(
+        {
+            ("done", "run.abc.0/done"): b"{}",
+            ("packages", "run.abc.0.zip"): b"zip",
+            ("tmp", keys.init_out): b"init",
+            ("tmp", keys.validate_out): b"ok",
+            ("tmp", keys.plan_out): b"plan",
+            ("tmp", keys.tfsec_json): b"{}",
+            ("tmp", keys.tfsec_output): b"ok",
+            ("tmp", keys.infracost_json): b"{}",
+            ("tmp", keys.infracost_output): b"ok",
+            ("tmp", keys.plan_tfplan): b"x",
+            ("tmp", keys.plan_sha256): f"{metadata['sha256']}\n".encode(),
+            ("tmp", keys.plan_metadata): json.dumps(metadata).encode(),
+        }
+    )
+    monkeypatch.setattr(s3.boto3, "client", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr(
+        run_artifact_layout,
+        "get_run",
+        lambda _: {"notification_target": {"type": "github_pr", "pr_number": 7}},
+    )
+    monkeypatch.setattr(collect, "put_folder_attempt", lambda **_kwargs: None)
+    for name, value in {
+        "TMP_BUCKET_NAME": "tmp",
+        "DONE_BUCKET_NAME": "done",
+        "PACKAGE_BUCKET_NAME": "packages",
+        "RUN_REGISTRY_TABLE_NAME": "registry",
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    collected = collect.handler(
+        {
+            **dims,
+            "rules_commit": None,
+            "rules_tree": None,
+            "exec_id": "run.abc.0",
+            "succeeded": True,
+            "steps": [],
+            "pointers": {"done": "s3://done/run.abc.0/done"},
+            "action": "plan",
+            "attempt": 0,
+            "plan_metadata_uri": metadata["metadata_s3_uri"],
+        },
+        object(),
+    )
+
+    assert collected["succeeded"] is True
+    assert client.writes[1] == {
+        "Bucket": "tmp",
+        "Key": pr_pointer_key(repo_name="org/repo", folder_path="infra/a", **scope),
+        "Body": serialize_execution_pointer(run_id),
+        "ContentType": "text/plain",
+    }
+    assert Counter(client.requests) == {"HeadObject": 26, "GetObject": 13, "PutObject": 2}
+
+
+def test_report_pointer_write_is_text_and_conditional(monkeypatch):
+    pointer = report_all_pointer_key(repo_name="org/repo", pr_number=7)
+    client = _FakeS3({})
+    monkeypatch.setattr(s3.boto3, "client", lambda *_args, **_kwargs: client)
+    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
+
+    def publish(run_id: str) -> None:
+        artifact_access._publish_report_all_pointer(
+            repo_name="org/repo", pr_number=7, run_id=run_id, terminal="succeeded"
+        )
+
+    publish("1700000000000.deadbeef")
+    first = serialize_execution_pointer("1700000000000.deadbeef")
+    write = {"Bucket": "tmp", "Key": pointer, "ContentType": "text/plain"}
+    assert client.writes == [{**write, "Body": first}]
+
+    client.objects[("tmp", pointer)] = first
+    publish("1700000000300.deadbeef")
+    assert client.writes[1:] == [
+        {
+            **write,
+            "Body": serialize_execution_pointer("1700000000300.deadbeef"),
+            "IfMatch": '"1"',
+        }
+    ]
 
 
 def test_prepare_uploads_execution_scoped_package_key(monkeypatch, tmp_path):
