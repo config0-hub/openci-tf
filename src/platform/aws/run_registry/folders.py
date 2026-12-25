@@ -225,6 +225,7 @@ def put_folder_attempt(
     if drift_detected is not None:
         summary_expression += ", drift_detected = :drift_detected"
         summary_values[":drift_detected"] = drift_detected
+    summary_removals: list[str] = []
     if checks is not None:
         if not checks:
             raise ValueError("plan checks cannot be empty")
@@ -232,7 +233,14 @@ def put_folder_attempt(
         summary_expression += ", #checks = :checks"
         summary_values[":checks"] = checks
     else:
-        summary_expression += " REMOVE #checks"
+        summary_removals.append("#checks")
+    if bounded and bounded.get("error"):
+        summary_expression += ", #outcome = :outcome"
+        summary_values[":outcome"] = {"error": bounded["error"]}
+    else:
+        summary_removals.append("#outcome")
+    if summary_removals:
+        summary_expression += " REMOVE " + ", ".join(summary_removals)
     summary_condition = (
         "attribute_not_exists(#attempt) OR ("
         ":attempt > #attempt OR "
@@ -261,6 +269,7 @@ def put_folder_attempt(
                         "ConditionExpression": summary_condition,
                         "ExpressionAttributeNames": {
                             "#checks": "checks",
+                            "#outcome": "outcome",
                             "#attempt": "attempt",
                             "#status": "status",
                         },
