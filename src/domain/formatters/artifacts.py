@@ -1109,9 +1109,9 @@ def _report_artifact_key(
         "tfsec.json": keys.tfsec_json,
         "infracost.output": keys.infracost_output,
         "infracost.json": keys.infracost_json,
-        "apply.out": f"{keys.prefix}/apply.out",
-        "destroy.out": f"{keys.prefix}/destroy.out",
-        "plan-show.out": f"{keys.prefix}/plan-show.out",
+        "apply.out": f"{keys.prefix}apply.out",
+        "destroy.out": f"{keys.prefix}destroy.out",
+        "plan-show.out": f"{keys.prefix}plan-show.out",
     }
     return by_name[storage_name]
 
