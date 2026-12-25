@@ -14,49 +14,6 @@ from src.platform.aws.intent_registry import (
 )
 
 
-def _record_to_dict(record: IntentRecord) -> dict:
-    payload = {
-        "token": record.token,
-        "trigger_id": record.trigger_id,
-        "pr_number": record.pr_number,
-        "action": record.action,
-        "source_run_id": record.source_run_id,
-        "folders": list(record.folders),
-        "commit_hash": record.commit_hash,
-        "folder_pins": [
-            {
-                "folder": pin.folder,
-                "source_run_id": pin.source_run_id,
-                "plan_sha256": pin.plan_sha256,
-                "plan_artifact_name": pin.plan_artifact_name,
-                "account_id": pin.account_id,
-                "tf_runtime": pin.tf_runtime,
-                "account_binding": pin.account_binding,
-            }
-            for pin in record.folder_pins
-        ],
-        "expires_at": record.expires_at,
-        "used": record.used,
-    }
-    if record.pipeline is not None:
-        payload["pipeline"] = record.pipeline
-    if record.step_index is not None:
-        payload["step_index"] = record.step_index
-    if record.step_count is not None:
-        payload["step_count"] = record.step_count
-    if record.pipeline_sha256 is not None:
-        payload["pipeline_sha256"] = record.pipeline_sha256
-    if record.requested_comment_id is not None:
-        payload["requested_comment_id"] = record.requested_comment_id
-    if record.requested_comment_body is not None:
-        payload["requested_comment_body"] = record.requested_comment_body
-    if record.intent_comment_id is not None:
-        payload["intent_comment_id"] = record.intent_comment_id
-    if record.intent_id is not None:
-        payload["intent_id"] = record.intent_id
-    return payload
-
-
 def _dict_to_record(item: dict) -> IntentRecord:
     pins_raw = item.get("folder_pins") or []
     pins: list[FolderPlanPin] = []
@@ -109,7 +66,7 @@ def _dict_to_record(item: dict) -> IntentRecord:
 
 
 def put_intent(record: IntentRecord) -> None:
-    put_intent_record(_record_to_dict(record))
+    put_intent_record(record.to_dict())
 
 
 def get_intent(token: str) -> IntentRecord | None:
