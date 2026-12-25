@@ -402,21 +402,6 @@ console-destroy:
     terraform -chdir=infra/console init -reconfigure -input=false -backend-config=use_lockfile=true
     terraform -chdir=infra/console destroy -input=false -auto-approve
 
-# Same-account target connect; cross-account still uses the module with tfvars.
-target-connect:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    echo "DEPRECATED: target-connect is an alias for target-create-aws-readonly; use the explicit recipe instead." >&2
-    HUB_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
-    just target-create-aws-readonly "$HUB_ACCOUNT_ID"
-
-target-connect-destroy:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    echo "DEPRECATED: target-connect-destroy is an alias for target-delete-aws-readonly; use the explicit recipe instead." >&2
-    HUB_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
-    just target-delete-aws-readonly "$HUB_ACCOUNT_ID"
-
 # --- journeys -----------------------------------------------------------------
 
 # Full install. Default (standalone): bootstrap -> foundation -> engine -> deploy.
