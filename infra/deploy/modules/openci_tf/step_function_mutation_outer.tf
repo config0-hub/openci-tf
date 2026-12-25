@@ -207,9 +207,8 @@ resource "aws_sfn_state_machine" "openci_tf_apply" {
   name     = "${var.project_name}-apply"
   role_arn = aws_iam_role.stepfunction_apply.arn
   definition = jsonencode({
-    StartAt = "ParseCommand"
+    StartAt = "RouteAction"
     States = merge(local.mutation_outer_shared_terminal_states, {
-      ParseCommand = { Type = "Task", Resource = local.lambda_arns["parse-command"], Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FailParseCommand" }], Next = "RouteAction" }
       RouteAction = {
         Type = "Choice"
         Choices = [{
@@ -362,7 +361,6 @@ resource "aws_sfn_state_machine" "openci_tf_apply" {
         }
         Next = "RenderPR"
       }
-      FailParseCommand       = { Type = "Pass", Result = { failed_step = "ParseCommand" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }
       FailRouteAction        = { Type = "Pass", Result = { failed_step = "RouteAction" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }
       FailConfirmApplyIntent = { Type = "Pass", Result = { failed_step = "ConfirmApplyIntent" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }
       FailValidateAndResolve = { Type = "Pass", Result = { failed_step = "ValidateAndResolve" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }
@@ -381,9 +379,8 @@ resource "aws_sfn_state_machine" "openci_tf_destroy" {
   name     = "${var.project_name}-destroy"
   role_arn = aws_iam_role.stepfunction_destroy.arn
   definition = jsonencode({
-    StartAt = "ParseCommand"
+    StartAt = "RouteAction"
     States = merge(local.mutation_outer_shared_terminal_states, {
-      ParseCommand = { Type = "Task", Resource = local.lambda_arns["parse-command"], Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FailParseCommand" }], Next = "RouteAction" }
       RouteAction = {
         Type = "Choice"
         Choices = [{
@@ -536,7 +533,6 @@ resource "aws_sfn_state_machine" "openci_tf_destroy" {
         }
         Next = "RenderPR"
       }
-      FailParseCommand         = { Type = "Pass", Result = { failed_step = "ParseCommand" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }
       FailRouteAction          = { Type = "Pass", Result = { failed_step = "RouteAction" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }
       FailConfirmDestroyIntent = { Type = "Pass", Result = { failed_step = "ConfirmDestroyIntent" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }
       FailValidateAndResolve   = { Type = "Pass", Result = { failed_step = "ValidateAndResolve" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }

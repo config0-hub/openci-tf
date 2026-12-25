@@ -115,7 +115,6 @@ def test_render_pr_failure_finalizes_then_fails_instead_of_done():
 
 def test_pipeline_failure_catch_chains_end_in_fail():
     for state in (
-        "ParseCommand",
         "CreateIntent",
         "ValidateAndResolve",
         "RunStepFolders",
@@ -123,7 +122,6 @@ def test_pipeline_failure_catch_chains_end_in_fail():
     ):
         block = _state_block(SOURCE, state)
         assert "RenderPipelineFailure" in block or "Fail" in block
-    assert "FailParseCommand" in SOURCE
     assert "PipelineFailed" in SOURCE
 
 

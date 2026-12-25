@@ -125,10 +125,9 @@ def test_every_mutation_parameters_block_reading_optional_keys_is_fed_by_start_i
         "RenderPipelineFailure",
         "RenderPRFailureComment",
     }
-    # Early failure routes reach RenderPipelineFailure before confirm_handler
+    # An early failure reaches RenderPipelineFailure before confirm_handler
     # has run, so the keys exist only because start_run initializes them.
-    for early in ("FailParseCommand", "FailRouteAction"):
-        assert definition["States"][early]["Next"] == "RenderPipelineFailure"
+    assert definition["States"]["FailRouteAction"]["Next"] == "RenderPipelineFailure"
     for name in referencing:
         parameters = definition["States"][name]["Parameters"]
         for key in MUTATION_OPTIONAL_INPUT_KEYS:

@@ -283,18 +283,6 @@ def test_resolve_held_lock_is_skipped_with_reply(monkeypatch):
     assert result["skipped"] == [{"folder": "infra/a", "account_id": "123456789012", "status": "in_progress", "reply": "Run already in progress (exec other)."}]
 
 
-def test_resolve_passes_through_apply_with_confirm_metadata():
-    from src.services.resolve import handler as parse_handler
-
-    event = _safe_event()
-    event["action"] = "apply"
-    event["intent_confirm"] = True
-    event["confirm_token"] = "abc123"
-    result = parse_handler.handler(event, None)
-    assert result["action"] == "apply"
-    assert result["confirm_token"] == "abc123"
-
-
 def test_affected_selection_with_no_matches_is_successful_no_op(monkeypatch):
     monkeypatch.setattr(resolve, "get_github_token", lambda _: "token")
     monkeypatch.setattr(resolve, "shallow_clone", lambda *_args, **_kwargs: "clone")

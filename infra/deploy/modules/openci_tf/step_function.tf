@@ -4,9 +4,8 @@ resource "aws_sfn_state_machine" "openci_tf" {
   name     = var.project_name
   role_arn = aws_iam_role.stepfunction.arn
   definition = jsonencode({
-    StartAt = "ParseCommand"
+    StartAt = "RouteAction"
     States = {
-      ParseCommand = { Type = "Task", Resource = local.lambda_arns["parse-command"], Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FailParseCommand" }], Next = "RouteAction" }
       RouteAction = {
         Type = "Choice"
         Choices = [
@@ -274,14 +273,6 @@ resource "aws_sfn_state_machine" "openci_tf" {
         Type  = "Fail"
         Error = "RenderPRFailed"
         Cause = "final PR render failed"
-      }
-      FailParseCommand = {
-        # Inject only the failure marker; the full state (map_items, outcomes,
-        # webhook_info) must survive so FinalizeRun can release locks.
-        Type       = "Pass"
-        Result     = { failed_step = "ParseCommand" }
-        ResultPath = "$.pipeline_failure"
-        Next       = "RenderPipelineFailure"
       }
       FailRouteAction = {
         # Inject only the failure marker; the full state (map_items, outcomes,

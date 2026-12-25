@@ -51,7 +51,7 @@ def test_read_outer_retains_intent_create_not_confirm():
     [
         (
             render_read_outer_definition,
-            29,
+            27,
             4,
             {
                 "RenderEarlyPlaceholder",
@@ -65,19 +65,21 @@ def test_read_outer_retains_intent_create_not_confirm():
                 "FailCreateApplyIntent",
                 "FailCreateDestroyIntent",
                 "PreparePipelineIntent",
+                "ParseCommand",
+                "FailParseCommand",
             },
         ),
         (
             lambda: render_mutation_outer_definition("openci_tf_apply"),
-            25,
+            23,
             5,
-            {"RenderEarlyPlaceholder"},
+            {"RenderEarlyPlaceholder", "ParseCommand", "FailParseCommand"},
         ),
         (
             lambda: render_mutation_outer_definition("openci_tf_destroy"),
-            25,
+            23,
             5,
-            {"RenderEarlyPlaceholder"},
+            {"RenderEarlyPlaceholder", "ParseCommand", "FailParseCommand"},
         ),
     ],
     ids=["read", "apply", "destroy"],
@@ -87,6 +89,7 @@ def test_rendered_outer_state_counts_and_removed_states(
 ):
     definition = definition_loader()
     states = definition["States"]
+    assert definition["StartAt"] == "RouteAction"
     assert len(states) == top_level_count
     assert (
         sum(
