@@ -9,6 +9,7 @@ import pytest
 from src.core.models import FolderConfig
 from src.domain.cmd_builder.cmd_resolver import resolve_commands
 from src.services.render import handler as render_handler
+from tests.helpers.asl_reachability import render_read_outer_definition
 
 SOURCE = Path("infra/deploy/modules/openci_tf/step_function.tf").read_text()
 RUN_FOLDER_SOURCE = Path("infra/deploy/modules/run_folder/step_function.tf").read_text()
@@ -146,6 +147,26 @@ def test_validate_and_resolve_config_errors_are_normalized_for_pr_feedback():
     assert 'Next       = "PipelineFailed"' in finalize_run
     assert "ConfigResolutionFailed" not in SOURCE
     assert "NormalizeMapFailure" not in SOURCE
+
+
+def test_normalize_states_retry_lambda_service_errors():
+    """One Lambda service error must not fail the whole Map or lose the config error."""
+    states = render_read_outer_definition()["States"]
+    iterator = states["RunFolders"]["Iterator"]["States"]
+    for state in (states["NormalizeConfigError"], iterator["NormalizeFolderOutcome"]):
+        assert state["Retry"] == [
+            {
+                "ErrorEquals": [
+                    "Lambda.ServiceException",
+                    "Lambda.AWSLambdaException",
+                    "Lambda.SdkClientException",
+                    "Lambda.TooManyRequestsException",
+                ],
+                "IntervalSeconds": 1,
+                "MaxAttempts": 3,
+                "BackoffRate": 2,
+            }
+        ]
 
 
 @pytest.mark.parametrize("action", ["apply", "destroy", "plan_destroy"])
