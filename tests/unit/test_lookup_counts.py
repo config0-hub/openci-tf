@@ -553,7 +553,8 @@ def test_which_error_comes_first_when_two_folders_share_a_name(
         config = tmp_path / folder / ".openci_tf" / "config.yaml"
         config.parent.mkdir(parents=True)
         config.write_text(f"account_alias: {_ALIAS}\n", encoding="utf-8")
-    (tmp_path / ".openci_tf" / "config.yaml").write_text("unknown: true\n", encoding="utf-8")
+    # Not YAML, so a run that reads the repository settings first ends in a YAML error.
+    (tmp_path / ".openci_tf" / "config.yaml").write_text("settings: [\n", encoding="utf-8")
 
     for pipeline in ("release", "missing"):
         with pytest.raises(ConfigResolutionError, match="canonical folder collision"):
