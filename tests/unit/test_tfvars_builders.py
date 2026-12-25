@@ -16,6 +16,11 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 # ParameterNotFound text, because ssm_config.sh uses a default only for that error.
 _AWS_STUB = """#!/usr/bin/env bash
 set -euo pipefail
+echo "aws $*" >>"$CALLS"
+if [ "$1" = ssm ] && [ -n "$SSM_ERROR" ]; then
+  echo "$SSM_ERROR" >&2
+  exit 254
+fi
 case "$1 $2" in
 "sts get-caller-identity") echo 123456789012 ;;
 "ssm get-parameter")
@@ -28,6 +33,19 @@ case "$1 $2" in
     exit 254
   fi
   ;;
+"ssm get-parameters-by-path")
+  for flag in "--path /openci-tf/install/openci-demo" --with-decryption "--output json"; do
+    [[ " $* " = *" $flag "* ]] || { echo "by-path read without $flag" >&2; exit 2; }
+  done
+  # The AWS CLI joins the pages of ten itself, unless a flag stops it after the first.
+  count=1000
+  if [[ " $* " = *" --no-paginate "* || " $* " = *" --max-items "* ]]; then count=10; fi
+  for file in "$SETTINGS_DIR"/*; do
+    [ -f "$file" ] || continue
+    jq -Rs --arg name "/openci-tf/install/openci-demo/${file##*/}" \
+      '{Name: $name, Type: "SecureString", Value: rtrimstr("\\n")}' "$file"
+  done | jq -s --argjson count "$count" '{Parameters: .[:$count]}'
+  ;;
 "ecr get-login-password") echo password ;;
 "s3api get-object")
   echo "An error occurred (NoSuchKey) when calling the GetObject operation: " >&2
@@ -39,6 +57,9 @@ case "$1 $2" in
   ;;
 esac
 """
+_TERRAFORM_STUB = '#!/usr/bin/env bash\necho "terraform $*" >>"$CALLS"\n'
+# docker login reads the password from a pipe; an unread pipe can fail the recipe (141).
+_DOCKER_STUB = '#!/usr/bin/env bash\nif [ "$1" = login ]; then cat >/dev/null; fi\n'
 _NO_OP_STUB = "#!/usr/bin/env bash\nexit 0\n"
 
 _TARGETS_ONLY = {"target_account_ids": '["123456789012"]'}
@@ -109,8 +130,14 @@ def _write_executable(path: Path, text: str) -> None:
     path.chmod(0o755)
 
 
-def _run_recipe(tmp_path: Path, recipe: str, settings: dict[str, str]) -> Path:
-    """Run one recipe of the real justfile and return its work directory."""
+def _run_recipe(
+    tmp_path: Path, recipe: str, settings: dict[str, str], ssm_error: str = ""
+) -> tuple[subprocess.CompletedProcess[str], Path, list[str]]:
+    """Run one recipe of the real justfile.
+
+    Return the finished process, its work directory and its aws and terraform calls
+    in order. With ssm_error every SSM call fails with that text.
+    """
     work = tmp_path / "work"
     shutil.copytree(_REPO_ROOT / "scripts", work / "scripts")
     shutil.copy(_REPO_ROOT / "justfile", work / "justfile")
@@ -128,8 +155,9 @@ def _run_recipe(tmp_path: Path, recipe: str, settings: dict[str, str]) -> Path:
     stubs = tmp_path / "bin"
     stubs.mkdir()
     _write_executable(stubs / "aws", _AWS_STUB)
-    for name in ("terraform", "docker"):
-        _write_executable(stubs / name, _NO_OP_STUB)
+    _write_executable(stubs / "terraform", _TERRAFORM_STUB)
+    _write_executable(stubs / "docker", _DOCKER_STUB)
+    calls = tmp_path / "calls"
     settings_dir = tmp_path / "settings"
     settings_dir.mkdir()
     for key, value in settings.items():
@@ -140,7 +168,9 @@ def _run_recipe(tmp_path: Path, recipe: str, settings: dict[str, str]) -> Path:
         env=os.environ
         | {
             "PATH": f"{stubs}{os.pathsep}{os.environ['PATH']}",
+            "CALLS": str(calls),
             "SETTINGS_DIR": str(settings_dir),
+            "SSM_ERROR": ssm_error,
             "OPENCI_TF_PROJECT": "openci-demo",
             "AWS_REGION": "eu-west-1",
         },
@@ -148,8 +178,7 @@ def _run_recipe(tmp_path: Path, recipe: str, settings: dict[str, str]) -> Path:
         text=True,
         check=False,
     )
-    assert completed.returncode == 0, completed.stderr
-    return work
+    return completed, work, calls.read_text(encoding="utf-8").splitlines()
 
 
 @pytest.mark.parametrize(
@@ -179,6 +208,52 @@ def _run_recipe(tmp_path: Path, recipe: str, settings: dict[str, str]) -> Path:
 def test_deploy_and_foundation_tfvars_bytes(
     tmp_path: Path, recipe: str, settings: dict[str, str], root: str, expected: str
 ) -> None:
-    work = _run_recipe(tmp_path, recipe, settings)
+    completed, work, _ = _run_recipe(tmp_path, recipe, settings)
 
+    assert completed.returncode == 0, completed.stderr
     assert (work / "infra" / root / "terraform.tfvars").read_bytes() == expected.encode()
+
+
+def test_get_all_reads_more_than_ten_keys(tmp_path: Path) -> None:
+    """A by-path page holds ten keys; a key on a later page is set, not unset."""
+    policy = '{\n  "role/console": {"actions": ["plan"]}\n}'
+    settings = _ALL_SET | {
+        "api_caller_policy_json": policy,
+        "console_token": "not-a-tfvar",
+        "engine_name": "not-a-tfvar",
+        "gitops_repo": "example/not-a-tfvar",
+    }
+
+    completed, work, _ = _run_recipe(tmp_path, "deploy", settings)
+
+    assert completed.returncode == 0, completed.stderr
+    expected = _DEPLOY_ALL_SET.replace(_ALL_SET["api_caller_policy_json"], policy)
+    assert (work / "infra/deploy/terraform.tfvars").read_bytes() == expected.encode()
+
+
+@pytest.mark.parametrize("recipe", ["foundation", "foundation-destroy", "deploy", "deploy-destroy"])
+def test_failed_bulk_read_stops(tmp_path: Path, recipe: str) -> None:
+    """Only an unset key gives a default: a denied read writes no file and runs no terraform."""
+    denied = "An error occurred (AccessDeniedException) when calling the operation: denied"
+
+    completed, work, calls = _run_recipe(tmp_path, recipe, _ALL_SET, ssm_error=denied)
+
+    assert completed.returncode != 0
+    assert denied in completed.stderr
+    assert not list(work.glob("infra/*/terraform.tfvars"))
+    assert not [call for call in calls if call.startswith("terraform ")]
+
+
+def test_missing_key_keeps_its_error(tmp_path: Path) -> None:
+    """deploy stops with its own message when only target_account_ids is unset."""
+    settings = {key: value for key, value in _ALL_SET.items() if key != "target_account_ids"}
+
+    completed, work, calls = _run_recipe(tmp_path, "deploy", settings)
+
+    assert completed.returncode == 1
+    assert (
+        "ERROR: set target accounts first: "
+        "just config set target_account_ids '[\"123456789012\"]'\n"
+    ) in completed.stderr
+    assert not (work / "infra/deploy/terraform.tfvars").exists()
+    assert not [call for call in calls if call.startswith("terraform ")]
