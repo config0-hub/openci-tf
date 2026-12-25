@@ -47,15 +47,15 @@ def test_package_upload_sets_application_zip_content_type(monkeypatch):
     captured: dict = {}
 
     class Client:
-        def upload_file(self, path, bucket, key, ExtraArgs=None):
-            captured.update({"path": path, "bucket": bucket, "key": key, "ExtraArgs": ExtraArgs or {}})
+        def put_object(self, **params):
+            captured.update(params)
 
     monkeypatch.setattr(s3.boto3, "client", lambda *_args, **_kwargs: Client())
     with tempfile.NamedTemporaryFile(suffix=".zip") as tmp:
         with zipfile.ZipFile(tmp.name, "w") as archive:
             archive.writestr("payload.txt", "x")
         s3.upload_file(tmp.name, "pkg", "run.zip", content_type="application/zip")
-    assert captured["ExtraArgs"] == {"ContentType": "application/zip"}
+    assert captured["ContentType"] == "application/zip"
 
 
 def test_prepare_bounded_package_upload_uses_application_zip(monkeypatch):

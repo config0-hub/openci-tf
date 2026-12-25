@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 from functools import lru_cache
 from typing import Any
@@ -127,10 +128,23 @@ def presign_put(bucket: str, key: str, expires_in: int, *, content_type: str | N
 
 
 def upload_file(path: str, bucket: str, key: str, *, content_type: str | None = None) -> None:
-    """Upload a local file to S3, optionally setting an explicit ContentType."""
+    """Upload a local file. With ``content_type``, in one PUT that stores the file's SHA-256.
+
+    ``client.upload_file`` cannot store it: it sends a large file in parts, and S3
+    then keeps a checksum of the part checksums, not of the file.
+    """
     client = s3_client()
     if content_type:
-        client.upload_file(path, bucket, key, ExtraArgs={"ContentType": content_type})
+        with open(path, "rb") as body:
+            digest = hashlib.file_digest(body, "sha256").digest()
+            body.seek(0)
+            client.put_object(
+                Bucket=bucket,
+                Key=key,
+                Body=body,
+                ContentType=content_type,
+                ChecksumSHA256=base64.b64encode(digest).decode("ascii"),
+            )
     else:
         client.upload_file(path, bucket, key)
 
