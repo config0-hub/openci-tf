@@ -316,7 +316,6 @@ target-delete-aws-poweruser hub_account_id state_bucket="":
     if [ -n "$state_bucket" ]; then args+=(--state-bucket "$state_bucket"); fi
     ./scripts/target_aws_role.sh "${args[@]}"
 
-# Deprecated: use target-create-aws-readonly (readonly role only).
 # Public Function URL with application-level bearer auth. The Lambda role must
 # also be present in deploy's api_caller_policy_json before operators use it.
 console:
