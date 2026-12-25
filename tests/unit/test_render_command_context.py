@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 import requests
@@ -769,6 +771,120 @@ def test_render_cleanup_404_is_not_an_error(monkeypatch):
 
     assert result["rendered"] is True
     assert "comment_cleanup_warnings" not in result
+
+
+class _GitHub:
+    """One pull request at the HTTP session. ``calls`` gets one line per request."""
+
+    def __init__(self, comments: dict[int, str]) -> None:
+        self.comments = comments
+        self.calls: list[str] = []
+
+    def request(
+        self, _session: requests.Session, method: str, url: str, **kwargs: Any
+    ) -> SimpleNamespace:
+        path = url.removeprefix("https://api.github.com")
+        self.calls.append(f"{method} {path}")
+        if (method, path) == ("GET", "/user"):
+            return self._answer({"login": "openci-bot"})
+        if (method, path) == ("GET", "/repos/org/repo/issues/7/comments"):
+            first_page = kwargs["params"]["page"] == 1
+            return self._answer(
+                [
+                    {"id": comment_id, "user": {"login": "openci-bot"}, "body": body}
+                    for comment_id, body in self.comments.items()
+                    if first_page
+                ]
+            )
+        if (method, path) == ("POST", "/repos/org/repo/issues/7/comments"):
+            comment_id = max(self.comments, default=0) + 1
+            self.comments[comment_id] = kwargs["json"]["body"]
+            return self._answer({"id": comment_id})
+        assert method == "DELETE", (method, path)
+        comment_id = int(path.removeprefix("/repos/org/repo/issues/comments/"))
+        gone = self.comments.pop(comment_id, None) is None
+        return self._answer(None, status_code=404 if gone else 204)
+
+    @staticmethod
+    def _answer(payload: Any, *, status_code: int = 200) -> SimpleNamespace:
+        response = SimpleNamespace(status_code=status_code, json=lambda: payload, links={})
+
+        def raise_for_status() -> None:
+            if status_code >= 400:
+                raise requests.HTTPError(response=response)
+
+        response.raise_for_status = raise_for_status
+        return response
+
+
+def _render_both(
+    monkeypatch, github: _GitHub, event: dict[str, Any]
+) -> tuple[list[str], list[str]]:
+    """Run the placeholder and the final render. Return the GitHub calls of each."""
+    monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
+    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
+    monkeypatch.delenv("RUN_REGISTRY_TABLE_NAME", raising=False)
+    monkeypatch.setattr(render, "get_github_token", lambda _: "token")
+    monkeypatch.setattr(render.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _: object()))
+    monkeypatch.setattr(render, "list_text_prefix", lambda *_: {})
+    monkeypatch.setattr(render, "_plan_artifact_metadata", lambda *_, **__: None)
+    monkeypatch.setattr(render.run_lock, "release", lambda *_, **__: None)
+    monkeypatch.setattr(
+        requests.Session,
+        "request",
+        lambda session, method, url, **kwargs: github.request(session, method, url, **kwargs),
+    )
+    placeholder = render.handler(
+        {
+            **event,
+            "placeholder": True,
+            "outcomes": [],
+            "map_items": [{"folder": "infra/a", "account_id": "123456789012"}],
+        },
+        None,
+    )
+    assert placeholder == {"placeholder_rendered": True}
+    placeholder_calls, github.calls = github.calls, []
+    assert render.handler(event, None) == {"execution_failed": False, "rendered": True}
+    return placeholder_calls, github.calls
+
+
+def test_plan_first_event_deletes_the_command_comment_in_both_renders(monkeypatch):
+    """The webhook leaves the comment of a pipeline apply, so the renders delete it."""
+    github = _GitHub({42: "tf apply pipeline data/primary"})
+    event = _plan_event(
+        pipeline_plan_focus=True,
+        pipeline_mutation_plan_first=True,
+        pending_mutation_action="apply",
+    )
+    event["webhook_info"].update(
+        comment_body="tf apply pipeline data/primary",
+        pipeline="data/primary",
+        pipeline_sha256="c" * 64,
+        pipeline_step_index=1,
+        pipeline_step_count=2,
+    )
+
+    placeholder_calls, final_calls = _render_both(monkeypatch, github, event)
+
+    delete = "DELETE /repos/org/repo/issues/comments/42"
+    assert placeholder_calls.count(delete) == 1
+    # The placeholder already deleted it: GitHub answers 404 and the render goes on.
+    assert final_calls.count(delete) == 1
+
+
+def test_plain_plan_deletes_no_command_comment(monkeypatch):
+    """The webhook deleted comment 42 before the run, and a plan posts no status comment."""
+    github = _GitHub({10: "openci-tf commands"})
+
+    placeholder_calls, final_calls = _render_both(monkeypatch, github, _plan_event())
+
+    assert "DELETE /repos/org/repo/issues/comments/42" not in placeholder_calls + final_calls
+    # One listing is two GETs: the page with the comments and the empty page after it.
+    # Each replaced comment is two listings, and each render reads the bot login once.
+    assert Counter(call.split()[0] for call in placeholder_calls) == {"GET": 9, "POST": 2}
+    # The final render deletes the two placeholder comments and posts the folder result.
+    assert Counter(call.split()[0] for call in final_calls) == {"GET": 9, "DELETE": 2, "POST": 1}
 
 
 @pytest.mark.parametrize("flag", ["placeholder", "pipeline_failure"])
