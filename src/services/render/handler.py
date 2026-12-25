@@ -441,6 +441,10 @@ def _append_footer(body: str, footer: str | None) -> str:
     return f"{body}\n\n{footer}"
 
 
+# Says that the caller did not read the id. None says that the run has no source plan.
+_SOURCE_PLAN_NOT_READ: Any = object()
+
+
 def _mutation_folder_comment(
     folder: str,
     outcome: dict[str, Any],
@@ -453,6 +457,7 @@ def _mutation_folder_comment(
     repo_name: str,
     pr_number: int | None,
     existing_names: frozenset[str] | None = None,
+    source_plan_run_id: str | None = _SOURCE_PLAN_NOT_READ,
 ) -> str:
     status = str(outcome.get("status") or "")
     succeeded = outcome.get("succeeded") is True and status not in {
@@ -462,14 +467,15 @@ def _mutation_folder_comment(
         "skipped",
     }
     plan_artifact = "plan.tfplan" if action == "apply" else "destroy.plan.tfplan"
-    source_run_id = _source_plan_run_id(outcome)
+    if source_plan_run_id is _SOURCE_PLAN_NOT_READ:
+        source_plan_run_id = _source_plan_run_id(outcome)
     plan_show = artifacts.get("plan-show.out", "")
-    if not plan_show.strip() and succeeded and source_run_id:
+    if not plan_show.strip() and succeeded and source_plan_run_id:
         plan_show = _fetch_source_plan_text(
             repo_name=repo_name,
             folder=folder,
             action=action,
-            source_run_id=source_run_id,
+            source_run_id=source_plan_run_id,
             pr_number=pr_number,
         ) or ""
     plan_pointer = None
@@ -495,7 +501,7 @@ def _mutation_folder_comment(
         codebuild_account_id=os.environ.get("ENGINE_CODEBUILD_ACCOUNT_ID") or None,
         plan_show_text=plan_show or None,
         plan_show_pointer=plan_pointer,
-        source_plan_run_id=source_run_id,
+        source_plan_run_id=source_plan_run_id,
         error=terminal_error,
         run_id=run_id,
         repo_name=repo_name,
@@ -519,6 +525,7 @@ def _render_folder_body(
     console_url: str | None,
     run_id: str,
     repo: str,
+    source_plan_run_id: str | None,
     pr_number: int | None = None,
     existing_names: frozenset[str] | None = None,
     approved_plan_pointer_key: str | None = None,
@@ -535,6 +542,7 @@ def _render_folder_body(
             repo_name=repo,
             pr_number=pr_number,
             existing_names=existing_names,
+            source_plan_run_id=source_plan_run_id,
         )
     return folder_comment(
         folder,
@@ -1169,12 +1177,12 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                         folder_path=folder,
                         pointer_type=pointer_type,
                     )
-            source_plan_run_id = (
-                _source_plan_run_id(outcome)
-                if action in {"apply", "destroy"}
-                else None
-            )
             if not pipeline_plan_focus and not pipeline_mutation:
+                source_plan_run_id = (
+                    _source_plan_run_id(outcome)
+                    if action in {"apply", "destroy"}
+                    else None
+                )
                 comment_id = _delete_and_repost(
                     client,
                     repo,
@@ -1191,6 +1199,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                                 console_url=console_url,
                                 run_id=run_id,
                                 repo=repo,
+                                source_plan_run_id=source_plan_run_id,
                                 pr_number=scoped_pr,
                                 existing_names=existing_names,
                                 approved_plan_pointer_key=approved_plan_pointer_key,

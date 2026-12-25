@@ -197,5 +197,7 @@ def _fetch_source_plan_text(
             pr_number=pr_number,
             pointer_type=pointer_type,
         )
-        body = get_object_bytes(bucket, f"{scoped_prefix}{plan_key}", MAX_ARTIFACT_BYTES)
+        scoped_key = f"{scoped_prefix}{plan_key}"
+        if scoped_key != key:
+            body = get_object_bytes(bucket, scoped_key, MAX_ARTIFACT_BYTES)
     return body.decode("utf-8", errors="replace") if body else None
