@@ -33,6 +33,7 @@ resource "aws_sfn_state_machine" "this" {
           Type       = "Task"
           Resource   = aws_lambda_function.this["poll-done"].arn
           ResultPath = "$.probe"
+          Retry      = [{ ErrorEquals = ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"], IntervalSeconds = 1, MaxAttempts = 3, BackoffRate = 2.0 }]
           Catch = [
             { ErrorEquals = ["CredentialExpiredError"], ResultPath = "$.error", Next = "RouteProbeOutcome" },
             { ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "WriteFailureManifest" },
@@ -101,7 +102,7 @@ resource "aws_sfn_state_machine" "this" {
         }
         WaitBeforeProbe = {
           Type    = "Wait"
-          Seconds = 30
+          Seconds = local.mutation_lane ? 10 : 5
           Next    = "ProbeDone"
         }
         BookkeepCredentialRetry = {

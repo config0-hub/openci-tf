@@ -142,7 +142,7 @@ def test_polling_retry_and_failure_routing_are_collapsed() -> None:
         assert states["ProbeDone"]["Next"] == "RouteProbeOutcome"
         assert states["WaitBeforeProbe"] == {
             "Type": "Wait",
-            "Seconds": 30,
+            "Seconds": 5 if lane == "read" else 10,
             "Next": "ProbeDone",
         }
         assert states["BookkeepCredentialRetry"]["Next"] == "PrepareAndSubmit"

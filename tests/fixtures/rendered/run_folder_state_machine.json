@@ -54,6 +54,8 @@
         "pipeline_plan_focus.$": "$.pipeline_plan_focus",
         "pointers.$": "$.probe.pointers",
         "repo_name.$": "$.repo_name",
+        "rules_commit.$": "$.rules_commit",
+        "rules_tree.$": "$.rules_tree",
         "run_id.$": "$.run_id",
         "step_index.$": "$.step_index",
         "steps.$": "$.probe.steps",
@@ -120,6 +122,19 @@
       "Next": "RouteProbeOutcome",
       "Resource": "arn:aws:lambda:us-east-1:123456789012:function:mock",
       "ResultPath": "$.probe",
+      "Retry": [
+        {
+          "BackoffRate": 2,
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3
+        }
+      ],
       "Type": "Task"
     },
     "RouteProbeOutcome": {
@@ -267,7 +282,7 @@
     },
     "WaitBeforeProbe": {
       "Next": "ProbeDone",
-      "Seconds": 30,
+      "Seconds": 5,
       "Type": "Wait"
     },
     "WriteFailureManifest": {
