@@ -330,9 +330,10 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if delivery_id is None:
         return _response(400, {"error": "missing GitHub delivery id"})
     if info.pr_number:
+        client = GitHubClient(token)
         try:
             _delete_expired_transient_help_comments(
-                GitHubClient(token), settings.repo_name, info.pr_number
+                client, settings.repo_name, info.pr_number
             )
         except _ACKNOWLEDGEMENT_ERRORS as error:
             logger.warning(
@@ -359,7 +360,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             comment_body=info.comment_body,
         )
         try:
-            client = GitHubClient(token)
             record_command_audit(
                 client,
                 settings.repo_name,
@@ -393,7 +393,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     except ParseError:
         if info.pr_number and _starts_with_tf_command(info.comment_body or ""):
             try:
-                client = GitHubClient(token)
                 _handle_unsupported_tf_command(
                     client=client,
                     repo=settings.repo_name,
@@ -448,7 +447,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     except RunRequestValidationError as error:
         if info.pr_number and _starts_with_tf_command(info.comment_body or ""):
             try:
-                client = GitHubClient(token)
                 _handle_unsupported_tf_command(
                     client=client,
                     repo=settings.repo_name,
@@ -476,7 +474,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if info.pr_number:
         delete_command_after_acceptance = not defer_command_comment_cleanup(cmd.action)
         try:
-            client = GitHubClient(token)
             _record_audit_and_maybe_delete_command(
                 client,
                 settings.repo_name,
