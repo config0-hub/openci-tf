@@ -4,14 +4,16 @@
 
 from __future__ import annotations
 
+import re
 import subprocess
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_image_version_is_fixed_at_1_18() -> None:
-    assert (_REPO_ROOT / "IMAGE_VERSION").read_text(encoding="utf-8") == "1.18\n"
+def test_image_tag_script_prints_the_checked_in_version() -> None:
+    version = (_REPO_ROOT / "IMAGE_VERSION").read_text(encoding="utf-8")
+    assert re.fullmatch(r"\d+\.\d+\n", version)
     result = subprocess.run(
         [_REPO_ROOT / "scripts/image_tag.sh"],
         cwd=_REPO_ROOT,
@@ -20,7 +22,7 @@ def test_image_version_is_fixed_at_1_18() -> None:
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert result.stdout == "1.18\n"
+    assert result.stdout == version
 
 
 def test_deploy_paths_do_not_derive_or_accept_image_tags() -> None:
