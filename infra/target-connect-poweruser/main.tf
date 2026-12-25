@@ -23,7 +23,6 @@ data "aws_iam_role" "hub_lambda_exec" {
 
 locals {
   account_id               = data.aws_caller_identity.current.account_id
-  hub_account_id           = try(regex("^arn:aws:iam::([0-9]{12}):role/[^:/]+$", local.hub_lambda_exec_role_arn)[0], "")
   state_bucket_arn         = var.state_bucket_arn != "" ? var.state_bucket_arn : "arn:aws:s3:::${var.project_name}-state-${local.account_id}"
   hub_lambda_exec_role_arn = var.hub_lambda_exec_role_arn != "" ? var.hub_lambda_exec_role_arn : data.aws_iam_role.hub_lambda_exec[0].arn
 }

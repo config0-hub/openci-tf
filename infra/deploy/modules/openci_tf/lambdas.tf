@@ -91,9 +91,6 @@ resource "aws_lambda_function" "functions" {
         DONE_LIFECYCLE_DAYS    = tostring(var.done_lifecycle_days)
         PLAN_RETENTION_DAYS    = tostring(var.plan_retention_days)
       } : {},
-      contains(["render-pr", "intent-create", "intent-confirm", "finalize-run"], each.key) ? {
-        LOCKS_TABLE_NAME = aws_dynamodb_table.locks.name
-      } : {},
       each.key == "render-pr" ? {
         ENGINE_CODEBUILD_PROJECT_NAME = local.engine_codebuild_project_name
         ENGINE_CODEBUILD_ACCOUNT_ID   = local.account_id

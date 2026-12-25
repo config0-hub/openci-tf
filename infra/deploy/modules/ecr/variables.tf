@@ -5,9 +5,3 @@ variable "project_name" {
   type        = string
   default     = "openci-tf"
 }
-
-variable "tags" {
-  description = "Tags to apply to all resources"
-  type        = map(string)
-  default     = {}
-}
