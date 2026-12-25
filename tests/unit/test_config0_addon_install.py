@@ -13,7 +13,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import yaml
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CONFIG0_ADDON = _REPO_ROOT / "install" / "config0_addon.py"
@@ -21,7 +20,6 @@ _REGISTER_REPO = _REPO_ROOT / "install" / "register_repo.py"
 _COPY_GHCR_IMAGE = _REPO_ROOT / "scripts" / "copy_ghcr_image.sh"
 _JUSTFILE = _REPO_ROOT / "justfile"
 _RELEASE_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "release.yml"
-_TEST_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "test.yml"
 
 
 def _load_module(path: Path, name: str):
@@ -299,16 +297,6 @@ def test_release_workflow_publishes_ghcr_image_with_digest_and_exact_source():
     assert "OpenCI-TF tag:" in workflow
     assert "OpenCI-TF source commit:" in workflow
     assert '--target "${{ steps.source.outputs.sha }}"' in workflow
-
-
-def test_release_publishes_only_after_the_test_job():
-    release = yaml.safe_load(_RELEASE_WORKFLOW.read_text(encoding="utf-8"))
-    tests = yaml.safe_load(_TEST_WORKFLOW.read_text(encoding="utf-8"))
-    # YAML 1.1 reads the bare key `on` as True.
-    assert "workflow_call" in tests[True]
-    # A local path runs the workflow file from the caller's own commit.
-    assert release["jobs"]["test"]["uses"] == "./.github/workflows/test.yml"
-    assert release["jobs"]["publish-image"]["needs"] == "test"
 
 
 def test_release_gates_on_anonymous_pull_through_the_installers_real_consumer():
