@@ -29,16 +29,13 @@ def get_repo_settings(
         raise ValueError(f"No settings found for trigger_id={trigger_id!r}")
     return RepoSettings(
         trigger_id=item["sk"], repo_name=item["repo_name"], git_url=item["git_url"],
-        ssh_url=item.get("ssh_url", ""), ssm_ssh_key=item.get("ssm_ssh_key", ""),
         ssm_openci_tf_github_token=item.get("ssm_openci_tf_github_token", ""),
-        s3_bucket_tmp=item.get("s3_bucket_tmp", ""), remote_stateful_bucket=item.get("remote_stateful_bucket", ""),
         secret=(
             get_parameter(item["webhook_secret_ssm"]).strip()
             if with_webhook_secret and item.get("webhook_secret_ssm")
             else ""
         ),
-        aws_default_region=item.get("aws_default_region", "us-east-1"), engine_api_url="", engine_webhook_secret="",
-        assume_role_arn=item.get("assume_role_arn", ""), jwt_secret_ssm_path=item.get("jwt_secret_ssm_path", ""),
+        aws_default_region=item.get("aws_default_region", "us-east-1"),
         ssm_infracost_api_key=item.get("ssm_infracost_api_key", ""), upstream_urls=item.get("upstream_urls", {}),
         require_approval=item.get("require_approval", False) is True,
     )

@@ -19,7 +19,6 @@ from src.domain.run.limits import (
 _API_ACTIONS = frozenset({"plan", "drift", "report"})
 _SAFE_ACTIONS = frozenset({"plan", "drift", "report", "plan_destroy"})
 _MUTATION_ACTIONS = frozenset({"apply", "destroy"})
-_FORBIDDEN_ACTIONS: frozenset[str] = frozenset()
 _FOLDER_MODES = frozenset({"affected", "all", "explicit", "pipeline"})
 _NOTIFICATION_TYPES = frozenset({"github_pr", "registry"})
 _FULL_SHA = re.compile(r"^[0-9a-fA-F]{40}$")
@@ -216,8 +215,6 @@ def parse_run_request(body: dict[str, Any], *, ingress_source: str = "api") -> R
     trigger_id = _required_str(body.get("trigger_id"), "trigger_id", _TRIGGER_ID)
     commit_hash = _required_str(body.get("commit_hash"), "commit_hash", _FULL_SHA).lower()
     action = _required_str(body.get("action"), "action").casefold()
-    if action in _FORBIDDEN_ACTIONS:
-        raise RunRequestValidationError(f"action {action!r} is permanently disabled")
     if action not in _SAFE_ACTIONS and action not in _MUTATION_ACTIONS:
         raise RunRequestValidationError("action must be one of plan, drift, report, plan_destroy, apply, or destroy")
     raw_pipeline = body.get("pipeline")
