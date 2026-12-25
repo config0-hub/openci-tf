@@ -69,7 +69,6 @@ resource "aws_lambda_function" "functions" {
   environment {
     variables = merge(
       {
-        PROJECT_NAME               = var.project_name
         STEP_FUNCTION_ARN          = local.step_function_arn
         APPLY_STEP_FUNCTION_ARN    = local.apply_step_function_arn
         DESTROY_STEP_FUNCTION_ARN  = local.destroy_step_function_arn
@@ -83,7 +82,6 @@ resource "aws_lambda_function" "functions" {
       },
       each.key == "api" ? {
         API_CALLER_POLICY_JSON = jsonencode(var.api_caller_policy_json)
-        PACKAGE_BUCKET_NAME    = var.package_bucket_name
       } : {},
       contains(["api", "render-pr", "intent-create", "intent-confirm"], each.key) ? {
         TMP_LIFECYCLE_DAYS     = tostring(var.tmp_lifecycle_days)
