@@ -39,6 +39,9 @@ def test_deploy_recipe_bootstraps_ecr_before_image_push_and_full_apply():
     assert docker_push != -1
     assert full_apply != -1
     assert ecr_plan < ecr_apply < docker_push < full_apply
+    # The full apply stands in _deploy-apply. just runs a dependency behind && after the
+    # recipe body, so after the push. Before && it would run first.
+    assert "\ndeploy: _deploy-init && _deploy-apply\n" in _JUSTFILE.read_text(encoding="utf-8")
 
 
 def test_deploy_ecr_bootstrap_targets_include_moved_executor_resources():
