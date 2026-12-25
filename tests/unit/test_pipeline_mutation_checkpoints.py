@@ -517,12 +517,23 @@ def test_pipeline_mutation_aggregate_handler_counts_add_up_over_checkpoints(monk
     identity = _pipeline_aggregate_identity(event, "apply")
     assert identity is not None
 
+    # Step 1 fails, then the user applies it again: its row is replaced, not added.
+    body, rows, _ = _pipeline_mutation_aggregate_body(
+        event,
+        action="apply",
+        outcomes=[{**outcome, "status": "failed", "succeeded": False}],
+        **common,
+    )
+    assert "**2 checkpoints** · **0 succeeded** · **1 failed** · **1 pending**" in body
+    fake_save(comment_id=9001, checkpoint_rows=rows, **identity)
+
     body, rows, _ = _pipeline_mutation_aggregate_body(
         event,
         action="apply",
         outcomes=[outcome],
         **common,
     )
+    assert len(rows) == 1
     assert "**2 checkpoints** · **1 succeeded** · **0 failed** · **1 pending**" in body
     fake_save(comment_id=9001, checkpoint_rows=rows, **identity)
 
