@@ -69,3 +69,22 @@ exit "$status"
     ]
     assert sorted(ended[:-1]) == sorted(names)
     assert ended[-1] == "returned"
+
+
+@pytest.mark.parametrize(("verb", "names"), _UPLOADS)
+def test_all_uploads_run_at_the_same_time(tmp_path, verb, names):
+    completed, ended = _run_uploads(tmp_path, verb, names, f'''mktemp "$ENDED_LOG.started.XXXXXX" > /dev/null
+for _ in $(seq 200); do
+  if [ "$(ls "$ENDED_LOG".started.* | wc -l)" -eq {len(names)} ]; then
+    echo "$name" >> "$ENDED_LOG"
+    printf 200
+    exit 0
+  fi
+  sleep 0.05
+done
+exit 9
+''')
+
+    assert completed.returncode == 0, completed.stderr
+    assert sorted(ended[:-1]) == sorted(names)
+    assert ended[-1] == "returned"

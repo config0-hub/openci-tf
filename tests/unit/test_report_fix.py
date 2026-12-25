@@ -950,11 +950,11 @@ def test_drift_script_fails_when_an_artifact_upload_fails(tmp_path):
     completed = _run_drift_script(tmp_path, tofu_body=_TOFU_NO_DRIFT, failing_upload="https://upload/init")
     assert completed.returncode == 22, completed.stderr
     assert "Error: upload failed for init.out (exit 22)" in completed.stderr
-    assert completed.uploads == [
-        "https://upload/init",
-        "https://upload/validate",
-        "https://upload/plan",
+    assert sorted(completed.uploads) == [
         "https://upload/drift",
+        "https://upload/init",
+        "https://upload/plan",
+        "https://upload/validate",
     ]
 
 

@@ -498,6 +498,7 @@ set -euo pipefail
 {S3_CURL_HELPER}
 upload_artifacts() {{
   upload_failed=0
+  uploads=""
   for name in {upload_names}; do
     artifact="${{ARTIFACTS_DIR:-/tmp}}/$name"{check_upload}
     [ -f "$artifact" ] || continue
@@ -511,7 +512,12 @@ upload_artifacts() {{
       *.json) ctype="application/json" ;;
       *) ctype="application/octet-stream" ;;
     esac
-    s3_curl - -H "Content-Type: $ctype" --upload-file "$artifact" "$url"
+    s3_curl - -H "Content-Type: $ctype" --upload-file "$artifact" "$url" &
+    uploads="$uploads $!:$name"
+  done
+  for upload in $uploads; do
+    name="${{upload#*:}}"
+    wait "${{upload%%:*}}"
     curl_status=$?
     if [ "$curl_status" -ne 0 ]; then
       echo "Error: upload failed for $name (exit $curl_status)" >&2
@@ -564,6 +570,7 @@ set -euo pipefail
 {S3_CURL_HELPER}
 upload_artifacts() {{
   upload_failed=0
+  uploads=""
   for name in {upload_names}; do
     artifact="${{ARTIFACTS_DIR:-/tmp}}/$name"
     [ -f "$artifact" ] || continue
@@ -577,7 +584,12 @@ upload_artifacts() {{
       *.json) ctype="application/json" ;;
       *) ctype="application/octet-stream" ;;
     esac
-    s3_curl - -H "Content-Type: $ctype" --upload-file "$artifact" "$url"
+    s3_curl - -H "Content-Type: $ctype" --upload-file "$artifact" "$url" &
+    uploads="$uploads $!:$name"
+  done
+  for upload in $uploads; do
+    name="${{upload#*:}}"
+    wait "${{upload%%:*}}"
     curl_status=$?
     if [ "$curl_status" -ne 0 ]; then
       echo "Error: upload failed for $name (exit $curl_status)" >&2
