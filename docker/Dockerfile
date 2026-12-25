@@ -14,7 +14,7 @@ ENV REQUESTS_CA_BUNDLE=/etc/pki/tls/certs/ca-bundle.crt \
 ARG SOPS_VERSION=3.9.4
 ARG SOPS_SHA256=5488e32bc471de7982ad895dd054bbab3ab91c417a118426134551e9626e4e85
 # curl is provided by curl-minimal in the base image; installing "curl" conflicts.
-RUN dnf install -y git tar && dnf clean all \
+RUN dnf install -y git-core tar && dnf clean all \
     && curl --fail --location --retry 3 -o /usr/local/bin/sops "https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64" \
     && echo "${SOPS_SHA256}  /usr/local/bin/sops" | sha256sum -c - \
     && chmod 0755 /usr/local/bin/sops
