@@ -373,7 +373,7 @@ def test_clone_helpers_use_the_token_and_clean_up(
 def _assert_first_token_read_failure(
     handler: Any, event: dict[str, Any], reason: str, aws: _Aws, github: _GitHub
 ) -> None:
-    """The first read fails, the next one works: the PR gets the closed-PR answer."""
+    """The first read fails, the next one works: the PR gets the unreadable-PR answer."""
     aws.token_errors = [ValueError("token is unreadable")]
 
     assert handler(event, object()) == {
@@ -386,11 +386,9 @@ def _assert_first_token_read_failure(
     # The failure branch works with a client of its own.
     assert github.authorizations == {"token clone-token"}
     assert "GET /repos/org/repo/pulls/7" not in github.calls
-    audit, rejection = github.comments.values()
+    audit, refusal = github.comments.values()
     assert "not supported" in audit["body"]
-    assert rejection["body"].startswith(
-        "openci-tf ignored the command because this pull request is closed or merged."
-    )
+    assert "openci-tf could not read this pull request from GitHub." in refusal["body"]
 
     # Any other error of that read is not caught.
     aws.token_errors = [
@@ -418,8 +416,8 @@ def _assert_every_token_read_fails(
     assert github.calls == []
 
 
-_CREATE_REASON = "pull request is not open; intent ignored"
-_CONFIRM_REASON = "pull request is not open; confirmation ignored"
+_CREATE_REASON = "GitHub could not be read; intent ignored"
+_CONFIRM_REASON = "GitHub could not be read; confirmation ignored"
 
 
 def test_first_token_read_failure_in_create_handler(aws: _Aws, github: _GitHub) -> None:

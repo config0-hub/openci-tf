@@ -2239,11 +2239,11 @@ def test_confirm_handler_unreadable_pr_ignores_without_consuming_token(monkeypat
     assert result["intent_failed"] is True
     assert result["confirm_token"] is None
     assert result["intent_failures"] == [
-        "pull request is not open; confirmation ignored"
+        "GitHub could not be read; confirmation ignored"
     ]
     assert "intent_confirmed" not in result
     assert len(posted) == 1
-    assert posted[0].startswith("openci-tf ignored the command")
+    assert "could not read this pull request from GitHub" in posted[0]
     assert "abc123" not in posted[0]
     assert deleted == [55]
     assert [(row[2], row[3]) for row in parse_audit_rows(comments[100])] == [

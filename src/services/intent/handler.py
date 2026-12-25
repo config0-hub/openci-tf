@@ -51,7 +51,7 @@ logger = get_logger(__name__)
 
 
 class PullRequestNotOpenError(ValueError):
-    """Raised when a mutation confirmation sees a closed, merged, or unreadable PR."""
+    """Raised when GitHub does not say that the pull request is open and not merged."""
 
 
 _CONFIRM_PR_STATE_ERRORS = (
@@ -232,26 +232,42 @@ def _closed_pr_intent_failure(
     event: dict[str, Any],
     webhook: dict[str, Any],
     settings: dict[str, Any],
-    reason: str,
+    read_error: Exception,
+    ignored: str,
 ) -> dict[str, Any]:
+    """Refuse the command. Only a closed or merged pull request is reported as one."""
     # The token read of the caller may have failed, so this answer has its own client.
     pull_request = _PullRequest(webhook["repo_name"], webhook["pr_number"], settings)
     comment_id = webhook.get("comment_id")
-    comment_link = None
-    if isinstance(comment_id, int):
-        comment_link = comment_url(pull_request.repo, pull_request.number, comment_id)
-    body = closed_pr_rejection_comment(
-        comment_id=comment_id if isinstance(comment_id, int) else None,
-        comment_link=comment_link,
-        comment_body=webhook.get("comment_body")
-        if isinstance(webhook.get("comment_body"), str)
-        else None,
-    )
+    if isinstance(read_error, PullRequestNotOpenError):
+        reason = f"pull request is not open; {ignored} ignored"
+        comment_link = None
+        if isinstance(comment_id, int):
+            comment_link = comment_url(
+                pull_request.repo, pull_request.number, comment_id
+            )
+        body = closed_pr_rejection_comment(
+            comment_id=comment_id if isinstance(comment_id, int) else None,
+            comment_link=comment_link,
+            comment_body=webhook.get("comment_body")
+            if isinstance(webhook.get("comment_body"), str)
+            else None,
+        )
+    else:
+        reason = f"GitHub could not be read; {ignored} ignored"
+        action = str(event.get("action") or "")
+        unreadable = IntentGateFailure(
+            "openci-tf could not read this pull request from GitHub. "
+            "Post the command again to retry."
+        )
+        body = _with_intent_command_context(
+            webhook, action, intent_failure_comment(action, [unreadable])
+        )
     try:
         audit_marked = _mark_delivery_audit_not_supported(pull_request, webhook)
     except _AUDIT_STATUS_ERRORS as error:
         logger.warning(
-            "failed to mark closed-PR delivery audit not supported for pr %s: %s",
+            "failed to mark delivery audit not supported for pr %s: %s",
             pull_request.number,
             error,
         )
@@ -342,7 +358,8 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             event,
             webhook,
             settings,
-            "pull request is not open; intent ignored",
+            error,
+            "intent",
         )
     if not isinstance(folders, list) or not all(
         isinstance(folder, str) for folder in folders
@@ -509,7 +526,8 @@ def confirm_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             event,
             webhook,
             settings,
-            "pull request is not open; confirmation ignored",
+            error,
+            "confirmation",
         )
     failures, confirmed = confirm_intent(
         settings=settings,
