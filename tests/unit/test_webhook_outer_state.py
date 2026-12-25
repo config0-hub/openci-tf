@@ -10,11 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 import requests
+from botocore.exceptions import ClientError
 
 from src.core.models import RepoSettings
 from src.domain.engine.outer_map_state import merge_map_item
 from src.domain.formatters.command_audit import append_audit_row, parse_audit_rows
 from src.platform.github.client import GITHUB_API, GitHubClient
+from src.services.orchestration.start_run import OrchestrationError
 from src.services.resolve import validate_and_resolve
 from src.services.resolve.handler import handler as parse_command
 from src.services.run_folder import prepare_and_submit
@@ -782,6 +784,33 @@ def test_webhook_other_pr_read_errors_return_502(monkeypatch, error):
     assert response["statusCode"] == 502
     assert started == []
     assert posted == []
+
+
+@pytest.mark.parametrize(
+    ("cause", "logged"),
+    [
+        (
+            ClientError(
+                {"Error": {"Code": "StateMachineDoesNotExist", "Message": "no such machine"}},
+                "StartExecution",
+            ),
+            "StateMachineDoesNotExist",
+        ),
+        (None, "orchestration text"),
+    ],
+    ids=["with-cause", "without-cause"],
+)
+def test_orchestration_failure_logs_its_cause(monkeypatch, caplog, cause, logged):
+    _wire_webhook(monkeypatch, "", pr_state="open")
+
+    def failing_start(_request):
+        raise OrchestrationError("orchestration text") from cause
+
+    monkeypatch.setattr(webhook, "start_run_from_request", failing_start)
+    response = webhook.handler(_event("tf plan infra/vpc"), None)
+    assert response["statusCode"] == 502
+    assert json.loads(response["body"]) == {"error": "Unable to start run"}
+    assert logged in caplog.text
 
 
 def test_webhook_report_still_starts_run(monkeypatch):
