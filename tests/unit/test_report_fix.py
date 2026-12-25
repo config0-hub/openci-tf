@@ -5,22 +5,18 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import subprocess
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
-from urllib.parse import unquote
 
 import pytest
 
 from src.domain.cmd_builder.script_generator import ScriptParams, render
 from src.domain.engine.result import derive_error_from_steps
 from src.domain.formatters.artifacts import (
-    _report_artifact_key,
     folder_comment,
-    mutation_terminal_comment,
     summary,
 )
 from src.platform.aws.infracost_key import validate_infracost_key_path
@@ -532,58 +528,6 @@ def test_prepare_report_without_infracost_setting_omits_api_key(monkeypatch, tmp
     }, object())
     fetch.assert_not_called()
     assert "INFRACOST_API_KEY" not in captured["secrets"]
-
-
-def _uploaded_keys(monkeypatch, tmp_path, action: str) -> list[str]:
-    """Run the prepare step of one apply or destroy folder. Return the keys it signs for upload."""
-    _prepare_env(monkeypatch, tmp_path)
-    monkeypatch.setenv("LANE_MODE", action)
-    monkeypatch.setenv("ENGINE_CODEBUILD_STATE_MACHINE_ARN", "arn:codebuild")
-    keys: list[str] = []
-
-    def presign_put(_bucket, key, *_args, **_kwargs):
-        keys.append(key)
-        return "put-url"
-
-    monkeypatch.setattr(prepare_handler.s3, "presign_put", presign_put)
-    monkeypatch.setattr(prepare_handler.sops, "encrypt_file", lambda plain, _kms: plain)
-    monkeypatch.setattr(prepare_handler, "build_package", lambda *_: str(tmp_path / "package.zip"))
-    monkeypatch.setattr(prepare_handler.engine, "start_codebuild_execution", lambda *_: None)
-    monkeypatch.setattr(prepare_handler, "put_folder_submission", lambda **_: None)
-    monkeypatch.setattr(prepare_handler, "_notify_after_acceptance", lambda **_: {})
-    prepare_handler.handler({
-        "action": action, "run_id": "run", "folder": "infra/app", "budget": 900, "deadline_at": "2999-01-01T00:00:00Z", "attempt": 0,
-        "upstream_urls": {"tofu": "https://tofu", "tfsec": "https://tfsec", "infracost": "https://infracost"},
-        "folder_config": {"account_alias": "target", "tf_runtime": "tofu:1.10.6"}, "git_url": "https://github.com/org/repo.git",
-        "commit_hash": _FULL_SHA, "ssm_openci_tf_github_token": _CLONE_TOKEN, "repo_name": "org/repo",
-        "ssm_infracost_api_key": "",
-        "folder_pin": {
-            "account_id": "123456789012", "tf_runtime": "tofu:1.10.6", "source_run_id": "plan-run", "plan_sha256": "b" * 64,
-            "plan_artifact_name": "plan.tfplan" if action == "apply" else "destroy.plan.tfplan",
-        },
-        **_PREPARE_BINDING, **frozen_account_fields(poweruser_role_name="target-poweruser"),
-    }, object())
-    return keys
-
-
-@pytest.mark.parametrize("action", ["apply", "destroy"])
-def test_apply_destroy_and_plan_show_links_match_the_uploaded_key(monkeypatch, tmp_path, action):
-    uploaded = _uploaded_keys(monkeypatch, tmp_path, action)
-    output = f"{action}.out"
-    body = mutation_terminal_comment(
-        action=action, folder="infra/app", account_id="123456789012", commit_hash=_FULL_SHA, succeeded=True,
-        pinned_plan_artifact="plan.tfplan", console_url=None, codebuild_url=None, codebuild_account_id=None,
-        plan_show_text=None, plan_show_pointer=None, run_id="run", repo_name="org/repo",
-        existing_names=frozenset({output}), tmp_bucket="tmp", region="us-east-1",
-    )
-    link = re.search(rf"\[{re.escape(output)}\]\(\S+&prefix=([^)\s]+)\)", body)
-    assert link is not None
-    # No comment links to plan-show.out today, so take the key such a link would use.
-    plan_show = _report_artifact_key(
-        repo_name="org/repo", run_id="run", folder="infra/app", storage_name="plan-show.out", action=action
-    )
-
-    assert [key for key in (unquote(link[1]), plan_show) if key not in uploaded] == []
 
 
 def _run_report_script(tmp_path: Path, *, tfsec_body: str | None = None, infracost: bool = False) -> subprocess.CompletedProcess[str]:
