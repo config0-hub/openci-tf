@@ -146,21 +146,17 @@ def _with_intent_command_context(
 def _delete_triggering_comment_after_replacement(
     pull_request: _PullRequest, comment_id: int | None
 ) -> None:
-    warnings = delete_acknowledged_command_comment(
+    delete_acknowledged_command_comment(
         pull_request.client, pull_request.repo, comment_id
     )
-    for warning in warnings:
-        logger.warning(warning)
 
 
 def _delete_comments_after_replacement(
     pull_request: _PullRequest, comment_ids: list[int | None]
 ) -> None:
-    warnings = delete_acknowledged_command_comments(
+    delete_acknowledged_command_comments(
         pull_request.client, pull_request.repo, comment_ids
     )
-    for warning in warnings:
-        logger.warning(warning)
 
 
 def _delete_stale_confirm_token_comments_after_replacement(
@@ -169,7 +165,7 @@ def _delete_stale_confirm_token_comments_after_replacement(
     *,
     exclude_comment_ids: set[int] | None = None,
 ) -> None:
-    warnings = delete_stale_confirm_token_comments(
+    delete_stale_confirm_token_comments(
         pull_request.client,
         pull_request.repo,
         pull_request.number,
@@ -179,8 +175,6 @@ def _delete_stale_confirm_token_comments_after_replacement(
             body, str(confirm_token or "")
         ),
     )
-    for warning in warnings:
-        logger.warning(warning)
 
 
 def _compensate_created_intent(

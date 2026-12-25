@@ -94,8 +94,8 @@ def _plan_result_body_with_raw_token(token: str) -> str:
 def test_delete_acknowledged_command_comment_treats_missing_as_non_fatal():
     response = Mock(status_code=404)
     client = _Client(delete_error=requests.HTTPError(response=response))
-    warnings = delete_acknowledged_command_comment(client, "o/r", 99)
-    assert warnings == []
+    result = delete_acknowledged_command_comment(client, "o/r", 99)
+    assert result is None
 
 
 def test_delete_acknowledged_command_comment_raises_non_404():
@@ -107,7 +107,7 @@ def test_delete_acknowledged_command_comment_raises_non_404():
 
 def test_delete_stale_confirm_token_comments_skips_excluded_ids():
     client = _Client(matches=[(10, "openci-bot"), (11, "openci-bot"), (12, "openci-bot")])
-    warnings = delete_stale_confirm_token_comments(
+    result = delete_stale_confirm_token_comments(
         client,
         "o/r",
         1,
@@ -115,20 +115,20 @@ def test_delete_stale_confirm_token_comments_skips_excluded_ids():
         exclude_comment_ids={11},
         should_delete_body=lambda body: body_is_confirm_intent_comment(body, "abc123"),
     )
-    assert warnings == []
+    assert result is None
     assert client.deleted == [10, 12]
 
 
 def test_delete_stale_confirm_token_comments_never_deletes_human_comments():
     client = _Client(matches=[(10, "openci-bot"), (12, "alice")])
-    warnings = delete_stale_confirm_token_comments(
+    result = delete_stale_confirm_token_comments(
         client,
         "o/r",
         1,
         "abc123",
         should_delete_body=lambda body: body_is_confirm_intent_comment(body, "abc123"),
     )
-    assert warnings == []
+    assert result is None
     assert client.deleted == [10]
 
 
@@ -149,21 +149,21 @@ def test_delete_stale_confirm_token_comments_preserves_result_comments():
             },
         ]
     )
-    warnings = delete_stale_confirm_token_comments(
+    result = delete_stale_confirm_token_comments(
         client,
         "o/r",
         1,
         "abc123",
         should_delete_body=lambda body: body_is_confirm_intent_comment(body, "abc123"),
     )
-    assert warnings == []
+    assert result is None
     assert client.deleted == [102]
 
 
 def test_delete_stale_confirm_token_comments_noop_without_token():
     client = _Client(matches=[(10, "openci-bot")])
-    warnings = delete_stale_confirm_token_comments(client, "o/r", 1, None)
-    assert warnings == []
+    result = delete_stale_confirm_token_comments(client, "o/r", 1, None)
+    assert result is None
     assert client.deleted == []
 
 

@@ -69,7 +69,6 @@ from src.services.render.comments import (
     _legacy_suffix_for_managed_comment,
     _managed_comment_marker as _comments_managed_comment_marker,
     _upsert_managed_comment,
-    _with_cleanup_warnings,
     _with_command_context,
 )
 from src.services.render.registry_update import (
@@ -607,16 +606,12 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
     token = get_github_token(event["settings"]["ssm_openci_tf_github_token"])
     client = GitHubClient(token)
     if _is_pipeline_mutation(event, action):
-        cleanup_warnings: list[str] = []
-        return _with_cleanup_warnings(
-            {
-                "placeholder_rendered": False,
-                "placeholder_skipped": (
-                    "pipeline mutation aggregate is the status surface until CodeBuild progress"
-                ),
-            },
-            cleanup_warnings,
-        )
+        return {
+            "placeholder_rendered": False,
+            "placeholder_skipped": (
+                "pipeline mutation aggregate is the status surface until CodeBuild progress"
+            ),
+        }
     pipeline_plan_focus = _pipeline_plan_focus_enabled(event)
     for item in folders:
         folder = item["folder"]
@@ -703,7 +698,6 @@ def _resolved_no_op_reason(event: dict[str, Any]) -> str | None:
 def _render_no_op(event: dict[str, Any], reason: str) -> dict[str, Any]:
     run_id = _resolve_run_id(event)
     action = event["action"]
-    cleanup_warnings: list[str] = []
     if _uses_github_pr(event):
         webhook = event["webhook_info"]
         repo, pr = webhook["repo_name"], webhook["pr_number"]
@@ -717,24 +711,19 @@ def _render_no_op(event: dict[str, Any], reason: str) -> dict[str, Any]:
             "plan",
             "all",
         )
-        cleanup_warnings = _delete_transient_status_comment(client, repo, pr, run_id) or []
-        cleanup_warnings.extend(
-            delete_acknowledged_command_comment(
-                client,
-                repo,
-                webhook.get("comment_id") if isinstance(webhook.get("comment_id"), int) else None,
-            )
+        _delete_transient_status_comment(client, repo, pr, run_id)
+        delete_acknowledged_command_comment(
+            client,
+            repo,
+            webhook.get("comment_id") if isinstance(webhook.get("comment_id"), int) else None,
         )
     _update_run_registry(event, [], action, skipped=[])
-    return _with_cleanup_warnings(
-        {
-            "execution_failed": False,
-            "rendered": True,
-            "no_op": True,
-            "no_op_reason": reason,
-        },
-        cleanup_warnings,
-    )
+    return {
+        "execution_failed": False,
+        "rendered": True,
+        "no_op": True,
+        "no_op_reason": reason,
+    }
 
 
 def _uses_github_pr(event: dict[str, Any]) -> bool:
@@ -810,7 +799,7 @@ def _cleanup_terminal_mutation_comments_once(
     repo: str,
     pr: int,
     event: dict[str, Any],
-) -> list[str]:
+) -> None:
     webhook = event.get("webhook_info")
     if not isinstance(webhook, dict):
         raise TypeError("mutation cleanup requires webhook_info")
@@ -818,7 +807,7 @@ def _cleanup_terminal_mutation_comments_once(
         "apply",
         "destroy",
     }:
-        return []
+        return
     explicit_ids = [
         webhook.get("comment_id") if isinstance(webhook.get("comment_id"), int) else None,
         event.get("requested_comment_id")
@@ -828,26 +817,23 @@ def _cleanup_terminal_mutation_comments_once(
         if isinstance(event.get("intent_comment_id"), int)
         else None,
     ]
-    warnings = delete_acknowledged_command_comments(client, repo, explicit_ids)
+    delete_acknowledged_command_comments(client, repo, explicit_ids)
     stale_token = _confirm_token_from_event(event)
     if stale_token is not None:
-        warnings.extend(
-            delete_stale_confirm_token_comments(
-                client,
-                repo,
-                pr,
-                stale_token,
-                exclude_comment_ids={
-                    comment_id
-                    for comment_id in explicit_ids
-                    if isinstance(comment_id, int)
-                },
-                should_delete_body=lambda body: body_is_confirm_intent_comment(
-                    body, stale_token
-                ),
-            )
+        delete_stale_confirm_token_comments(
+            client,
+            repo,
+            pr,
+            stale_token,
+            exclude_comment_ids={
+                comment_id
+                for comment_id in explicit_ids
+                if isinstance(comment_id, int)
+            },
+            should_delete_body=lambda body: body_is_confirm_intent_comment(
+                body, stale_token
+            ),
         )
-    return warnings
 
 
 def _cleanup_terminal_mutation_comments(
@@ -855,10 +841,11 @@ def _cleanup_terminal_mutation_comments(
     repo: str,
     pr: int,
     event: dict[str, Any],
-) -> list[str]:
+) -> None:
     for attempt in range(_TERMINAL_CLEANUP_ATTEMPTS):
         try:
-            return _cleanup_terminal_mutation_comments_once(client, repo, pr, event)
+            _cleanup_terminal_mutation_comments_once(client, repo, pr, event)
+            return
         except requests.RequestException:
             if attempt == _TERMINAL_CLEANUP_ATTEMPTS - 1:
                 raise
@@ -908,14 +895,8 @@ def _render_pipeline_failure(event: dict[str, Any]) -> dict[str, Any]:
             ),
             "pipeline-failure",
         )
-        cleanup_warnings = _delete_transient_status_comment(client, repo, pr, run_id) or []
-        cleanup_warnings.extend(
-            _cleanup_terminal_mutation_comments(client, repo, pr, event)
-        )
-        return _with_cleanup_warnings(
-            {"pipeline_failure_rendered": True, "failed_step": failed_step},
-            cleanup_warnings,
-        )
+        _delete_transient_status_comment(client, repo, pr, run_id)
+        _cleanup_terminal_mutation_comments(client, repo, pr, event)
     return {"pipeline_failure_rendered": True, "failed_step": failed_step}
 
 
@@ -1334,15 +1315,10 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             "all",
             report_all=_summary_uses_report_all(action),
         )
-    cleanup_warnings: list[str] = []
     # Only apply and destroy post a status comment.
     if action in {"apply", "destroy"}:
-        cleanup_warnings.extend(
-            _delete_transient_status_comment(client, repo, pr, _resolve_run_id(event)) or []
-        )
-        cleanup_warnings.extend(
-            _cleanup_terminal_mutation_comments(client, repo, pr, event)
-        )
+        _delete_transient_status_comment(client, repo, pr, _resolve_run_id(event))
+        _cleanup_terminal_mutation_comments(client, repo, pr, event)
     _update_run_registry(event, outcomes, action, skipped=skipped_items)
     terminal = _terminal_status(outcomes, skipped_items)
     if action == "report" and isinstance(pr, int):
@@ -1353,7 +1329,4 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             terminal=terminal,
         )
     logger.info("render handler completed", extra={"run_id": run_id, "action": action})
-    return _with_cleanup_warnings(
-        {"execution_failed": terminal != "succeeded", "rendered": True},
-        cleanup_warnings,
-    )
+    return {"execution_failed": terminal != "succeeded", "rendered": True}

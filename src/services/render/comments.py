@@ -179,12 +179,6 @@ def _with_command_context(
     return composed
 
 
-def _with_cleanup_warnings(result: dict[str, Any], warnings: list[str]) -> dict[str, Any]:
-    if warnings:
-        result = {**result, "comment_cleanup_warnings": warnings}
-    return result
-
-
 def _bot_authored_comment_ids(
     client: GitHubClient,
     repo: str,
@@ -335,7 +329,7 @@ def _delete_generated_comment(
 
 def _delete_transient_status_comment(
     client: GitHubClient, repo: str, pr: int, run_id: str
-) -> list[str]:
+) -> None:
     prefix = status_comment_marker_prefix(run_id)
     for comment_id in _bot_authored_comment_ids(
         client,
@@ -344,4 +338,3 @@ def _delete_transient_status_comment(
         (prefix, lambda body: body_has_status_comment_marker_prefix(body, prefix)),
     ):
         delete_acknowledged_command_comment(client, repo, comment_id)
-    return []
