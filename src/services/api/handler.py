@@ -359,7 +359,8 @@ def _object_error(
 ) -> dict[str, Any] | None:
     """Check a stored object against its manifest entry. Returns the refusal, or None.
 
-    The body is read last, so an object with another size or type is not downloaded.
+    ``read_body`` is called last, so a binary plan with another size or type is
+    not downloaded.
     """
     if head is None:
         return _error_response(404, "artifact missing")
