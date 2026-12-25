@@ -75,3 +75,22 @@ phase_timing_total_end() {
     echo "<< ${label} total FAILED after ${dur}" >&2
   fi
 }
+
+# phase_timing_stage <label> <noun> <stage> <command...>: run one stage of the
+# journey <label>. A failed stage prints the total and the error, then exits the
+# recipe with the stage's exit code. <noun> is the journey's word for a stage.
+# Call this as a plain command, for the errexit reason above phase_timing_run.
+phase_timing_stage() {
+  local label="$1" noun="$2" stage="$3"
+  shift 3
+  local rc
+  set +e
+  phase_timing_run "$stage" "$@"
+  rc=$?
+  set -e
+  if [ "$rc" -ne 0 ]; then
+    phase_timing_total_end "$label" "$rc"
+    echo "ERROR: ${label} stopped at failed ${noun} ${stage} (rc=${rc}); later ${noun}s did not run" >&2
+    exit "$rc"
+  fi
+}

@@ -410,20 +410,7 @@ install-standalone:
     set -euo pipefail
     # shellcheck source=scripts/phase_timing.sh
     source ./scripts/phase_timing.sh
-    run_stage() {
-        local stage="$1"
-        shift
-        local rc
-        set +e
-        phase_timing_run "$stage" "$@"
-        rc=$?
-        set -e
-        if [ "$rc" -ne 0 ]; then
-            phase_timing_total_end install "$rc"
-            echo "ERROR: install stopped at failed stage $stage (rc=$rc); later stages did not run" >&2
-            exit "$rc"
-        fi
-    }
+    run_stage() { phase_timing_stage install stage "$@"; }
     phase_timing_total_begin
     run_stage bootstrap just bootstrap
     run_stage foundation just foundation
@@ -460,20 +447,7 @@ install-config0-addon:
         --upstream-urls-json "$UPSTREAM_URLS_JSON" \
         --region "{{OPENCI_TF_REGION}}" --project-name "{{OPENCI_TF_PROJECT}}"
     }
-    run_stage() {
-        local stage="$1"
-        shift
-        local rc
-        set +e
-        phase_timing_run "$stage" "$@"
-        rc=$?
-        set -e
-        if [ "$rc" -ne 0 ]; then
-            phase_timing_total_end install-config0-addon "$rc"
-            echo "ERROR: install-config0-addon stopped at failed stage $stage (rc=$rc); later stages did not run" >&2
-            exit "$rc"
-        fi
-    }
+    run_stage() { phase_timing_stage install-config0-addon stage "$@"; }
     phase_timing_total_begin
     run_stage addon-ecr python3 install/config0_addon.py --stage ecr "${addon_args[@]}"
     run_stage addon-image-copy ./scripts/copy_ghcr_image.sh --ghcr-image "$GHCR_IMAGE" --region "{{OPENCI_TF_REGION}}" --project "{{OPENCI_TF_PROJECT}}"
@@ -488,20 +462,7 @@ uninstall:
     set -euo pipefail
     # shellcheck source=scripts/phase_timing.sh
     source ./scripts/phase_timing.sh
-    run_phase() {
-        local phase="$1"
-        shift
-        local rc
-        set +e
-        phase_timing_run "$phase" "$@"
-        rc=$?
-        set -e
-        if [ "$rc" -ne 0 ]; then
-            phase_timing_total_end uninstall "$rc"
-            echo "ERROR: uninstall stopped at failed phase $phase (rc=$rc); later phases did not run" >&2
-            exit "$rc"
-        fi
-    }
+    run_phase() { phase_timing_stage uninstall phase "$@"; }
     phase_timing_total_begin
     KEEP="${OPENCI_TF_KEEP_STATE:-}"
     if [ -z "$KEEP" ]; then
