@@ -138,6 +138,7 @@ def test_pinned_shallow_clone_returns_the_pr_files(default_branch: Path) -> None
     files = {item.name: item.read_text() for item in Path(directory).iterdir() if item.name != ".git"}
     assert files == {"main.tf": "# changed by the PR", "added.tf": "# added by the PR"}
     assert _git(Path(directory), "rev-parse", "HEAD") == commit
+    assert _git(Path(directory), "rev-list", "--count", "HEAD") == "1"
 
 
 def test_resolve_rules_skips_checkout(default_branch: Path, monkeypatch: pytest.MonkeyPatch) -> None:

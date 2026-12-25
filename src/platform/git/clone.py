@@ -62,6 +62,30 @@ def _checkout(
 ) -> None:
     auth_args = _git_auth_args(token)
 
+    if commit_hash and not branch:
+        # The fetch is the first network trip, so an unreachable remote reports the fetch error here.
+        for setup_cmd in (
+            ["git", "init", "-q", clone_dir],
+            ["git", "-C", clone_dir, "remote", "add", "origin", validated_url],
+        ):
+            setup_result = subprocess.run(setup_cmd, capture_output=True, text=True, timeout=60)
+            if setup_result.returncode != 0:
+                logger.error("Git clone failed")
+                raise RuntimeError("git clone failed")
+        fetch_cmd = [
+            "git", *_GIT_TRANSPORT_GUARDS, *auth_args, "-C", clone_dir, "fetch", "--depth", "1", "origin", commit_hash,
+        ]
+        fetch_result = subprocess.run(fetch_cmd, capture_output=True, text=True, timeout=60)
+        if fetch_result.returncode != 0:
+            raise RuntimeError("git fetch of pinned commit failed")
+        if no_checkout:
+            return
+        checkout_cmd = ["git", *_GIT_TRANSPORT_GUARDS, *auth_args, "-C", clone_dir, "checkout", commit_hash]
+        checkout_result = subprocess.run(checkout_cmd, capture_output=True, text=True, timeout=60)
+        if checkout_result.returncode != 0:
+            raise RuntimeError("git checkout of pinned commit failed")
+        return
+
     cmd = ["git", *_GIT_TRANSPORT_GUARDS, *auth_args, "clone", "--depth", "1"]
     if no_checkout:
         cmd.append("--no-checkout")
@@ -78,18 +102,6 @@ def _checkout(
     if result.returncode != 0:
         logger.error("Git clone failed")
         raise RuntimeError("git clone failed")
-
-    if commit_hash and not branch:
-        fetch_cmd = ["git", *_GIT_TRANSPORT_GUARDS, *auth_args, "-C", clone_dir, "fetch", "origin", commit_hash]
-        fetch_result = subprocess.run(fetch_cmd, capture_output=True, text=True, timeout=60)
-        if fetch_result.returncode != 0:
-            raise RuntimeError("git fetch of pinned commit failed")
-        if no_checkout:
-            return
-        checkout_cmd = ["git", *_GIT_TRANSPORT_GUARDS, *auth_args, "-C", clone_dir, "checkout", commit_hash]
-        checkout_result = subprocess.run(checkout_cmd, capture_output=True, text=True, timeout=60)
-        if checkout_result.returncode != 0:
-            raise RuntimeError("git checkout of pinned commit failed")
 
 
 def cleanup_clone(clone_dir: str) -> None:
