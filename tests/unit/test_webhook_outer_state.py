@@ -531,9 +531,7 @@ def test_webhook_revalidates_pr_state_after_audit_before_starting_run(monkeypatc
 
 
 def test_webhook_unsupported_tf_command_audit_and_transient_help(monkeypatch):
-    slept: list[float] = []
-    monkeypatch.setattr(webhook.time, "sleep", lambda seconds: slept.append(seconds))
-    started, posted, deleted, _audit = _wire_webhook(monkeypatch, "", pr_state="open")
+    started, posted, deleted, audit = _wire_webhook(monkeypatch, "", pr_state="open")
     response = webhook.handler(_event("tf banana"), None)
     assert response["statusCode"] == 200
     body = json.loads(response["body"])
@@ -543,9 +541,8 @@ def test_webhook_unsupported_tf_command_audit_and_transient_help(monkeypatch):
     assert "| `tf banana` | not supported |" in audit_body
     help_body = next(body for body, _ in posted if "command not accepted" in body)
     assert help_body.startswith("## openci-tf: command not accepted")
-    assert slept == [10]
-    assert 42 in deleted
-    assert any(cid != 42 for cid in deleted)
+    assert help_body in audit.values()
+    assert deleted == []
 
 
 @pytest.mark.parametrize(
@@ -565,11 +562,10 @@ def test_webhook_rejects_line_boundary_command_with_collapsed_audit(monkeypatch,
     assert started == []
     audit_body = next(body for body, _ in posted if "## openci-tf commands" in body)
     assert "| `tf plan infra/a` | not supported |" in audit_body
-    assert 42 in deleted
+    assert deleted == []
 
 
 def test_webhook_redelivery_cleans_previous_transient_help(monkeypatch):
-    monkeypatch.setattr(webhook.time, "sleep", lambda _seconds: None)
     started, posted, deleted, audit = _wire_webhook(
         monkeypatch,
         "",
@@ -578,16 +574,19 @@ def test_webhook_redelivery_cleans_previous_transient_help(monkeypatch):
     )
 
     first = webhook.handler(_event("tf banana"), None)
+    [first_reply] = [cid for cid, body in audit.items() if "command not accepted" in body]
     second = webhook.handler(_event("tf banana"), None)
+    third = webhook.handler(_event("tf banana"), None)
 
-    assert first["statusCode"] == 502
-    assert second["statusCode"] == 200
+    assert first["statusCode"] == 200
+    assert second["statusCode"] == 502
+    assert third["statusCode"] == 200
     assert started == []
     help_posts = [body for body, _ in posted if "command not accepted" in body]
     assert len(help_posts) == 2
     assert all(webhook._TRANSIENT_HELP_MARKER_PREFIX in body for body in help_posts)
-    assert not any("command not accepted" in body for body in audit.values())
-    assert len([comment_id for comment_id in deleted if comment_id != 42]) == 2
+    assert len([body for body in audit.values() if "command not accepted" in body]) == 1
+    assert deleted == [first_reply]
 
 
 def test_webhook_redelivery_reuses_closed_pr_acknowledgement(monkeypatch):
@@ -620,8 +619,7 @@ def test_webhook_rejects_tf_plan_all_with_audit_not_supported(monkeypatch):
     assert started == []
     audit_body = next(body for body, _ in posted if "## openci-tf commands" in body)
     assert "| `tf plan all` | not supported |" in audit_body
-    assert 42 in deleted
-    assert len(deleted) == 2
+    assert deleted == []
 
 
 def test_webhook_rejects_bare_tf_plan(monkeypatch):
@@ -631,13 +629,10 @@ def test_webhook_rejects_bare_tf_plan(monkeypatch):
     assert started == []
     audit_body = next(body for body, _ in posted if "## openci-tf commands" in body)
     assert "| `tf plan` | not supported |" in audit_body
-    assert 42 in deleted
-    assert len(deleted) == 2
+    assert deleted == []
 
 
 def test_webhook_validates_run_request_before_audit_acceptance(monkeypatch):
-    slept: list[float] = []
-    monkeypatch.setattr(webhook.time, "sleep", lambda seconds: slept.append(seconds))
     started, posted, deleted, _audit = _wire_webhook(monkeypatch, "", pr_state="open")
     response = webhook.handler(_event("tf plan /etc"), None)
     assert response["statusCode"] == 200
@@ -646,9 +641,7 @@ def test_webhook_validates_run_request_before_audit_acceptance(monkeypatch):
     audit_body = next(body for body, _ in posted if "## openci-tf commands" in body)
     assert "| `tf plan /etc` | not supported |" in audit_body
     assert "| `tf plan /etc` | accepted |" not in audit_body
-    assert slept == [10]
-    assert 42 in deleted
-    assert len(deleted) == 2
+    assert deleted == []
 
 
 @pytest.mark.parametrize("command", ["tf drift infra/vpc", "tf drift"])
@@ -728,8 +721,6 @@ def test_webhook_accepted_audit_lock_contention_returns_502(monkeypatch):
 
 
 def test_webhook_unsupported_audit_failure_returns_502(monkeypatch):
-    slept: list[float] = []
-    monkeypatch.setattr(webhook.time, "sleep", lambda seconds: slept.append(seconds))
     started, _posted, deleted, _audit = _wire_webhook(monkeypatch, "", pr_state="open")
 
     def failing_audit(*_args, **_kwargs):
@@ -741,7 +732,6 @@ def test_webhook_unsupported_audit_failure_returns_502(monkeypatch):
     assert json.loads(response["body"])["error"] == "Unable to acknowledge command"
     assert started == []
     assert deleted == []
-    assert slept == []
 
 
 def _http_error(status: int) -> requests.HTTPError:

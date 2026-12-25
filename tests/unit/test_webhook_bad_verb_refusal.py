@@ -103,7 +103,6 @@ def _wire_webhook(monkeypatch, comments: dict[int, dict[str, object]] | None = N
     monkeypatch.setattr(webhook, "get_github_token", lambda _: "token")
     monkeypatch.setattr(webhook, "get_pull_request", fake_get_pr)
     monkeypatch.setattr(webhook, "get_collaborator_permission", lambda *_: "write")
-    monkeypatch.setattr(webhook.time, "sleep", lambda _seconds: None)
     monkeypatch.setattr(
         webhook,
         "start_run_from_request",
@@ -126,7 +125,7 @@ def test_webhook_invalid_unknown_tf_verb_gets_audit_and_transient_help(monkeypat
     assert "| `tf frobnicate terraform/primary/ap-northeast-1/04-cloudwatch-log-group` | not supported |" in audit_body
     help_body = next(text for text, _ in posted if "command not accepted" in text)
     assert help_body.startswith("## openci-tf: command not accepted")
-    assert 42 in deleted
+    assert deleted == []
 
 
 @pytest.mark.parametrize(
@@ -252,4 +251,4 @@ def test_webhook_invalid_tf_syntax_gets_audit_not_refusal(monkeypatch, command):
     assert body["reason"] == "invalid_command"
     assert any("## openci-tf commands" in text for text, _ in posted)
     assert not any("refused" in text for text, _ in posted)
-    assert 42 in deleted
+    assert deleted == []

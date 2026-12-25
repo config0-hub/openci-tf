@@ -4,8 +4,8 @@
 from __future__ import annotations
 
 import base64
+import html
 import json
-import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -15,6 +15,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from src.core.errors import LockHeldError
 from src.core.logging import get_logger
 from src.core.models import Command
+from src.core.terminal_evidence import redact_and_bound_terminal_evidence
 from src.domain.authorization import can_trigger
 from src.domain.command.grammar import ParseError, parse_command
 from src.domain.engine.invocation_id import (
@@ -24,6 +25,7 @@ from src.domain.engine.invocation_id import (
 from src.domain.formatters.artifacts import (
     _redact_confirm_token,
     closed_pr_rejection_comment,
+    invalid_command_rejection_comment,
 )
 from src.domain.formatters.command_audit import unsupported_command_help_comment
 from src.domain.github.comment_object_id import (
@@ -186,9 +188,9 @@ def _handle_unsupported_tf_command(
     client: GitHubClient,
     repo: str,
     pr_number: int,
-    comment_id: int | None,
     comment_body: str,
     delivery_id: str,
+    reason: str,
 ) -> None:
     marker = _delivery_marker(_TRANSIENT_HELP_MARKER_PREFIX, delivery_id)
     _delete_bot_comments_with_marker(client, repo, pr_number, marker)
@@ -201,14 +203,14 @@ def _handle_unsupported_tf_command(
         delivery_id=delivery_id,
         lock_table=locks_table(),
     )
-    rejection_id = client.create_comment(
+    # GitHub drops an unescaped <name> from the comment it shows.
+    parse_error = html.escape(str(redact_and_bound_terminal_evidence(reason)), quote=False)
+    rejection = invalid_command_rejection_comment(parse_error=parse_error)
+    client.create_comment(
         repo,
         pr_number,
-        _with_delivery_marker(unsupported_command_help_comment(), marker),
+        _with_delivery_marker(f"{unsupported_command_help_comment()}\n\n{rejection}", marker),
     )
-    time.sleep(_UNSUPPORTED_REJECTION_SLEEP_SECONDS)
-    delete_acknowledged_command_comment(client, repo, rejection_id)
-    delete_acknowledged_command_comment(client, repo, comment_id)
 
 
 def _post_or_reuse_command_rejection_and_cleanup(
@@ -396,22 +398,22 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         )
     try:
         cmd = _parse_issue_comment(info)
-    except ParseError:
+    except ParseError as error:
         if info.pr_number and _starts_with_tf_command(info.comment_body or ""):
             try:
                 _handle_unsupported_tf_command(
                     client=client,
                     repo=settings.repo_name,
                     pr_number=info.pr_number,
-                    comment_id=info.comment_id,
                     comment_body=info.comment_body or "",
                     delivery_id=delivery_id,
+                    reason=str(error),
                 )
-            except _ACKNOWLEDGEMENT_ERRORS as error:
+            except _ACKNOWLEDGEMENT_ERRORS as acknowledgement_error:
                 logger.warning(
                     "failed to handle unsupported tf command for pr %s: %s",
                     info.pr_number,
-                    error,
+                    acknowledgement_error,
                 )
                 return _response(502, {"error": "Unable to acknowledge command"})
         return _response(
@@ -457,9 +459,9 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                     client=client,
                     repo=settings.repo_name,
                     pr_number=info.pr_number,
-                    comment_id=info.comment_id,
                     comment_body=info.comment_body or "",
                     delivery_id=delivery_id,
+                    reason=str(error),
                 )
             except _ACKNOWLEDGEMENT_ERRORS as acknowledgement_error:
                 logger.warning(
