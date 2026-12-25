@@ -48,7 +48,6 @@ from src.platform.github.command_comment_cleanup import (
     delete_acknowledged_command_comment,
     delete_acknowledged_command_comments,
     delete_stale_confirm_token_comments,
-    defer_command_comment_cleanup,
 )
 from src.domain.github.comment_object_id import (
     body_is_confirm_intent_comment,
@@ -718,7 +717,8 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
             report_all=_summary_uses_report_all(action),
         )
     cleanup_warnings: list[str] = []
-    if not defer_command_comment_cleanup(action):
+    # The webhook deleted the command comment of every other read run.
+    if event.get("pipeline_mutation_plan_first") is True:
         cleanup_warnings.extend(
             delete_acknowledged_command_comment(
                 client,
@@ -1374,12 +1374,16 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             "all",
             report_all=_summary_uses_report_all(action),
         )
-    cleanup_warnings = _delete_transient_status_comment(client, repo, pr, _resolve_run_id(event)) or []
+    cleanup_warnings: list[str] = []
+    # Only apply and destroy post a status comment.
     if action in {"apply", "destroy"}:
+        cleanup_warnings.extend(
+            _delete_transient_status_comment(client, repo, pr, _resolve_run_id(event)) or []
+        )
         cleanup_warnings.extend(
             _cleanup_terminal_mutation_comments(client, repo, pr, event)
         )
-    else:
+    elif event.get("pipeline_mutation_plan_first") is True:
         cleanup_warnings.extend(
             delete_acknowledged_command_comment(
                 client,

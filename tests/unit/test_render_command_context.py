@@ -518,7 +518,7 @@ def test_render_cleanup_failure_raises(monkeypatch):
     monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
 
     with pytest.raises(requests.RequestException, match="github delete failed"):
-        render.handler(_plan_event(), None)
+        render.handler(_plan_event(action="apply"), None)
 
 
 def test_terminal_mutation_cleanup_retries_then_raises(monkeypatch):
@@ -746,31 +746,6 @@ def test_read_only_pipeline_failure_does_not_delete_command_comments(monkeypatch
     assert deleted_batches == []
     assert single_deletes == []
     assert swept == []
-
-
-def test_render_cleanup_404_is_not_an_error(monkeypatch):
-    monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
-    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
-    monkeypatch.setattr(render, "get_github_token", lambda _: "token")
-    monkeypatch.setattr(render.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _: object()))
-    monkeypatch.setattr(render, "list_text_prefix", lambda *_: {})
-    monkeypatch.setattr(render, "_plan_artifact_metadata", lambda *_, **__: None)
-    monkeypatch.setattr(render.run_lock, "release", lambda *_, **__: None)
-    monkeypatch.setattr(render, "_delete_and_repost", lambda *_args, **_kwargs: 1)
-    monkeypatch.setattr(render, "_delete_generated_comment", lambda *_, **__: None)
-    monkeypatch.setattr(render, "_delete_transient_status_comment", lambda *_args: [])
-
-    class Client:
-        def delete_comment(self, *_args):
-            response = SimpleNamespace(status_code=404)
-            raise requests.HTTPError(response=response)
-
-    monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
-
-    result = render.handler(_plan_event(), None)
-
-    assert result["rendered"] is True
-    assert "comment_cleanup_warnings" not in result
 
 
 class _GitHub:

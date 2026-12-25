@@ -814,6 +814,7 @@ def test_render_final_cleanup_deletes_only_matching_run_status_after_delete_and_
     monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
     monkeypatch.setattr(render, "_delete_and_repost", _capture_delete_and_repost(upsert_order))
     render.handler({
+        "action": "apply",
         "webhook_info": webhook,
         "settings": {"ssm_openci_tf_github_token": _CLONE_TOKEN},
         "outcomes": [{"folder": "infra/a", "account_id": "123456789012", "execution_id": "run.abc.0", "succeeded": True}],
@@ -855,6 +856,7 @@ def test_render_config_error_cleanup_uses_derived_run_id(monkeypatch):
     monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
     monkeypatch.setattr(render, "_delete_and_repost", lambda *_args, **_kwargs: 1)
     render.handler({
+        "action": "apply",
         "webhook_info": webhook,
         "settings": {"ssm_openci_tf_github_token": _CLONE_TOKEN},
         "outcomes": [{"folder": "config", "status": "infrastructure_error", "error": "unknown folder"}],
@@ -893,6 +895,7 @@ def test_render_cleanup_failure_fails_loud(monkeypatch):
     monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
     with pytest.raises(RuntimeError, match="github delete failed"):
         render.handler({
+            "action": "apply",
             "webhook_info": webhook,
             "settings": {"ssm_openci_tf_github_token": _CLONE_TOKEN},
             "outcomes": [{"folder": "infra/a", "account_id": "123456789012", "execution_id": "run.abc.0", "succeeded": True}],
@@ -1004,10 +1007,9 @@ def test_render_repeated_run_replaces_generated_comments_at_bottom(monkeypatch):
     monkeypatch.setattr(render.run_lock, "release", lambda *_, **__: None)
     render.handler(final_event, None)
 
-    assert 1 not in session.store
+    assert session.store[1] == "tf plan infra/a"
     assert not session.patched
-    assert set(placeholder_ids).issubset(set(session.deleted))
-    assert 1 in session.deleted
+    assert sorted(session.deleted) == placeholder_ids
     final_generated = [cid for cid in session.store if cid != 1]
     assert len(final_generated) == 1
     tag_counts = {tag: 0 for tag in (folder_marker, summary_marker)}
