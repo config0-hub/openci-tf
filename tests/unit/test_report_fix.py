@@ -413,7 +413,7 @@ def test_render_repeated_delete_and_repost_replaces_comment_with_new_id():
                     {"id": cid, "body": body, "user": {"login": "openci-bot"}}
                     for cid, body in self.store.items()
                 ]
-            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: comments)
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: comments, links={})
 
     session = Session()
     client = GitHubClient("token")

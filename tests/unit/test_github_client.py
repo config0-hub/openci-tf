@@ -3,6 +3,8 @@
 """GitHub client helpers."""
 
 import io
+import json
+from typing import Any, Callable
 from unittest.mock import Mock, patch
 
 import pytest
@@ -10,7 +12,7 @@ import requests
 from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.response import HTTPResponse
 
-from src.platform.github.client import GitHubClient
+from src.platform.github.client import GITHUB_API, GitHubClient
 
 
 def _github_response(status: int, body: bytes) -> HTTPResponse:
@@ -45,6 +47,77 @@ def test_find_comments_by_body_substring_returns_author_logins():
         (1, "alice"),
         (2, "openci-bot"),
     ]
+
+
+def _page(items: list[dict[str, Any]], *, next_page: int | None = None) -> requests.Response:
+    """One page of a GitHub listing. Only a page that is not the last names a next one."""
+    response = requests.Response()
+    response.status_code = 200
+    response._content = json.dumps(items).encode()
+    if next_page is not None:
+        response.headers["Link"] = (
+            f'<{GITHUB_API}/listing?page={next_page}>; rel="next", '
+            f'<{GITHUB_API}/listing?page={next_page}>; rel="last"'
+        )
+    return response
+
+
+def _listed_item(number: int, state: str) -> dict[str, Any]:
+    return {
+        "id": number,
+        "body": f"comment {number}",
+        "user": {"id": 5, "login": "alice"},
+        "filename": f"{number}.tf",
+        "state": state,
+        "submitted_at": f"2026-01-01T00:00:{number:02d}Z",
+    }
+
+
+_FIRST = _listed_item(1, "CHANGES_REQUESTED")
+_SECOND = _listed_item(2, "APPROVED")
+_LISTINGS = [
+    pytest.param(
+        lambda client: client.find_comments_by_body_substring("org/repo", 7, "comment"),
+        [(1, "alice")],
+        [(1, "alice"), (2, "alice")],
+        id="comments",
+    ),
+    pytest.param(
+        lambda client: client.get_pr_changed_files("org/repo", 7),
+        [_FIRST],
+        [_FIRST, _SECOND],
+        id="changed-files",
+    ),
+    pytest.param(
+        lambda client: client.pr_has_approved_review("org/repo", 7),
+        False,
+        True,
+        id="reviews",
+    ),
+]
+
+
+@pytest.mark.parametrize(("read", "one_page", "_two_pages"), _LISTINGS)
+def test_one_page_without_next_makes_one_get(
+    read: Callable[[GitHubClient], Any], one_page: Any, _two_pages: Any
+):
+    client = GitHubClient("token")
+    client.session = Mock()
+    client.session.get.side_effect = [_page([_FIRST]), _page([])]
+    assert read(client) == one_page
+    assert client.session.get.call_count == 1
+
+
+@pytest.mark.parametrize(("read", "_one_page", "two_pages"), _LISTINGS)
+def test_two_pages_with_next_make_two_gets(
+    read: Callable[[GitHubClient], Any], _one_page: Any, two_pages: Any
+):
+    """The first page is short and still names a next one: its length does not end the listing."""
+    client = GitHubClient("token")
+    client.session = Mock()
+    client.session.get.side_effect = [_page([_FIRST], next_page=2), _page([_SECOND]), _page([])]
+    assert read(client) == two_pages
+    assert [call.kwargs["params"]["page"] for call in client.session.get.call_args_list] == [1, 2]
 
 
 def test_token_login_is_cached_per_client():

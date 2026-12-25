@@ -925,9 +925,9 @@ def test_render_repeated_run_replaces_generated_comments_at_bottom(monkeypatch):
         def get(self, url, params=None):
             page = (params or {}).get("page", 1)
             if page > 1:
-                return SimpleNamespace(raise_for_status=lambda: None, json=list)
+                return SimpleNamespace(raise_for_status=lambda: None, json=list, links={})
             comments = [{"id": cid, "body": body} for cid, body in sorted(self.store.items())]
-            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: comments)
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: comments, links={})
 
     session = Session()
     repo, pr = "org/repo", 7

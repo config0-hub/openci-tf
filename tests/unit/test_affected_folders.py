@@ -97,9 +97,15 @@ def test_changed_files_limit_fails_loud():
 
 
 class _Response:
-    def __init__(self, payload: list[dict[str, str]], error: Exception | None = None):
+    def __init__(
+        self,
+        payload: list[dict[str, str]],
+        error: Exception | None = None,
+        links: dict[str, dict[str, str]] | None = None,
+    ):
         self.payload = payload
         self.error = error
+        self.links = links or {}
 
     def raise_for_status(self) -> None:
         if self.error:
@@ -130,7 +136,10 @@ def _client_with_session(session: _Session) -> GitHubClient:
 def test_changed_files_pagination_fails_boundedly_at_cap():
     session = _Session(
         [
-            _Response([{"filename": "a.tf"}, {"filename": "b.tf"}]),
+            _Response(
+                [{"filename": "a.tf"}, {"filename": "b.tf"}],
+                links={"next": {"url": "https://api.github.test/files?page=2"}},
+            ),
             _Response([{"filename": "c.tf"}]),
         ]
     )

@@ -49,12 +49,12 @@ def test_render_repeated_folder_and_summary_delete_and_repost_gets_new_ids(monke
         def get(self, url, params=None):
             page = (params or {}).get("page", 1)
             if page > 1:
-                return SimpleNamespace(raise_for_status=lambda: None, json=lambda: [])
+                return SimpleNamespace(raise_for_status=lambda: None, json=lambda: [], links={})
             comments = [
                 {"id": cid, "body": body, "user": {"login": "openci-bot"}}
                 for cid, body in self.store.items()
             ]
-            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: comments)
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: comments, links={})
 
     from src.domain.github.comment_object_id import format_comment_object_marker
 

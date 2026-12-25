@@ -101,6 +101,8 @@ def test_codebuild_progress_replaces_only_bot_authored_status_marker(monkeypatch
     posted: list[str] = []
 
     class Response:
+        links: dict[str, dict[str, str]] = {}
+
         def __init__(self, payload, status_code=200):
             self._payload = payload
             self.status_code = status_code
