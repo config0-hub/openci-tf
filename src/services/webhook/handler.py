@@ -37,6 +37,7 @@ from src.platform.aws.ssm import get_github_token
 from src.platform.github.client import (
     GitHubClient,
     comment_url,
+    find_bot_comments,
     get_collaborator_permission,
     get_pull_request,
 )
@@ -102,28 +103,20 @@ def _with_delivery_marker(body: str, marker: str) -> str:
     return f"{body}\n\n{marker}"
 
 
-def _comment_id(comment: dict[str, str | int]) -> int:
-    comment_id = comment.get("id")
-    if type(comment_id) is not int:
-        raise ValueError("GitHub comment search returned no integer id")
-    return comment_id
-
-
 def _bot_comments_with_marker(
     client: GitHubClient,
     repo: str,
     pr_number: int,
     marker: str,
 ) -> list[int]:
-    bot_login = client.token_login()
     return [
-        _comment_id(comment)
-        for comment in client.find_comment_details_by_body_substring(
-            repo, pr_number, marker
+        comment["id"]
+        for comment in find_bot_comments(
+            client,
+            repo,
+            pr_number,
+            (marker, lambda body: body_has_trailing_hidden_marker(body, marker)),
         )
-        if comment.get("author_login") == bot_login
-        and isinstance(comment.get("body"), str)
-        and body_has_trailing_hidden_marker(str(comment.get("body")), marker)
     ]
 
 
@@ -143,6 +136,11 @@ def _parse_github_timestamp(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
+def _is_transient_help(body: str) -> bool:
+    classification = classify_comment_body(body)
+    return classification is not None and classification.kind == "transient-help"
+
+
 def _delete_expired_transient_help_comments(
     client: GitHubClient,
     repo: str,
@@ -150,21 +148,14 @@ def _delete_expired_transient_help_comments(
     *,
     now: datetime | None = None,
 ) -> None:
-    bot_login = client.token_login()
     cutoff = (now or datetime.now(timezone.utc)) - timedelta(
         seconds=_UNSUPPORTED_REJECTION_SLEEP_SECONDS
     )
-    for comment in client.find_comment_details_by_body_substring(
-        repo, pr_number, _TRANSIENT_HELP_MARKER_PREFIX
+    for comment in find_bot_comments(
+        client, repo, pr_number, (_TRANSIENT_HELP_MARKER_PREFIX, _is_transient_help)
     ):
-        body = comment.get("body")
-        classification = classify_comment_body(body if isinstance(body, str) else "")
-        if comment.get("author_login") != bot_login:
-            continue
-        if classification is None or classification.kind != "transient-help":
-            continue
         if _parse_github_timestamp(str(comment.get("created_at") or "")) <= cutoff:
-            delete_acknowledged_command_comment(client, repo, _comment_id(comment))
+            delete_acknowledged_command_comment(client, repo, comment["id"])
 
 
 def _record_audit_and_maybe_delete_command(

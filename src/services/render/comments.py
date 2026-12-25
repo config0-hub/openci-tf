@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable, cast
+from typing import Any, Callable
 
 import requests
 
@@ -26,7 +26,7 @@ from src.domain.github.comment_object_id import (
     legacy_opaque_tag,
     legacy_summary_suffix,
 )
-from src.platform.github.client import GitHubClient, comment_url
+from src.platform.github.client import GitHubClient, comment_url, find_bot_comments
 from src.platform.github.command_comment_cleanup import delete_acknowledged_command_comment
 
 
@@ -185,63 +185,16 @@ def _with_cleanup_warnings(result: dict[str, Any], warnings: list[str]) -> dict[
     return result
 
 
-_CommentDetailSearch = Callable[[str, int, str], list[dict[str, str | int]]]
-_BodySubstringSearch = Callable[[str, int, str], list[tuple[int, str]]]
-
-
-def _candidate_comment_details(
-    client: GitHubClient, repo: str, pr: int, needle: str
-) -> list[dict[str, str | int]]:
-    detail_search = getattr(client, "find_comment_details_by_body_substring", None)
-    if callable(detail_search):
-        return list(cast(_CommentDetailSearch, detail_search)(repo, pr, needle))
-    body_search = getattr(client, "find_comments_by_body_substring", None)
-    get_body = getattr(client, "get_comment_body", None)
-    if not callable(body_search) or not callable(get_body):
-        return []
-    details: list[dict[str, str | int]] = []
-    for comment_id, author_login in cast(_BodySubstringSearch, body_search)(
-        repo, pr, needle
-    ):
-        if type(comment_id) is not int:
-            raise ValueError("GitHub comment search returned no integer id")
-        body = get_body(repo, comment_id)
-        details.append(
-            {
-                "id": comment_id,
-                "author_login": author_login if isinstance(author_login, str) else "",
-                "body": body if isinstance(body, str) else "",
-            }
-        )
-    return details
-
-
 def _bot_authored_comment_ids(
     client: GitHubClient,
     repo: str,
     pr: int,
-    needle: str,
-    *,
-    body_matches: Any,
+    *rules: tuple[str, Callable[[str], bool]],
 ) -> list[int]:
-    token_login = getattr(client, "token_login", None)
-    if not callable(token_login):
+    # Some test fakes only post and delete. There is no bot login to look for.
+    if not callable(getattr(client, "token_login", None)):
         return []
-    bot_login = token_login()
-    if not bot_login:
-        return []
-    ids: list[int] = []
-    for comment in _candidate_comment_details(client, repo, pr, needle):
-        if comment.get("author_login") != bot_login:
-            continue
-        body = comment.get("body")
-        if not isinstance(body, str) or not body_matches(body):
-            continue
-        comment_id = comment.get("id")
-        if type(comment_id) is not int:
-            raise ValueError("GitHub comment search returned no integer id")
-        ids.append(comment_id)
-    return ids
+    return [comment["id"] for comment in find_bot_comments(client, repo, pr, *rules)]
 
 
 def _delete_and_repost_unmanaged(
@@ -252,8 +205,7 @@ def _delete_and_repost_unmanaged(
         client,
         repo,
         pr,
-        tag,
-        body_matches=lambda body: body_has_legacy_opaque_tag(body, tag),
+        (tag, lambda body: body_has_legacy_opaque_tag(body, tag)),
     ):
         client.delete_comment(repo, comment_id)
     return client.create_comment(repo, pr, bound_comment(body, suffix=f"\n\n#{tag}"))
@@ -295,16 +247,8 @@ def _delete_managed_comment(
         client,
         repo,
         pr,
-        legacy_tag,
-        body_matches=lambda body: body_has_legacy_opaque_tag(body, legacy_tag),
-    ):
-        client.delete_comment(repo, comment_id)
-    for comment_id in _bot_authored_comment_ids(
-        client,
-        repo,
-        pr,
-        marker,
-        body_matches=lambda body: body_has_trailing_managed_marker(body, marker),
+        (legacy_tag, lambda body: body_has_legacy_opaque_tag(body, legacy_tag)),
+        (marker, lambda body: body_has_trailing_managed_marker(body, marker)),
     ):
         client.delete_comment(repo, comment_id)
 
@@ -397,8 +341,7 @@ def _delete_transient_status_comment(
         client,
         repo,
         pr,
-        prefix,
-        body_matches=lambda body: body_has_status_comment_marker_prefix(body, prefix),
+        (prefix, lambda body: body_has_status_comment_marker_prefix(body, prefix)),
     ):
         delete_acknowledged_command_comment(client, repo, comment_id)
     return []

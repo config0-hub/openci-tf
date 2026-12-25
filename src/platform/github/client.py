@@ -4,8 +4,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from typing import Any
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -127,22 +128,36 @@ class GitHubClient:
         """Find PR comment details for comments whose body contains ``needle``."""
         if not needle:
             return []
+        return [
+            comment
+            for comment in self._issue_comments(repo, pr_number)
+            if needle in comment["body"]
+        ]
+
+    def bot_comments(
+        self, repo: str, pr_number: int, matches: Callable[[str], bool]
+    ) -> list[dict[str, Any]]:
+        """Return the PR comments of the token owner whose body ``matches``, from one listing."""
+        bot_login = self.token_login()
+        return [
+            comment
+            for comment in self._issue_comments(repo, pr_number)
+            if comment["author_login"] == bot_login and matches(comment["body"])
+        ]
+
+    def _issue_comments(self, repo: str, pr_number: int) -> Iterator[dict[str, Any]]:
+        """Yield ``id``, ``author_login``, ``body`` and ``created_at`` of every PR comment."""
         url = f"{GITHUB_API}/repos/{repo}/issues/{pr_number}/comments"
-        matches: list[dict[str, str | int]] = []
         for comments in self._pages(url):
             for comment in comments:
-                if needle in comment.get("body", ""):
-                    login = (comment.get("user") or {}).get("login")
-                    created_at = comment.get("created_at")
-                    matches.append(
-                        {
-                            "id": comment["id"],
-                            "author_login": login if isinstance(login, str) else "",
-                            "body": comment.get("body", ""),
-                            "created_at": created_at if isinstance(created_at, str) else "",
-                        }
-                    )
-        return matches
+                login = (comment.get("user") or {}).get("login")
+                created_at = comment.get("created_at")
+                yield {
+                    "id": comment["id"],
+                    "author_login": login if isinstance(login, str) else "",
+                    "body": comment.get("body", ""),
+                    "created_at": created_at if isinstance(created_at, str) else "",
+                }
 
     def get_pr_changed_files(
         self,
@@ -203,6 +218,64 @@ class GitHubClient:
                 if previous is None or submitted_at >= previous[0]:
                     latest_by_user[user_id] = (submitted_at, state)
         return any(state == "APPROVED" for _, state in latest_by_user.values())
+
+
+def find_bot_comments(
+    client: GitHubClient,
+    repo: str,
+    pr_number: int,
+    *rules: tuple[str, Callable[[str], bool]],
+) -> list[dict[str, Any]]:
+    """Return the PR comments of the token owner that fit a rule, each comment once.
+
+    A rule is a text that the body must hold and a check that the body must pass. An
+    empty text finds nothing. The result has the matches of the first rule first, and
+    the matches of one rule in list order.
+    """
+
+    def fits(rule: tuple[str, Callable[[str], bool]], body: str) -> bool:
+        needle, check = rule
+        return bool(needle) and needle in body and check(body)
+
+    lookup = getattr(client, "bot_comments", None)
+    if callable(lookup):
+        candidates = lookup(
+            repo, pr_number, lambda body: any(fits(rule, body) for rule in rules)
+        )
+    else:
+        bot_login = client.token_login()
+        candidates = [
+            comment
+            for needle, _check in rules
+            for comment in _search_comments(client, repo, pr_number, needle)
+            if comment["author_login"] == bot_login
+        ]
+    found: dict[int, dict[str, Any]] = {}
+    for rule in rules:
+        for comment in candidates:
+            if not fits(rule, comment["body"]):
+                continue
+            if type(comment["id"]) is not int:
+                raise ValueError("GitHub comment search returned no integer id")
+            found.setdefault(comment["id"], comment)
+    return list(found.values())
+
+
+def _search_comments(
+    client: GitHubClient, repo: str, pr_number: int, needle: str
+) -> list[dict[str, Any]]:
+    """Search one text with a client that has no ``bot_comments``: only test fakes do this."""
+    detail_search = getattr(client, "find_comment_details_by_body_substring", None)
+    if callable(detail_search):
+        return list(detail_search(repo, pr_number, needle))
+    body_search = getattr(client, "find_comments_by_body_substring", None)
+    get_body = getattr(client, "get_comment_body", None)
+    if not callable(body_search) or not callable(get_body):
+        return []
+    return [
+        {"id": comment_id, "author_login": author_login, "body": get_body(repo, comment_id) or ""}
+        for comment_id, author_login in body_search(repo, pr_number, needle)
+    ]
 
 
 def get_pull_request(pr_api_url: str, token: str) -> dict:

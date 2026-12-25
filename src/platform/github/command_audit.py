@@ -24,7 +24,7 @@ from src.domain.formatters.command_audit import (
     update_audit_row_status,
 )
 from src.platform.aws import audit_lock
-from src.platform.github.client import GitHubClient
+from src.platform.github.client import GitHubClient, find_bot_comments
 
 # Lock contention retries: sleeps sum to roughly five seconds before giving up.
 _LOCK_RETRY_SLEEPS = (0.25, 0.5, 1.0, 1.5, 2.0)
@@ -105,47 +105,15 @@ def _acquire_with_backoff(lock_table: Any, repo: str, pr_number: int, holder: st
     raise LockHeldError(f"audit lock held for {repo}#{pr_number}")
 
 
-def _comment_details_by_body_substring(
-    client: GitHubClient, repo: str, pr_number: int, marker: str
-) -> list[dict[str, str | int]]:
-    detail_search = getattr(client, "find_comment_details_by_body_substring", None)
-    if callable(detail_search):
-        return list(detail_search(repo, pr_number, marker))
-    body_search = getattr(client, "find_comments_by_body_substring", None)
-    get_body = getattr(client, "get_comment_body", None)
-    if not callable(body_search) or not callable(get_body):
-        return []
-    details: list[dict[str, str | int]] = []
-    for comment_id, author_login in body_search(repo, pr_number, marker):
-        if type(comment_id) is not int:
-            raise ValueError("GitHub comment search returned no integer id")
-        body = get_body(repo, comment_id)
-        details.append(
-            {
-                "id": comment_id,
-                "author_login": author_login if isinstance(author_login, str) else "",
-                "body": body if isinstance(body, str) else "",
-            }
-        )
-    return details
-
-
 def _bot_authored_marker_ids(
     client: GitHubClient, repo: str, pr_number: int, marker: str
 ) -> list[int]:
-    bot_login = client.token_login()
-    ids: set[int] = set()
-    for comment in _comment_details_by_body_substring(client, repo, pr_number, marker):
-        if comment.get("author_login") != bot_login:
-            continue
-        body = comment.get("body")
-        if not isinstance(body, str) or not is_commands_run_audit_comment(body):
-            continue
-        comment_id = comment.get("id")
-        if type(comment_id) is not int:
-            raise ValueError("GitHub comment search returned no integer id")
-        ids.add(comment_id)
-    return sorted(ids)
+    return sorted(
+        comment["id"]
+        for comment in find_bot_comments(
+            client, repo, pr_number, (marker, is_commands_run_audit_comment)
+        )
+    )
 
 
 def _record_locked(

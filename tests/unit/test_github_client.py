@@ -201,7 +201,7 @@ def _delete_managed(client: GitHubClient) -> None:
 
 @pytest.mark.parametrize(
     ("count", "deleted", "listing_gets"),
-    [(0, [], 2), (99, [99], 2), (100, [100], 2), (101, [101], 4)],
+    [(0, [], 1), (99, [99], 1), (100, [100], 1), (101, [101], 2)],
 )
 def test_bot_comment_lookup_at_0_99_100_and_101_comments(
     count: int, deleted: list[int], listing_gets: int
@@ -231,7 +231,7 @@ def test_comment_with_both_markers_is_deleted_once():
     _delete_managed(pull_request.client())
 
     assert pull_request.deleted == [100, 99]
-    assert pull_request.listing_gets() == 2
+    assert pull_request.listing_gets() == 1
 
 
 @pytest.mark.parametrize(

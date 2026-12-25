@@ -8,7 +8,7 @@ from collections.abc import Callable
 
 import requests
 
-from src.platform.github.client import GitHubClient
+from src.platform.github.client import GitHubClient, find_bot_comments
 
 
 def delete_acknowledged_command_comment(
@@ -65,19 +65,11 @@ def delete_stale_confirm_token_comments(
         raise ValueError("stale confirm token cleanup requires a structural body predicate")
     excluded = exclude_comment_ids or set()
     needle = f"confirm {token.strip()}"
-    bot_login = client.token_login()
     warnings: list[str] = []
-    for comment in client.find_comment_details_by_body_substring(repo, pr_number, needle):
-        comment_id = comment["id"]
-        author_login = comment["author_login"]
-        body = comment["body"]
-        if not isinstance(comment_id, int) or comment_id in excluded:
+    for comment in find_bot_comments(client, repo, pr_number, (needle, should_delete_body)):
+        if comment["id"] in excluded:
             continue
-        if author_login != bot_login or not isinstance(body, str):
-            continue
-        if not should_delete_body(body):
-            continue
-        warnings.extend(delete_acknowledged_command_comment(client, repo, comment_id))
+        warnings.extend(delete_acknowledged_command_comment(client, repo, comment["id"]))
     return warnings
 
 

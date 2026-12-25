@@ -20,7 +20,7 @@ from src.domain.formatters.artifacts import (
 )
 from src.platform.aws.run_registry import get_run
 from src.platform.aws.ssm import get_github_token
-from src.platform.github.client import GitHubClient, comment_url
+from src.platform.github.client import GitHubClient, comment_url, find_bot_comments
 
 
 def _notification_pr(notification_target: object) -> tuple[str, int] | None:
@@ -98,14 +98,8 @@ def _replace_bot_progress_comment(
     marker: str,
 ) -> int:
     """Delete only bot-authored progress comments that carry the run marker."""
-    bot_login = client.token_login()
-    for comment_id, author_login in client.find_comments_by_body_substring(
-        repo_name,
-        pr_number,
-        marker,
-    ):
-        if author_login == bot_login:
-            client.delete_comment(repo_name, comment_id)
+    for comment in find_bot_comments(client, repo_name, pr_number, (marker, lambda _body: True)):
+        client.delete_comment(repo_name, comment["id"])
     return client.create_comment(repo_name, pr_number, body)
 
 
