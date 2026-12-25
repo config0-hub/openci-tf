@@ -44,7 +44,6 @@ class CredentialRetry:
         manifest_event["submitted_at"] = self.submitted_at
         manifest_event["credential_expired"] = True
         manifest_event["failure_reason"] = "credential expired before retry"
-        manifest_event["registry_only"] = True
         if self.exec_id is not None:
             manifest_event["exec_id"] = self.exec_id
         return manifest_event

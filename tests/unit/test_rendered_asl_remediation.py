@@ -564,7 +564,6 @@ def test_typed_safe_credential_retry_preserves_inputs_without_mutation_pins():
         )
         manifest_event = retry.manifest_event()
         resubmit = retry.resubmit_state()
-        assert manifest_event["registry_only"] is True
         assert manifest_event["credential_expired"] is True
         assert resubmit["attempt"] == 1
         assert resubmit["git_url"] == base_state["git_url"]
@@ -618,7 +617,6 @@ def test_credential_retry_registry_only_skips_canonical_manifest_before_attempt_
         "submitted_at": 1_700_000_000.0,
         "credential_expired": True,
         "failure_reason": "credential expired before retry",
-        "registry_only": True,
         "result": {"attempt": 0, "exec_id": exec_id_attempt0},
     }
     resubmit = persist_retry_attempt.handler(
