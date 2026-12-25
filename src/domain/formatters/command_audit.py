@@ -115,7 +115,13 @@ def _usage_fragments() -> list[str]:
             ]
         )
     if "destroy" in verbs:
-        fragments.append("`tf destroy <folder-or-csv>`")
+        fragments.extend(
+            [
+                "`tf destroy <folder>`",
+                "`tf destroy pipeline <name>`",
+                "`tf destroy pipeline <name> step <n>`",
+            ]
+        )
     return fragments
 
 
