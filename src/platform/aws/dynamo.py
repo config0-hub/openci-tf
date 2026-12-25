@@ -4,17 +4,14 @@
 from __future__ import annotations
 
 import os
-from typing import Any
-
-import boto3
 
 from src.core.models import RepoSettings
+from src.platform.aws.dynamo_resource import dynamodb_resource
 from src.platform.aws.ssm import get_parameter
 
 
 def _table(table_name: str):
-    resource: Any = boto3.resource("dynamodb")
-    return resource.Table(table_name)
+    return dynamodb_resource().Table(table_name)
 
 
 def get_repo_settings(

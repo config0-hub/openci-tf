@@ -9,6 +9,7 @@ import math
 import os
 import time
 import uuid
+from functools import lru_cache
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -34,8 +35,23 @@ _CODEBUILD_PAYLOAD_FIELDS = (
 )
 
 
+@lru_cache(maxsize=1)
+def _lambda_client():
+    return boto3.client("lambda")
+
+
+@lru_cache(maxsize=1)
+def _codebuild_client():
+    return boto3.client("codebuild")
+
+
+@lru_cache(maxsize=1)
+def _stepfunctions_client():
+    return boto3.client("stepfunctions")
+
+
 def invoke_init_job(function_name: str, payload: dict) -> dict:
-    response = boto3.client("lambda").invoke(FunctionName=function_name, InvocationType="RequestResponse", Payload=json.dumps(payload).encode())
+    response = _lambda_client().invoke(FunctionName=function_name, InvocationType="RequestResponse", Payload=json.dumps(payload).encode())
     raw = response["Payload"].read()
     try:
         ack = json.loads(raw)
@@ -60,7 +76,7 @@ def resolve_codebuild_build_id(
     """Locate the real CodeBuild build ID for one engine submission via TRIGGER_ID."""
     if not project_name or not trigger_id:
         return None
-    client = boto3.client("codebuild")
+    client = _codebuild_client()
     for _ in range(max_attempts):
         next_token: str | None = None
         for _ in range(max_pages):
@@ -145,7 +161,7 @@ def start_codebuild_execution(state_machine_arn: str, payload: dict) -> dict:
         raise EngineAckError("codebuild submission requires trigger_id")
     sfn_input = _codebuild_sfn_input(payload)
     execution_name = trigger_id[:80] if trigger_id else uuid.uuid4().hex[:80]
-    response = boto3.client("stepfunctions").start_execution(
+    response = _stepfunctions_client().start_execution(
         stateMachineArn=state_machine_arn,
         name=execution_name,
         input=json.dumps(sfn_input),

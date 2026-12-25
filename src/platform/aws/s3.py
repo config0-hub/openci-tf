@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import json
+from functools import lru_cache
 from typing import Any
 
 import boto3
@@ -73,6 +74,7 @@ def _decode_checksum_sha256(value: Any) -> str | None:
     return None
 
 
+@lru_cache(maxsize=1)
 def s3_client():
     """Return an S3 client that retries throttling with the shared policy."""
     return boto3.client("s3", config=_S3_RETRY_CONFIG)
@@ -106,6 +108,7 @@ _PRESIGN_CONFIG = Config(
 )
 
 
+@lru_cache(maxsize=1)
 def _presign_client():
     return boto3.client("s3", config=_PRESIGN_CONFIG)
 
