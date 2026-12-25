@@ -27,7 +27,12 @@ from src.domain.github.comment_object_id import (
     legacy_opaque_tag,
 )
 from src.platform.github import command_audit
-from src.platform.github.client import GITHUB_API, GitHubClient
+from src.platform.github.client import (
+    GITHUB_API,
+    GitHubClient,
+    get_collaborator_permission,
+    get_pull_request,
+)
 from src.platform.github.command_comment_cleanup import (
     delete_stale_confirm_token_comments,
 )
@@ -381,6 +386,68 @@ def test_create_comment_retries_a_502_and_returns_the_comment_id():
     with patch.object(HTTPConnectionPool, "_make_request", side_effect=answers) as make_request:
         comment_id = client.create_comment("org/repo", 56, "apply intent")
     assert comment_id == 4242
+    assert make_request.call_count == 2
+
+
+_PR_URL = f"{GITHUB_API}/repos/org/repo/pulls/7"
+
+
+def _answer_reads(monkeypatch, status: int, body: bytes) -> Mock:
+    """Give every attempt of a read the same answer, without the wait between attempts."""
+    monkeypatch.setattr("urllib3.util.retry.time.sleep", lambda _seconds: None)
+    make_request = Mock(side_effect=lambda *_args, **_kwargs: _github_response(status, body))
+    monkeypatch.setattr(HTTPConnectionPool, "_make_request", make_request)
+    return make_request
+
+
+def _assert_same_request(make_request: Mock, path: str) -> None:
+    """The headers and the 10 s limit of one read."""
+    make_request.assert_called_once()
+    request = make_request.call_args
+    assert request.args[1:3] == ("GET", path)
+    assert request.kwargs["headers"]["Authorization"] == "token secret"
+    assert request.kwargs["headers"]["Accept"] == "application/vnd.github.v3+json"
+    assert request.kwargs["timeout"].connect_timeout == 10
+    assert request.kwargs["timeout"].read_timeout == 10
+
+
+@pytest.mark.parametrize("status", [200, 403, 404, 502])
+def test_pr_read_statuses(monkeypatch, status: int):
+    make_request = _answer_reads(monkeypatch, status, b'{"state": "open"}')
+    if status == 200:
+        assert get_pull_request(_PR_URL, "secret") == {"state": "open"}
+        _assert_same_request(make_request, "/repos/org/repo/pulls/7")
+        return
+    with pytest.raises(requests.RequestException) as raised:
+        get_pull_request(_PR_URL, "secret")
+    # The webhook answers a tf command on an unreadable PR like one on a closed PR.
+    unreadable = status in {403, 404}
+    assert webhook._is_unreadable_pr_error(raised.value) is unreadable
+    if unreadable:
+        assert raised.value.response is not None
+        assert raised.value.response.status_code == status
+        assert make_request.call_count == 1
+
+
+@pytest.mark.parametrize("status", [200, 403, 404, 502])
+def test_permission_read_statuses(monkeypatch, status: int):
+    make_request = _answer_reads(monkeypatch, status, b'{"permission": "write"}')
+    if status in {200, 404}:
+        expected = "write" if status == 200 else "none"
+        assert get_collaborator_permission("org/repo", "alice", "secret") == expected
+        _assert_same_request(make_request, "/repos/org/repo/collaborators/alice/permission")
+        return
+    with pytest.raises(requests.RequestException):
+        get_collaborator_permission("org/repo", "alice", "secret")
+
+
+def test_pr_read_retries_502_then_returns_the_pr():
+    answers = [
+        _github_response(502, b'{"message": "Bad Gateway"}'),
+        _github_response(200, b'{"state": "open"}'),
+    ]
+    with patch.object(HTTPConnectionPool, "_make_request", side_effect=answers) as make_request:
+        assert get_pull_request(_PR_URL, "secret") == {"state": "open"}
     assert make_request.call_count == 2
 
 
