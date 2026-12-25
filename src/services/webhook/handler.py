@@ -307,9 +307,19 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         # A 403/404 on the PR itself is unreadable state for a tf command: it is
         # acknowledged like a closed PR below. Anything else stays a 502.
         if not _is_unreadable_pr_error(error) or info.event_type != "issue_comment" or not info.pr_number:
+            logger.warning(
+                "failed to read the pull request for pr %s: %s",
+                info.pr_number,
+                error,
+            )
             return _response(502, {"error": "Unable to pin pull request head"})
         pr_unreadable = True
-    except (BotoCoreError, ClientError):
+    except (BotoCoreError, ClientError) as error:
+        logger.warning(
+            "failed to read the GitHub token for pr %s: %s",
+            info.pr_number,
+            error,
+        )
         return _response(502, {"error": "Unable to pin pull request head"})
     if info.pr_number and not pr_unreadable and (not info.commit_hash or not info.head_repo_name or not info.base_repo_name):
         return _response(422, {"error": "Missing pull request head"})
@@ -319,7 +329,12 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         return _response(403, {"error": "Fork pull requests are refused"})
     try:
         permission = get_collaborator_permission(settings.repo_name, info.username, token)
-    except requests.RequestException:
+    except requests.RequestException as error:
+        logger.warning(
+            "failed to read the actor permission for pr %s: %s",
+            info.pr_number,
+            error,
+        )
         return _response(403, {"error": "Actor permission denied"})
     if not can_trigger(permission):
         return _response(403, {"error": "Actor permission denied"})
@@ -496,6 +511,11 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             latest_pr_open = _pr_payload_is_open_unmerged(latest_pr)
         except requests.RequestException as error:
             if not _is_unreadable_pr_error(error):
+                logger.warning(
+                    "failed to read the pull request again after the audit for pr %s: %s",
+                    info.pr_number,
+                    error,
+                )
                 return _response(502, {"error": "Unable to pin pull request head"})
             latest_pr_open = False
         if not latest_pr_open:
@@ -552,6 +572,21 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                 return _response(502, {"error": "Unable to record command audit"})
     try:
         run_id, created = start_run_from_request(request)
-    except OrchestrationError:
+    except OrchestrationError as error:
+        logger.warning(
+            "failed to start run for pr %s: %s",
+            info.pr_number,
+            error.__cause__ or error,
+        )
         return _response(502, {"error": "Unable to start run"})
+    logger.info(
+        "accepted GitHub delivery %s",
+        delivery_id,
+        extra={
+            "run_id": run_id,
+            "trigger_id": info.trigger_id,
+            "repo": settings.repo_name,
+            "action": action,
+        },
+    )
     return _response(200, {"message": "Accepted", "run_id": run_id, "created": created})
