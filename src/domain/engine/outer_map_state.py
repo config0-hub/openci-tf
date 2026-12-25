@@ -358,11 +358,9 @@ def validate_outer_resolve_result(result: dict[str, Any]) -> None:
     map_shared = result.get("map_shared") if isinstance(result.get("map_shared"), dict) else None
     if isinstance(map_items, list) and map_items:
         for shape in ("success", "failure", "malformed", "task-catch", "map-catch"):
-            validate_outer_transition_sequence(
-                validate_output=result,
-                placeholder_result={"placeholder_rendered": True},
-                outcomes=_project_production_outcomes(map_items, shape=shape, map_shared=map_shared),
-            )
+            outcomes = _project_production_outcomes(map_items, shape=shape, map_shared=map_shared)
+            post_map = apply_map_outcomes_transition(result, outcomes)
+            assert_outer_state_within_budget(render_pr_input_state(post_map), stage="render-pr-input")
 
 
 def build_compact_resolve_result(
