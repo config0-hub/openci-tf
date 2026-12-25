@@ -280,13 +280,13 @@ def _search_comments(
 
 def get_pull_request(pr_api_url: str, token: str) -> dict:
     """Fetch one PR document for immutable SHA and fork checks."""
-    response = requests.get(pr_api_url, headers={"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}, timeout=10)
+    response = GitHubClient(token).session.get(pr_api_url, timeout=10)
     response.raise_for_status()
     return response.json()
 
 def get_collaborator_permission(repo: str, username: str, token: str) -> str:
     """Return GitHub's raw permission level; callers own the policy."""
-    response = requests.get(f"{GITHUB_API}/repos/{repo}/collaborators/{username}/permission", headers={"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}, timeout=10)
+    response = GitHubClient(token).session.get(f"{GITHUB_API}/repos/{repo}/collaborators/{username}/permission", timeout=10)
     if response.status_code == 404: return "none"
     response.raise_for_status()
     return str(response.json().get("permission", "none"))
