@@ -15,10 +15,8 @@ Every `tf` comment is first written to one durable audit comment per PR
 `not supported` rows keyed by GitHub delivery id, 200 rows and 60,000
 characters at most, confirm tokens redacted). The write is serialized by a
 60 second per-PR lock in the locks table, and an accepted row that cannot be
-written stops the run with `502`. An invalid command gets a help comment with
-the reason. It stays until the next comment that starts with `tf`, valid or not,
-from a user who may run commands; that comment removes help older than 10
-seconds. The user's invalid comment is not deleted. Closed, merged, or
+written stops the run with `502`. Invalid syntax gets a transient help comment
+that is deleted with the user's comment after 10 seconds; closed, merged, or
 unreadable (403/404) pull requests get a short ignore comment. Read-lane user
 comments are deleted once acknowledged; apply/destroy request, intent, and
 confirmation comments are deleted only by the terminal render, and stale token

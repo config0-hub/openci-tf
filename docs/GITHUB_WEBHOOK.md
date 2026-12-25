@@ -71,12 +71,10 @@ the webhook returns `502` and starts no run.
 ## Rejected commands and closed or unreadable pull requests
 
 A `tf` comment with invalid syntax or invalid run-request fields gets a `not
-supported` row and a help comment with the accepted forms and the reason. The
-response is `200 {"reason": "invalid_command"}`. The help comment stays until the
-next comment that starts with `tf`, valid or not, from a user who may run
-commands; that comment removes help older than 10 seconds. The user's invalid
-comment is not deleted. If the audit row or help comment cannot be written, the
-webhook returns `502` and starts no run.
+supported` row and a transient help comment listing the accepted forms. After 10
+seconds the help comment and the user's comment are deleted; the response is
+`200 {"reason": "invalid_command"}`. If the audit row or help comment cannot be
+written, the webhook returns `502`, deletes nothing, and starts no run.
 
 A `tf` comment on a closed or merged pull request, on a pull request whose state
 is missing, or on one GitHub answers with `403` or `404` gets a `not supported`
@@ -87,9 +85,9 @@ no run. Other GitHub or SSM errors while reading the pull request return `502`.
 
 ## Command comment cleanup
 
-For accepted read-lane commands the user's comment is deleted right after the
-audit row exists. For `apply` and `destroy` the request, intent, and
-confirmation comments stay on the PR until the terminal apply/destroy comment is posted; the render
+For read-lane commands the user's comment is deleted right after the audit row
+exists. For `apply` and `destroy` the request, intent, and confirmation comments
+stay on the PR until the terminal apply/destroy comment is posted; the render
 handler then deletes those exact comment ids and sweeps only bot-authored
 comments that still contain the spent `confirm <token>`. Human comments are
 never deleted by content match. Status comments include a command context block
