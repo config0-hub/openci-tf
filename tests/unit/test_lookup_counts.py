@@ -33,7 +33,11 @@ from src.domain.engine.manifest import (
     _canonical_manifest_digest,
     build_manifest,
 )
-from src.domain.intent.plan_lookup import PlanLookupResult, find_newest_fresh_plan_run
+from src.domain.intent.plan_lookup import (
+    PlanLookupResult,
+    _plan_superseded,
+    find_newest_fresh_plan_run,
+)
 from src.platform.aws.run_registry.keys import folder_summary_sk
 from src.platform.aws.s3 import get_object_bytes, head_object
 from src.platform.github.client import GitHubClient
@@ -515,17 +519,7 @@ def test_clone_walks_per_request_kind(
     assert searches.count(".openci_tf/config.yaml") == walks
 
 
-@pytest.mark.parametrize(
-    ("newer_at", "stale", "queries"),
-    [
-        pytest.param(3, True, 1, id="newer-on-page-1"),
-        pytest.param(27, True, 2, id="newer-on-page-2"),
-        pytest.param(None, False, 4, id="absent"),
-    ],
-)
-def test_supersession_scan_pages(
-    world: _World, newer_at: int | None, stale: bool, queries: int
-) -> None:
+def _store_100_runs(world: _World, newer_at: int | None = None) -> None:
     """100 runs on 4 pages, newest first. The plan is the 31st, on page 2."""
     world.add_plan(["infra/a"])
     for position in range(100):
@@ -540,6 +534,20 @@ def test_supersession_scan_pages(
         )
     assert [run["run_id"] for run in world.runs].index(_PLAN_RUN) == 30
 
+
+@pytest.mark.parametrize(
+    ("newer_at", "stale", "queries"),
+    [
+        pytest.param(3, True, 1, id="newer-on-page-1"),
+        pytest.param(27, True, 2, id="newer-on-page-2"),
+        pytest.param(None, False, 4, id="absent"),
+    ],
+)
+def test_supersession_scan_pages(
+    world: _World, newer_at: int | None, stale: bool, queries: int
+) -> None:
+    _store_100_runs(world, newer_at)
+
     result = _newest_plan()
 
     assert result.stale is stale
@@ -550,6 +558,35 @@ def test_supersession_scan_pages(
         assert result.match["run_id"] == _PLAN_RUN
         assert result.match["created_at"] == _PLAN_CREATED_AT
     assert world.run_list_queries == queries
+
+
+def test_supersession_scan_goes_on_past_a_run_without_a_creation_time(world: _World) -> None:
+    _store_100_runs(world)
+    for run in world.runs:
+        if run["run_id"] != _PLAN_RUN:
+            del run["created_at"]
+
+    result = _newest_plan()
+
+    assert result.match is not None and result.match["run_id"] == _PLAN_RUN
+    assert world.run_list_queries == 4
+
+
+def test_supersession_scan_with_rules_reads_every_page(world: _World) -> None:
+    _store_100_runs(world)
+
+    superseded = _plan_superseded(
+        trigger_id="trigger-1",
+        pr_number=_PR,
+        folder="infra/a",
+        plan_run_id=_PLAN_RUN,
+        commit_hash=_COMMIT,
+        required_plan_action="plan",
+        checked=True,
+    )
+
+    assert superseded is False
+    assert world.run_list_queries == 4
 
 
 def test_one_plan_lookup_reads_the_run_once_and_sends_no_head(world: _World) -> None:
