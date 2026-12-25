@@ -4,17 +4,49 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from src.domain.engine.artifact_paths import artifact_names, build_folder_artifact_keys_for_run
+from src.domain.formatters.artifacts import (
+    folder_comment,
+    pipeline_plan_preview_comment,
+    summary,
+)
+from src.platform.aws import s3
 from src.services.render import artifact_access
 from src.services.render import handler as render
 
 _FOLDER = "infra/a"
 _RUN_ID = "1787000000000.abc12345"
 _SOURCE_RUN_ID = "1786000000000.7e34ddd6"
+
+# What a run of ``tf plan`` leaves under the folder prefix.
+_PLAN_ARTIFACTS = {
+    "init.out": "Terraform has been successfully initialized!",
+    "validate.out": "Success! The configuration is valid.",
+    "tf/plan.out": "Plan: 1 to add, 0 to change, 0 to destroy",
+    "drift.json": '{"drift":true}',
+    "tfsec.json": '{"results":[]}',
+    "tfsec.output": "No problems detected!",
+    "infracost.json": '{"totalMonthlyCost":"12.50"}',
+    "infracost.output": "OVERALL TOTAL $12.50",
+    "tf/plan.tfplan": "binary plan",
+    "tf/plan.tfplan.sha256": "0" * 64,
+    "tf/plan-metadata.json": "{}",
+    "manifest.json": "{}",
+}
+_ALL_ARTIFACTS = {
+    **_PLAN_ARTIFACTS,
+    "checks.json": "{}",
+    "destroy.plan.out": "Plan: 0 to add, 0 to change, 1 to destroy",
+    "plan-show.out": "Plan: 1 to add, 0 to change, 0 to destroy",
+    "apply.out": "Apply complete!",
+    "destroy.out": "Destroy complete!",
+}
 
 
 def _render_event(action: str, output: dict[str, Any], **webhook: Any) -> dict[str, Any]:
@@ -91,3 +123,120 @@ def test_one_source_plan_read_per_applied_folder(monkeypatch, webhook, manifest,
     assert len(plan_texts_read) == plan_text_reads
     assert len(posted) == 1
     assert (_SOURCE_RUN_ID in posted[0]) is bool(manifest)
+
+
+class _RecordedArtifacts(dict[str, str]):
+    """The artifacts of one folder. Notes each name whose text a formatter reads."""
+
+    def __init__(self, read: set[str]) -> None:
+        super().__init__(_ALL_ARTIFACTS)
+        self._read = read
+
+    def get(self, name: str, default: Any = None) -> Any:
+        self._read.add(name)
+        return super().get(name, default)
+
+    def __getitem__(self, name: str) -> str:
+        self._read.add(name)
+        return super().__getitem__(name)
+
+    def values(self) -> Any:
+        raise AssertionError("a formatter reads the text of every artifact")
+
+    def items(self) -> Any:
+        raise AssertionError("a formatter reads the text of every artifact")
+
+
+def test_formatters_read_only_the_listed_artifacts(monkeypatch):
+    monkeypatch.delenv("ENGINE_CODEBUILD_PROJECT_NAME", raising=False)
+    read: set[str] = set()
+    artifacts = _RecordedArtifacts(read)
+    folder = {"folder": _FOLDER, "account_id": "123456789012"}
+    succeeded = {**folder, "succeeded": True}
+    failed = {**folder, "succeeded": False, "status": "failed", "error": "exit 1"}
+    outcomes = [
+        succeeded,
+        failed,
+        {**folder, "status": "infrastructure_error", "error": "no build"},
+        {**folder, "status": "in_progress"},
+        {**folder, "credential_expired": True},
+    ]
+
+    for action in ("plan", "plan_destroy", "report"):
+        for outcome in outcomes:
+            folder_comment(_FOLDER, outcome, artifacts, action=action)
+            summary([outcome], {_FOLDER: artifacts}, action=action)
+    for action in ("plan", "plan_destroy"):
+        pipeline_plan_preview_comment(
+            [succeeded], {_FOLDER: artifacts}, action=action, steps=[[_FOLDER]]
+        )
+    for action in ("apply", "destroy"):
+        for outcome in (succeeded, failed):
+            render._mutation_folder_comment(
+                _FOLDER,
+                outcome,
+                artifacts,
+                action=action,
+                commit_hash="a" * 40,
+                console_url=None,
+                run_id=_RUN_ID,
+                repo_name="org/repo",
+                pr_number=7,
+                source_plan_run_id=None,
+            )
+            render._checkpoint_row_from_outcome(
+                step_index=1, step_count=1, action=action, outcome=outcome, artifacts=artifacts
+            )
+            summary([outcome], {_FOLDER: artifacts}, action=action)
+
+    assert read == {
+        "init.out",
+        "validate.out",
+        "tf/plan.out",
+        "destroy.plan.out",
+        "plan-show.out",
+        "tfsec.json",
+        "tfsec.output",
+        "infracost.json",
+        "infracost.output",
+    }
+
+
+def test_artifact_downloads_per_planned_folder(monkeypatch):
+    prefix = build_folder_artifact_keys_for_run(
+        repo_name="org/repo",
+        run_id=_RUN_ID,
+        folder_path=_FOLDER,
+        pr_number=7,
+        pointer_type="plan",
+    ).prefix
+    assert set(artifact_names("plan")) < set(_PLAN_ARTIFACTS)
+    downloads: list[str] = []
+
+    class S3:
+        def list_objects_v2(self, **request: Any) -> dict[str, Any]:
+            assert request["Prefix"] == prefix
+            return {
+                "Contents": [
+                    {"Key": f"{prefix}{name}", "Size": len(text)}
+                    for name, text in _PLAN_ARTIFACTS.items()
+                ]
+            }
+
+        def get_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
+            name = Key.removeprefix(prefix)
+            downloads.append(name)
+            return {"ContentType": "text/plain", "Body": BytesIO(_PLAN_ARTIFACTS[name].encode())}
+
+    posted = _posted_comments(monkeypatch)
+    monkeypatch.setattr(s3.boto3, "client", lambda *_, **__: S3())
+    # Not counted here: one GET that checks the plan metadata, by its own key and limit.
+    monkeypatch.setattr(render, "_plan_artifact_metadata", lambda *_, **__: None)
+
+    render.handler(_render_event("plan", {}), None)
+
+    assert sorted(downloads) == sorted(_PLAN_ARTIFACTS)
+    assert len(downloads) == 12
+    assert len(posted) == 1
+    for name in ("manifest.json", "plan.tfplan", "plan.tfplan.sha256", "plan-metadata.json"):
+        assert f"[{name}](" in posted[0]
