@@ -253,10 +253,12 @@ ssm_prefix_params_exist() { # <prefix>
   [ "$n" != "0" ] || { echo "ParameterNotFound: no parameters under ${prefix}" >&2; return 1; }
 }
 log_group_exists() {
-  local name="$1" found
-  found="$(aws logs describe-log-groups --log-group-name-prefix "$name" --limit 1 \
-    --query 'logGroups[?logGroupName==`'"$name"'`].logGroupName' --output text)"
-  if [ -n "$found" ] && [ "$found" != "None" ]; then
+  local name="$1"
+  if [ "$LOG_GROUPS_LISTED" = 0 ]; then
+    echo "the log groups could not be listed" >&2
+    return 2
+  fi
+  if grep -Fxq -- "$name" <<<"$EXISTING_LOG_GROUPS"; then
     return 0
   fi
   echo "ResourceNotFoundException: log group ${name}" >&2
@@ -435,6 +437,9 @@ if [ "$MODE" = "clean" ]; then
     /openci-tf/webhook; do
     check "SSM operator parameters under ${prefix}" "$WANT" ssm_prefix_params_exist "$prefix"
   done
+  # A failed list call fails every log group check below. It never means "absent".
+  LOG_GROUPS_LISTED=1
+  EXISTING_LOG_GROUPS="$(existing_product_log_group_names "$PROJECT")" || LOG_GROUPS_LISTED=0
   while IFS= read -r log_group; do
     [ -n "$log_group" ] || continue
     check "log group ${log_group}" "$WANT" log_group_exists "$log_group"

@@ -139,3 +139,15 @@ def test_verify_clean_prints_one_line_per_fixed_name(tmp_path: Path) -> None:
         for name in _fixed_names()
     ]
     assert completed.stdout.splitlines()[-1] == "verify clean: 1 failure(s)"
+
+
+def test_verify_clean_fails_when_log_groups_cannot_be_listed(tmp_path: Path) -> None:
+    completed, _ = _run(tmp_path, "verify.sh", "clean", log_groups=[], deny_logs=True)
+    fixed = _fixed_names()
+    assert completed.returncode == 1
+    assert "AccessDeniedException" in completed.stderr
+    lines = [line for line in completed.stdout.splitlines() if " log group " in line]
+    assert lines == [
+        f"FAIL log group {name} (indeterminate — probe error, not a not-found):" for name in fixed
+    ]
+    assert completed.stdout.splitlines()[-1] == f"verify clean: {len(fixed)} failure(s)"

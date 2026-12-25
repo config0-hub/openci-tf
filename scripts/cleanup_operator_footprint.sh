@@ -85,10 +85,11 @@ delete_legacy_role_if_exists() {
   echo "deleted legacy role ${role}"
 }
 
+log_groups="$(existing_product_log_group_names "$PROJECT")"
 while IFS= read -r log_group; do
   [ -n "$log_group" ] || continue
   delete_log_group_if_exists "$log_group"
-done < <(product_log_group_names "$PROJECT")
+done <<<"$log_groups"
 
 for prefix in \
   /openci-tf/clone-token \
