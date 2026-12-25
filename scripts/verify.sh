@@ -242,7 +242,7 @@ ssm_params_exist() {
   # other operator namespaces under /openci-tf/install must not affect verify.
   local n total=0
   for proj in openci-tf engine; do
-    n="$(aws ssm get-parameters-by-path --path "/openci-tf/install/${proj}" --recursive --query 'length(Parameters)' --output text)" || return 2
+    n="$(aws ssm get-parameters-by-path --path "/openci-tf/install/${proj}" --recursive --query 'length(Parameters)' --output json)" || return 2
     total=$((total + n))
   done
   [ "$total" != "0" ] || { echo "ParameterNotFound: no parameters under /openci-tf/install/{openci-tf,engine}" >&2; return 1; }
