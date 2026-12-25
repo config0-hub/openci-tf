@@ -20,8 +20,12 @@ env:
   GHCR_IMAGE: ghcr.io/${{ github.repository_owner }}/openci-tf
 
 jobs:
+  test:
+    uses: ./.github/workflows/test.yml
+
   publish-image:
     name: Build, push to GHCR, and record the digest
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
