@@ -252,6 +252,29 @@ def test_intent_gate_mixed_accounts_collects_all_enable_apply_failures(monkeypat
     }
 
 
+def test_intent_gate_names_every_folder_on_an_unregistered_alias(monkeypatch):
+    def _load(alias: str):
+        raise ConfigValidationError(f"unknown account alias: {alias}")
+
+    monkeypatch.setattr("src.domain.intent.gates.load_account_alias", _load)
+    config = FolderConfig(account_alias="target", apply=MutationVerbConfig(allow=True))
+    result = evaluate_intent_gates(
+        action="apply",
+        folders=["infra/vpc", "infra/rds"],
+        folder_configs={"infra/vpc": config, "infra/rds": config},
+        settings=RepoSettings(
+            trigger_id="t", repo_name="o/r", git_url="https://github.com/o/r"
+        ),
+        pr_number=1,
+        commit_hash="a" * 40,
+    )
+    message = "account alias 'target' is invalid or not registered: unknown account alias: target"
+    assert [(failure.folder, failure.message) for failure in result.failures] == [
+        ("infra/vpc", message),
+        ("infra/rds", message),
+    ]
+
+
 def test_intent_gate_folder_not_enabled(monkeypatch):
     monkeypatch.setattr(
         "src.domain.intent.gates.load_account_alias",

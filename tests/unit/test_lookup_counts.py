@@ -19,6 +19,7 @@ import pytest
 import requests
 from botocore.exceptions import ClientError
 
+from src.core.errors import ConfigResolutionError
 from src.domain.engine.artifact_limits import MAX_BINARY_PLAN_BYTES, MAX_PLAN_METADATA_BYTES
 from src.domain.engine.artifact_paths import (
     build_folder_artifact_keys_for_run,
@@ -457,6 +458,31 @@ def test_message_when_two_folders_fail(world: _World) -> None:
     assert world.pointer_reads == _FOLDERS
 
 
+def test_an_alias_that_changes_account_between_the_gates_is_looked_up_again(
+    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The second gate reads the alias again, so its lookup must use the new account."""
+    world.add_plan(["infra/a"])
+    pipeline = tmp_path / ".openci_tf" / "pipelines" / "single.yaml"
+    pipeline.write_text("steps:\n  - folder: infra/a\n", encoding="utf-8")
+    read_item = world.get_item
+
+    def moving_get_item(*, Key: dict[str, str], **kwargs: Any) -> dict[str, Any]:
+        answer = read_item(Key=Key, **kwargs)
+        if Key["pk"] == "account":
+            world.rows[("account", _ALIAS)] = {**answer["Item"], "account_id": "210987654321"}
+        return answer
+
+    monkeypatch.setattr(world, "get_item", moving_get_item)
+
+    failure, record = _apply_intent([], pipeline="single", step=1)
+
+    assert record is None
+    assert failure.message == "no fresh plan — run tf plan first"
+    assert world.alias_reads == [_ALIAS, _ALIAS]
+    assert world.pointer_reads == ["infra/a", "infra/a"]
+
+
 def test_alias_reads_for_three_folders(world: _World) -> None:
     """The three folders share one alias, and each loop reads it once per folder."""
     folders = _FOLDERS[:3]
@@ -517,6 +543,26 @@ def test_clone_walks_per_request_kind(
 
     assert answer is not None and list(answer["folders"]) == folders
     assert searches.count(".openci_tf/config.yaml") == walks
+
+
+def test_which_error_comes_first_when_two_folders_share_a_name(
+    world: _World, tmp_path: Path
+) -> None:
+    """A run searches the clone before it reads any config, an intent after the pipeline file."""
+    for folder in ("infra/\u00e9", "infra/e\u0301"):
+        config = tmp_path / folder / ".openci_tf" / "config.yaml"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"account_alias: {_ALIAS}\n", encoding="utf-8")
+    (tmp_path / ".openci_tf" / "config.yaml").write_text("unknown: true\n", encoding="utf-8")
+
+    for pipeline in ("release", "missing"):
+        with pytest.raises(ConfigResolutionError, match="canonical folder collision"):
+            _resolve_plan(pipeline=pipeline)
+
+    with pytest.raises(create.IntentCreationError, match="canonical folder collision"):
+        _apply_intent([], pipeline="release", step=1)
+    with pytest.raises(create.IntentCreationError, match="unknown pipeline: missing"):
+        _apply_intent([], pipeline="missing", step=1)
 
 
 def _store_100_runs(world: _World, newer_at: int | None = None) -> None:
