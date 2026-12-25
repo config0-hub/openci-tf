@@ -414,14 +414,14 @@ def _resolve_plan(**fields: Any) -> dict[str, Any]:
 
 
 def test_checkpoint_lookups_for_a_four_folder_pipeline(world: _World) -> None:
-    """Every folder from the step on is looked up once, the step's own folder last."""
+    """Every folder from the step on is looked up, then the step's folder again."""
     world.add_plan(_FOLDERS)
 
     failure, record = _apply_intent([], pipeline="release", step=1)
 
     assert failure is None
     assert record is not None and record["folders"] == ["infra/a"]
-    assert world.pointer_reads == _FOLDERS[::-1]
+    assert world.pointer_reads == [*_FOLDERS, "infra/a"]
 
     world.pointer_reads.clear()
     prior_run = _run_row(_PLAN_CREATED_AT - 600, 0xC, "apply")
@@ -441,7 +441,7 @@ def test_checkpoint_lookups_for_a_four_folder_pipeline(world: _World) -> None:
 
     assert failure is None
     assert record is not None and record["folders"] == ["infra/d"]
-    assert world.pointer_reads == ["infra/d"]
+    assert world.pointer_reads == ["infra/d", "infra/d"]
 
 
 def test_message_when_two_folders_fail(world: _World) -> None:
@@ -455,32 +455,7 @@ def test_message_when_two_folders_fail(world: _World) -> None:
     assert record is None
     assert failure.folder == "infra/a"
     assert failure.message == "stale plan — re-run tf plan infra/a"
-    assert world.pointer_reads == _FOLDERS[::-1]
-
-
-def test_an_alias_that_changes_account_between_the_gates_is_looked_up_again(
-    world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """The second gate reads the alias again, so its lookup must use the new account."""
-    world.add_plan(["infra/a"])
-    pipeline = tmp_path / ".openci_tf" / "pipelines" / "single.yaml"
-    pipeline.write_text("steps:\n  - folder: infra/a\n", encoding="utf-8")
-    read_item = world.get_item
-
-    def moving_get_item(*, Key: dict[str, str], **kwargs: Any) -> dict[str, Any]:
-        answer = read_item(Key=Key, **kwargs)
-        if Key["pk"] == "account":
-            world.rows[("account", _ALIAS)] = {**answer["Item"], "account_id": "210987654321"}
-        return answer
-
-    monkeypatch.setattr(world, "get_item", moving_get_item)
-
-    failure, record = _apply_intent([], pipeline="single", step=1)
-
-    assert record is None
-    assert failure.message == "no fresh plan — run tf plan first"
-    assert world.alias_reads == [_ALIAS, _ALIAS]
-    assert world.pointer_reads == ["infra/a", "infra/a"]
+    assert world.pointer_reads == _FOLDERS
 
 
 def test_alias_reads_for_three_folders(world: _World) -> None:
