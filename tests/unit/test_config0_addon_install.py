@@ -298,6 +298,9 @@ def test_release_workflow_publishes_ghcr_image_with_digest_and_exact_source():
     assert "OpenCI-TF image:" in workflow
     assert "OpenCI-TF tag:" in workflow
     assert "OpenCI-TF source commit:" in workflow
+    assert "OPENCI_TF_GHCR_IMAGE=${{ steps.push.outputs.digest }}" in workflow
+    assert "OPENCI_TF_IMAGE_TAG=${{ steps.version.outputs.tag }}" in workflow
+    assert "OPENCI_TF_GIT_REF=${{ steps.source.outputs.sha }}" in workflow
     assert '--target "${{ steps.source.outputs.sha }}"' in workflow
 
 
