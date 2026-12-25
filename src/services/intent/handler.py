@@ -5,6 +5,9 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from functools import cache
 from typing import Any
 
 import requests
@@ -66,15 +69,44 @@ _AUDIT_STATUS_ERRORS = (
 )
 
 
-def _post_comment(
-    webhook_info: dict[str, Any], settings: dict[str, Any], body: str
-) -> int | None:
-    pr_number = webhook_info.get("pr_number")
-    repo = webhook_info.get("repo_name")
-    if not isinstance(pr_number, int) or not isinstance(repo, str):
-        return None
-    token = get_github_token(settings["ssm_openci_tf_github_token"])
-    return GitHubClient(token).create_comment(repo, pr_number, bound_comment(body))
+def _github_per_token_path() -> Callable[[str], tuple[str, GitHubClient]]:
+    """Return a lookup from a token path to the token and its client.
+
+    It reads each path once. A read that fails is not kept.
+    """
+
+    @cache
+    def github(token_path: str) -> tuple[str, GitHubClient]:
+        token = get_github_token(token_path)
+        return token, GitHubClient(token)
+
+    return github
+
+
+@dataclass(frozen=True)
+class _PullRequest:
+    """The pull request of one handler call, with the GitHub access its steps share.
+
+    The token is read on first use and is not kept for the next handler call.
+    """
+
+    repo: str
+    number: int
+    settings: dict[str, Any]
+    github: Callable[[str], tuple[str, GitHubClient]] = field(
+        default_factory=_github_per_token_path
+    )
+
+    @property
+    def client(self) -> GitHubClient:
+        _token, client = self.github(self.settings["ssm_openci_tf_github_token"])
+        return client
+
+
+def _post_comment(pull_request: _PullRequest, body: str) -> int:
+    return pull_request.client.create_comment(
+        pull_request.repo, pull_request.number, bound_comment(body)
+    )
 
 
 def _with_intent_command_context(
@@ -112,55 +144,35 @@ def _with_intent_command_context(
 
 
 def _delete_triggering_comment_after_replacement(
-    webhook_info: dict[str, Any],
-    settings: dict[str, Any],
-    comment_id: int | None,
+    pull_request: _PullRequest, comment_id: int | None
 ) -> None:
-    pr_number = webhook_info.get("pr_number")
-    repo = webhook_info.get("repo_name")
-    if not isinstance(pr_number, int) or not isinstance(repo, str):
-        return
-    token = get_github_token(settings["ssm_openci_tf_github_token"])
     warnings = delete_acknowledged_command_comment(
-        GitHubClient(token), repo, comment_id
+        pull_request.client, pull_request.repo, comment_id
     )
     for warning in warnings:
         logger.warning(warning)
 
 
 def _delete_comments_after_replacement(
-    webhook_info: dict[str, Any],
-    settings: dict[str, Any],
-    comment_ids: list[int | None],
+    pull_request: _PullRequest, comment_ids: list[int | None]
 ) -> None:
-    pr_number = webhook_info.get("pr_number")
-    repo = webhook_info.get("repo_name")
-    if not isinstance(pr_number, int) or not isinstance(repo, str):
-        return
-    token = get_github_token(settings["ssm_openci_tf_github_token"])
-    client = GitHubClient(token)
-    warnings = delete_acknowledged_command_comments(client, repo, comment_ids)
+    warnings = delete_acknowledged_command_comments(
+        pull_request.client, pull_request.repo, comment_ids
+    )
     for warning in warnings:
         logger.warning(warning)
 
 
 def _delete_stale_confirm_token_comments_after_replacement(
-    webhook_info: dict[str, Any],
-    settings: dict[str, Any],
+    pull_request: _PullRequest,
     confirm_token: str | None,
     *,
     exclude_comment_ids: set[int] | None = None,
 ) -> None:
-    pr_number = webhook_info.get("pr_number")
-    repo = webhook_info.get("repo_name")
-    if not isinstance(pr_number, int) or not isinstance(repo, str):
-        return
-    token = get_github_token(settings["ssm_openci_tf_github_token"])
-    client = GitHubClient(token)
     warnings = delete_stale_confirm_token_comments(
-        client,
-        repo,
-        pr_number,
+        pull_request.client,
+        pull_request.repo,
+        pull_request.number,
         confirm_token,
         exclude_comment_ids=exclude_comment_ids,
         should_delete_body=lambda body: body_is_confirm_intent_comment(
@@ -172,65 +184,42 @@ def _delete_stale_confirm_token_comments_after_replacement(
 
 
 def _compensate_created_intent(
-    webhook_info: dict[str, Any],
-    settings: dict[str, Any],
+    pull_request: _PullRequest,
     token: str,
     *,
     intent_comment_id: int | None,
 ) -> None:
     try:
         if intent_comment_id is not None:
-            _delete_comments_after_replacement(
-                webhook_info, settings, [intent_comment_id]
-            )
+            _delete_comments_after_replacement(pull_request, [intent_comment_id])
         else:
-            _delete_stale_confirm_token_comments_after_replacement(
-                webhook_info,
-                settings,
-                token,
-            )
+            _delete_stale_confirm_token_comments_after_replacement(pull_request, token)
     finally:
         delete_unused_intent(token)
 
 
-def _current_pr_state(
-    settings: dict[str, Any], repo: str, pr_number: int
-) -> PullRequestState:
-    token = get_github_token(settings["ssm_openci_tf_github_token"])
-    return GitHubClient(token).get_pr_state(repo, pr_number)
+def _current_pr_state(pull_request: _PullRequest) -> PullRequestState:
+    return pull_request.client.get_pr_state(pull_request.repo, pull_request.number)
 
 
-def _current_pr_head_sha(
-    settings: dict[str, Any],
-    repo: str,
-    pr_number: int,
-    require_open: bool = False,
-) -> str:
-    pr_state = _current_pr_state(settings, repo, pr_number)
+def _current_pr_head_sha(pull_request: _PullRequest, require_open: bool = False) -> str:
+    pr_state = _current_pr_state(pull_request)
     if require_open and (pr_state.state != "open" or pr_state.merged is not False):
         raise PullRequestNotOpenError("pull request is closed, merged, or unreadable")
     return pr_state.head_sha
 
 
 def _mark_delivery_audit_not_supported(
-    webhook: dict[str, Any],
-    settings: dict[str, Any],
+    pull_request: _PullRequest, webhook: dict[str, Any]
 ) -> bool:
-    pr_number = webhook.get("pr_number")
-    repo = webhook.get("repo_name")
     delivery_id = webhook.get("delivery_id")
-    if (
-        not isinstance(pr_number, int)
-        or not isinstance(repo, str)
-        or not isinstance(delivery_id, str)
-    ):
+    if not isinstance(delivery_id, str):
         return False
     command_text = webhook.get("comment_body")
-    token = get_github_token(settings["ssm_openci_tf_github_token"])
     audit_comment_id = update_command_audit_status(
-        GitHubClient(token),
-        repo,
-        pr_number,
+        pull_request.client,
+        pull_request.repo,
+        pull_request.number,
         delivery_id=delivery_id,
         status="not supported",
         lock_table=locks_table(),
@@ -245,16 +234,12 @@ def _closed_pr_intent_failure(
     settings: dict[str, Any],
     reason: str,
 ) -> dict[str, Any]:
-    pr_number = webhook.get("pr_number")
-    repo = webhook.get("repo_name")
+    # The token read of the caller may have failed, so this answer has its own client.
+    pull_request = _PullRequest(webhook["repo_name"], webhook["pr_number"], settings)
     comment_id = webhook.get("comment_id")
     comment_link = None
-    if (
-        isinstance(repo, str)
-        and isinstance(pr_number, int)
-        and isinstance(comment_id, int)
-    ):
-        comment_link = comment_url(repo, pr_number, comment_id)
+    if isinstance(comment_id, int):
+        comment_link = comment_url(pull_request.repo, pull_request.number, comment_id)
     body = closed_pr_rejection_comment(
         comment_id=comment_id if isinstance(comment_id, int) else None,
         comment_link=comment_link,
@@ -263,11 +248,11 @@ def _closed_pr_intent_failure(
         else None,
     )
     try:
-        audit_marked = _mark_delivery_audit_not_supported(webhook, settings)
+        audit_marked = _mark_delivery_audit_not_supported(pull_request, webhook)
     except _AUDIT_STATUS_ERRORS as error:
         logger.warning(
             "failed to mark closed-PR delivery audit not supported for pr %s: %s",
-            pr_number,
+            pull_request.number,
             error,
         )
         audit_marked = False
@@ -279,10 +264,9 @@ def _closed_pr_intent_failure(
             "intent_failed": True,
             "intent_failures": [reason, "unable to update command audit"],
         }
-    if _post_comment(webhook, settings, body) is not None:
+    if _post_comment(pull_request, body) is not None:
         _delete_comments_after_replacement(
-            webhook,
-            settings,
+            pull_request,
             [comment_id if isinstance(comment_id, int) else None],
         )
     _terminalize_intent_create_run(event, "failed")
@@ -346,9 +330,8 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     ):
         raise TypeError("intent creation requires pr_number, trigger_id, and repo_name")
     try:
-        commit_hash = _current_pr_head_sha(
-            settings, repo_name, pr_number, require_open=True
-        )
+        pull_request = _PullRequest(repo_name, pr_number, settings)
+        commit_hash = _current_pr_head_sha(pull_request, require_open=True)
     except _CONFIRM_PR_STATE_ERRORS as error:
         logger.warning(
             "intent create ignored, pull request not open or not readable: %s",
@@ -388,16 +371,16 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             requested_comment_body=requested_comment_body
             if isinstance(requested_comment_body, str)
             else None,
+            github=pull_request.github,
         )
     except IntentCreationError as error:
         failures = [IntentGateFailure(str(error))]
         body = _with_intent_command_context(
             webhook, action, intent_failure_comment(action, failures)
         )
-        if _post_comment(webhook, settings, body) is not None:
+        if _post_comment(pull_request, body) is not None:
             _delete_triggering_comment_after_replacement(
-                webhook,
-                settings,
+                pull_request,
                 requested_comment_id if isinstance(requested_comment_id, int) else None,
             )
         _terminalize_intent_create_run(event, "failed")
@@ -415,10 +398,9 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         body = _with_intent_command_context(
             webhook, action, intent_failure_comment(action, failures)
         )
-        if _post_comment(webhook, settings, body) is not None:
+        if _post_comment(pull_request, body) is not None:
             _delete_triggering_comment_after_replacement(
-                webhook,
-                settings,
+                pull_request,
                 requested_comment_id if isinstance(requested_comment_id, int) else None,
             )
         _terminalize_intent_create_run(event, "failed")
@@ -468,11 +450,10 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         live_comment_suffix="cleanup deferred to terminal comment",
     )
     try:
-        intent_comment_id = _post_comment(webhook, settings, body)
+        intent_comment_id = _post_comment(pull_request, body)
     except (BotoCoreError, ClientError, requests.RequestException):
         _compensate_created_intent(
-            webhook,
-            settings,
+            pull_request,
             record["token"],
             intent_comment_id=None,
         )
@@ -485,8 +466,7 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             )
         except (IntentRegistryError, BotoCoreError, ClientError):
             _compensate_created_intent(
-                webhook,
-                settings,
+                pull_request,
                 record["token"],
                 intent_comment_id=intent_comment_id,
             )
@@ -517,7 +497,8 @@ def confirm_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     ):
         raise TypeError("confirm requires pr_number, trigger_id, and repo_name")
     try:
-        commit_hash = _current_pr_head_sha(settings, repo_name, pr_number, True)
+        pull_request = _PullRequest(repo_name, pr_number, settings)
+        commit_hash = _current_pr_head_sha(pull_request, True)
     except _CONFIRM_PR_STATE_ERRORS as error:
         logger.warning(
             "intent confirm ignored, pull request not open or not readable: %s",
@@ -538,6 +519,7 @@ def confirm_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         trigger_id=trigger_id,
         pr_number=pr_number,
         repo_name=repo_name,
+        github=pull_request.github,
     )
     if failures or confirmed is None:
         body = _with_intent_command_context(
@@ -552,7 +534,7 @@ def confirm_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             if isinstance(webhook.get("comment_id"), int)
             else None
         )
-        if _post_comment(webhook, settings, body) is not None:
+        if _post_comment(pull_request, body) is not None:
             related_ids: list[int | None] = [confirmation_comment_id]
             if not _intent_is_not_ready(failures):
                 record = get_intent(token)
@@ -569,11 +551,10 @@ def confirm_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                     related_ids.extend(
                         [record.intent_comment_id, record.requested_comment_id]
                     )
-                _delete_comments_after_replacement(webhook, settings, related_ids)
+                _delete_comments_after_replacement(pull_request, related_ids)
                 if record is None or record_matches_current_request:
                     _delete_stale_confirm_token_comments_after_replacement(
-                        webhook,
-                        settings,
+                        pull_request,
                         token,
                         exclude_comment_ids={
                             comment_id
@@ -582,7 +563,7 @@ def confirm_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                         },
                     )
             else:
-                _delete_comments_after_replacement(webhook, settings, related_ids)
+                _delete_comments_after_replacement(pull_request, related_ids)
         return {
             **event,
             "confirm_token": None,

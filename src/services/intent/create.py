@@ -3,7 +3,7 @@
 """Create apply/destroy intent tokens from webhook or API ingress."""
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -24,7 +24,6 @@ from src.domain.intent.gates import evaluate_intent_gates, folders_for_pipeline_
 from src.domain.intent.models import IntentGateFailure
 from src.domain.intent.plan_lookup import CheckedPlans, load_checked_plans
 from src.platform.aws.dynamo import get_repo_settings
-from src.platform.aws.ssm import get_github_token
 from src.platform.git.clone import cleanup_clone, resolve_rules, shallow_clone
 from src.platform.git.origin import validate_clone_source
 from src.platform.github.client import GitHubClient
@@ -243,10 +242,11 @@ def create_intent(
     pipeline_step: int | None = None,
     requested_comment_id: int | None = None,
     requested_comment_body: str | None = None,
+    github: Callable[[str], tuple[str, GitHubClient]],
 ) -> tuple[IntentGateFailure | None, dict[str, Any] | None]:
+    """Check the gates and store an intent. ``github`` maps a token path to the token and its client."""
     settings = get_repo_settings(trigger_id, with_webhook_secret=False)
-    token = get_github_token(settings.ssm_openci_tf_github_token)
-    approval_client = GitHubClient(token)
+    token, approval_client = github(settings.ssm_openci_tf_github_token)
     try:
         _, tree = resolve_rules(settings.git_url, repo_name=settings.repo_name, token=token)
         checked_plans = load_checked_plans(

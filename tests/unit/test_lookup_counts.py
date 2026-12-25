@@ -30,6 +30,7 @@ from src.domain.engine.manifest import BucketSet, ManifestBinding, build_manifes
 from src.domain.intent.plan_lookup import find_newest_fresh_plan_run
 from src.platform.aws.run_registry.keys import folder_summary_sk
 from src.platform.aws.s3 import get_object_bytes, head_object
+from src.platform.github.client import GitHubClient
 from src.services.intent import create
 from src.services.resolve import validate_and_resolve
 
@@ -351,6 +352,7 @@ def _apply_intent(
         commit_hash=_COMMIT,
         pipeline=pipeline,
         pipeline_step=step,
+        github=lambda _token_path: ("clone-token", GitHubClient("clone-token")),
     )
 
 

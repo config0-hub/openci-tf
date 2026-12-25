@@ -14,12 +14,17 @@ from src.domain.formatters.artifacts import pipeline_mutation_aggregate_comment
 from src.domain.intent.gates import evaluate_intent_gates
 from src.domain.intent.models import IntentGateFailure, IntentRecord
 from src.domain.intent.plan_lookup import PlanLookupResult
+from src.platform.github.client import GitHubClient
 from src.services.intent.create import create_intent
 
 
 @pytest.fixture(autouse=True)
 def _no_repository_rules(monkeypatch):
     monkeypatch.setattr("src.services.intent.create.resolve_rules", lambda *_, **__: (None, None))
+
+
+def _github(_token_path: str) -> tuple[str, GitHubClient]:
+    return "github-token", GitHubClient("github-token")
 
 
 def _intent_gate_settings():
@@ -112,9 +117,6 @@ def test_apply_pipeline_intent_scopes_to_single_folder_checkpoint(monkeypatch):
         lambda *_args, **_kwargs: _intent_gate_settings(),
     )
     monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
-    )
-    monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
         lambda **_kwargs: (_parallel_pipeline(), {}, "c" * 64),
     )
@@ -140,6 +142,7 @@ def test_apply_pipeline_intent_scopes_to_single_folder_checkpoint(monkeypatch):
         commit_hash="a" * 40,
         pipeline="data/primary",
         pipeline_step=2,
+        github=_github,
     )
 
     assert failure is None
@@ -228,9 +231,6 @@ def test_destroy_pipeline_intent_uses_reverse_checkpoint_order(monkeypatch):
         lambda *_args, **_kwargs: _intent_gate_settings(),
     )
     monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
-    )
-    monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
         lambda **_kwargs: (_parallel_pipeline(), {}, "d" * 64),
     )
@@ -249,6 +249,7 @@ def test_destroy_pipeline_intent_uses_reverse_checkpoint_order(monkeypatch):
         commit_hash="a" * 40,
         pipeline="data/primary",
         pipeline_step=1,
+        github=_github,
     )
 
     assert failure is None
@@ -293,9 +294,6 @@ def test_destroy_pipeline_checkpoint_requires_prior_step(monkeypatch):
         lambda *_args, **_kwargs: _intent_gate_settings(),
     )
     monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
-    )
-    monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
         lambda **_kwargs: (_parallel_pipeline(), {}, "d" * 64),
     )
@@ -312,6 +310,7 @@ def test_destroy_pipeline_checkpoint_requires_prior_step(monkeypatch):
         commit_hash="a" * 40,
         pipeline="data/primary",
         pipeline_step=2,
+        github=_github,
     )
 
     assert record is None
