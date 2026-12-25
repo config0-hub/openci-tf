@@ -12,7 +12,8 @@ from typing import Any
 
 from src.core.errors import ConfigResolutionError, ConfigValidationError
 from src.core.models import FolderConfig, RepoSettings
-from src.domain.config.outer_state import discover_folders, resolve_outer_state
+from src.domain.config.folder_discovery import ConfiguredFolders
+from src.domain.config.outer_state import resolve_outer_state
 from src.domain.config.pipeline import (
     Pipeline,
     canonical_pipeline_sha256,
@@ -61,7 +62,12 @@ def _folder_configs_for_intent(
     folders: list[str],
 ) -> dict[str, FolderConfig]:
     with _intent_clone(settings, commit_hash, token) as clone_dir:
-        return _folder_configs_from_clone(clone_dir, settings=settings, folders=folders)
+        return _folder_configs_from_clone(
+            clone_dir,
+            settings=settings,
+            folders=folders,
+            configured=ConfiguredFolders(Path(clone_dir)),
+        )
 
 
 def _folder_configs_from_clone(
@@ -69,12 +75,15 @@ def _folder_configs_from_clone(
     *,
     settings: RepoSettings,
     folders: list[str],
+    configured: ConfiguredFolders,
 ) -> dict[str, FolderConfig]:
-    configured = discover_folders(Path(clone_dir))
-    missing = [folder for folder in folders if folder not in configured]
+    paths = configured.paths
+    missing = [folder for folder in folders if folder not in paths]
     if missing:
         raise IntentCreationError(f"unknown folder: {', '.join(missing)}")
-    resolved = resolve_outer_state(clone_dir, folders, settings.upstream_urls, "plan")
+    resolved = resolve_outer_state(
+        clone_dir, folders, settings.upstream_urls, "plan", configured=configured
+    )
     raw_configs = resolved["folder_configs"]
     return {folder: FolderConfig(**raw) for folder, raw in raw_configs.items()}
 
@@ -87,8 +96,9 @@ def _pipeline_for_intent(
     pipeline_name: str,
 ) -> tuple[Pipeline, dict[str, FolderConfig], str]:
     with _intent_clone(settings, commit_hash, token) as clone_dir:
+        configured = ConfiguredFolders(Path(clone_dir))
         try:
-            pipeline = load_pipeline(Path(clone_dir), pipeline_name)
+            pipeline = load_pipeline(Path(clone_dir), pipeline_name, configured=configured)
         except (ConfigResolutionError, ConfigValidationError) as error:
             raise IntentCreationError(str(error)) from error
         folders = [folder for step in pipeline.steps for folder in step.folders]
@@ -96,6 +106,7 @@ def _pipeline_for_intent(
             clone_dir,
             settings=settings,
             folders=folders,
+            configured=configured,
         )
         return pipeline, folder_configs, canonical_pipeline_sha256(pipeline)
 

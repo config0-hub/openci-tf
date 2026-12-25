@@ -503,11 +503,11 @@ def test_alias_reads_for_three_folders(world: _World) -> None:
 @pytest.mark.parametrize(
     ("request_kind", "folders", "walks"),
     [
-        ("pipeline plan", _FOLDERS, 2),
-        ("all", _FOLDERS, 2),
-        ("affected", ["infra/a"], 2),
-        ("folder intent", ["infra/a"], 2),
-        ("pipeline intent", ["infra/a"], 3),
+        ("pipeline plan", _FOLDERS, 1),
+        ("all", _FOLDERS, 1),
+        ("affected", ["infra/a"], 1),
+        ("folder intent", ["infra/a"], 1),
+        ("pipeline intent", ["infra/a"], 1),
     ],
 )
 def test_clone_walks_per_request_kind(

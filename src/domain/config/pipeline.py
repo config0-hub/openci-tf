@@ -13,6 +13,8 @@ from typing import Any
 import yaml
 
 from src.core.errors import ConfigResolutionError, ConfigValidationError
+from src.domain.config.folder_discovery import ConfiguredFolders, discover_folder_paths
+
 _PIPELINE_NAME = re.compile(r"^[A-Za-z0-9_./-]+$")
 _ALLOWED_TOP_LEVEL_KEYS = frozenset({"steps"})
 _ALLOWED_STEP_KEYS = frozenset({"folder", "parallel"})
@@ -100,7 +102,9 @@ def canonical_pipeline_sha256(pipeline: Pipeline) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def load_pipeline(root: Path, name: str) -> Pipeline:
+def load_pipeline(
+    root: Path, name: str, *, configured: ConfiguredFolders | None = None
+) -> Pipeline:
     """Load and validate one pipeline definition against configured folders."""
     safe_name = _validate_pipeline_name(name)
     base = (root / _PIPELINES_ROOT).resolve()
@@ -113,7 +117,7 @@ def load_pipeline(root: Path, name: str) -> Pipeline:
         pipeline = parse_pipeline(path.read_text(), name=safe_name)
     except OSError as error:
         raise ConfigResolutionError(f"unknown pipeline: {safe_name}") from error
-    _validate_pipeline_folders(root, pipeline)
+    _validate_pipeline_folders(root, pipeline, configured)
     return pipeline
 
 
@@ -215,11 +219,11 @@ def _validate_pipeline_name(name: str) -> str:
     return path.as_posix()
 
 
-def _validate_pipeline_folders(root: Path, pipeline: Pipeline) -> None:
-    from src.domain.config.folder_discovery import discover_folder_paths
-
-    configured = discover_folder_paths(root)
+def _validate_pipeline_folders(
+    root: Path, pipeline: Pipeline, configured: ConfiguredFolders | None
+) -> None:
+    paths = discover_folder_paths(root) if configured is None else configured.paths
     for step in pipeline.steps:
         for folder in step.folders:
-            if folder not in configured:
+            if folder not in paths:
                 raise ConfigValidationError(f"unknown pipeline folder: {folder}")

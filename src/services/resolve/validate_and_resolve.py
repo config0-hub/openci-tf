@@ -25,7 +25,8 @@ from src.domain.command.affected_folders import (
     MAX_PR_CHANGED_FILES,
     resolve_affected_folders,
 )
-from src.domain.config.outer_state import discover_folders, resolve_outer_state
+from src.domain.config.folder_discovery import ConfiguredFolders
+from src.domain.config.outer_state import resolve_outer_state
 from src.domain.engine.artifact_limits import (
     MAX_GIT_URL_CHARS,
     MAX_REPO_NAME_CHARS,
@@ -142,7 +143,7 @@ def _changed_files_for_pinned_pr(
 
 def _selected_folders(
     event: dict[str, Any],
-    clone_dir: str,
+    configured: ConfiguredFolders,
     token: str,
     commit_hash: str,
 ) -> list[str]:
@@ -151,7 +152,7 @@ def _selected_folders(
         pr_number = webhook.get("pr_number")
         if not isinstance(pr_number, int):
             raise ValueError("pr_number is required to resolve affected folders")
-        configured = discover_folders(Path(clone_dir))
+        configured_folders = sorted(configured.paths)
         client = GitHubClient(token)
         changed_files = _changed_files_for_pinned_pr(
             client,
@@ -159,9 +160,9 @@ def _selected_folders(
             pr_number,
             commit_hash,
         )
-        return resolve_affected_folders(changed_files, configured)
+        return resolve_affected_folders(changed_files, configured_folders)
     if event.get("all_flag"):
-        return discover_folders(Path(clone_dir))
+        return sorted(configured.paths)
     requested = event.get("folders", [])
     if not isinstance(requested, list) or not all(isinstance(folder, str) for folder in requested):
         raise ValueError("folders must be a list of strings")
@@ -284,8 +285,9 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             raise ConfigResolutionError("pipeline must be a non-empty string")
         pipeline = raw_pipeline if isinstance(raw_pipeline, str) else None
         pipeline_plan_focus = pipeline is not None and action in {"plan", "plan_destroy"}
+        configured = ConfiguredFolders(Path(clone_dir))
         if pipeline is None:
-            folders = _selected_folders(event, clone_dir, token, commit_hash)
+            folders = _selected_folders(event, configured, token, commit_hash)
             if not folders:
                 if event.get("affected_flag"):
                     return {
@@ -315,6 +317,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 settings["upstream_urls"],
                 action,
                 checked=rules_tree is not None,
+                configured=configured,
             )
         else:
             resolved = resolve_outer_state(
@@ -325,6 +328,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 pipeline=pipeline,
                 pipeline_plan_focus=pipeline_plan_focus,
                 checked=rules_tree is not None,
+                configured=configured,
             )
     finally:
         cleanup_clone(clone_dir)

@@ -288,7 +288,7 @@ def test_affected_selection_with_no_matches_is_successful_no_op(monkeypatch):
     monkeypatch.setattr(resolve, "shallow_clone", lambda *_args, **_kwargs: "clone")
     monkeypatch.setattr(resolve, "cleanup_clone", lambda _: None)
     monkeypatch.setattr(resolve, "validate_reserved_package_names", lambda _: None)
-    monkeypatch.setattr(resolve, "discover_folders", lambda *_: ["infra/a"])
+    monkeypatch.setattr(resolve, "ConfiguredFolders", lambda _: SimpleNamespace(paths={"infra/a": "infra/a"}))
     monkeypatch.setattr(
         resolve,
         "_changed_files_for_pinned_pr",

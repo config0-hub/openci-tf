@@ -12,7 +12,7 @@ from src.core.errors import ConfigResolutionError, ConfigValidationError
 from src.core.models import GlobalSettings
 from src.domain.cmd_builder.installers import OPA_INSTALLER, SCAN_INSTALLERS, installer_key, upstream_url
 from src.domain.config.folder_config import compact_folder_config_for_outer_state, parse_folder_config
-from src.domain.config.folder_discovery import CONFIG_PATH, discover_folder_paths
+from src.domain.config.folder_discovery import CONFIG_PATH, ConfiguredFolders, discover_folder_paths
 from src.domain.config.folder_discovery import discover_folders as _discover_folders
 from src.domain.config.global_config import parse_global_config
 from src.domain.config.pipeline import load_pipeline
@@ -35,17 +35,18 @@ def resolve_outer_state(
     pipeline: str | None = None,
     checked: bool = False,
     pipeline_plan_focus: bool = False,
+    configured: ConfiguredFolders | None = None,
 ) -> dict[str, Any]:
     """Return validated safe-lane inputs for explicit folders against a pinned clone."""
     if action not in _SAFE_ACTIONS:
         raise ConfigResolutionError(f"unsafe action: {action}")
 
     root = Path(clone_dir).resolve()
-    path_map = discover_folder_paths(root)
+    path_map = discover_folder_paths(root) if configured is None else configured.paths
     global_settings = _global_settings(root)
     if pipeline is not None:
         try:
-            resolved_pipeline = load_pipeline(root, pipeline)
+            resolved_pipeline = load_pipeline(root, pipeline, configured=configured)
         except ConfigValidationError as error:
             raise ConfigResolutionError(f"invalid pipeline {pipeline!r}: {error}") from error
         steps = _pipeline_steps(resolved_pipeline.steps, action=action)
