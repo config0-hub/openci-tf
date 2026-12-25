@@ -4,11 +4,13 @@
 
 from __future__ import annotations
 
+import time
 from io import BytesIO
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from botocore.exceptions import ClientError
 
 from src.domain.engine.artifact_paths import artifact_names, build_folder_artifact_keys_for_run
 from src.domain.formatters.artifacts import (
@@ -232,3 +234,48 @@ def test_artifact_downloads_per_planned_folder(monkeypatch):
     # A name that is listed and not downloaded still gets its link.
     for name in ("manifest.json", "plan.tfplan", "plan.tfplan.sha256", "plan-metadata.json"):
         assert f"[{name}](" in posted[0]
+
+
+class _EarlierIsSlower:
+    """An S3 prefix of small text objects. The first one listed takes the longest to download."""
+
+    def __init__(self, names: list[str], *, missing: frozenset[str] = frozenset()) -> None:
+        self._names = names
+        self._missing = missing
+
+    def list_objects_v2(self, **_: Any) -> dict[str, Any]:
+        return {"Contents": [{"Key": f"run/{name}", "Size": 2} for name in self._names]}
+
+    def get_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
+        name = Key.removeprefix("run/")
+        time.sleep(0.05 * (len(self._names) - self._names.index(name) - 1))
+        if name in self._missing:
+            raise ClientError({"Error": {"Code": "NoSuchKey", "Message": name}}, "GetObject")
+        return {"ContentType": "text/plain", "Body": BytesIO(name.encode())}
+
+
+def test_artifacts_come_back_in_listing_order(monkeypatch):
+    bucket = _EarlierIsSlower(["init.out", "manifest.json", "tf/plan.out", "validate.out"])
+    monkeypatch.setattr(s3.boto3, "client", lambda *_, **__: bucket)
+
+    artifacts = s3.list_text_prefix(
+        "tmp", "run/", 100, frozenset({"text/plain"}), PRINTED_ARTIFACTS
+    )
+
+    assert list(artifacts.items()) == [
+        ("init.out", "init.out"),
+        ("manifest.json", ""),
+        ("tf/plan.out", "tf/plan.out"),
+        ("validate.out", "validate.out"),
+    ]
+
+
+def test_first_failed_download_in_listing_order_is_raised(monkeypatch):
+    bucket = _EarlierIsSlower(
+        ["init.out", "tf/plan.out", "validate.out"],
+        missing=frozenset({"tf/plan.out", "validate.out"}),
+    )
+    monkeypatch.setattr(s3.boto3, "client", lambda *_, **__: bucket)
+
+    with pytest.raises(ClientError, match="tf/plan.out"):
+        s3.list_text_prefix("tmp", "run/", 100, frozenset({"text/plain"}), PRINTED_ARTIFACTS)
