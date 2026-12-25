@@ -147,22 +147,24 @@ def test_bounded_read_errors_type_and_text(monkeypatch, reader, case, expected):
 
 
 @pytest.mark.parametrize(
-    ("reader", "found", "missing"),
+    ("reader", "case", "requests"),
     [
-        ("bytes", ["GET"], ["GET"]),
-        ("json", ["GET"], ["GET"]),
-        ("json_meta", ["HEAD", "GET"], ["HEAD"]),
-        ("text", ["GET"], ["GET"]),
+        ("bytes", "exact_limit", ["GET"]),
+        ("bytes", "missing", ["GET"]),
+        ("json", "exact_limit", ["GET"]),
+        ("json", "missing", ["GET"]),
+        ("json_meta", "exact_limit", ["HEAD", "GET"]),
+        ("json_meta", "missing", ["HEAD"]),
+        ("text", "exact_limit", ["GET"]),
+        ("text", "missing", ["GET"]),
     ],
 )
-def test_requests_of_one_bounded_read(monkeypatch, reader, found, missing):
-    client = _use(monkeypatch, _Client(EXACT))
-    READERS[reader]()
-    assert client.requests == found
+def test_requests_of_one_bounded_read(monkeypatch, reader, case, requests):
+    client = _use(monkeypatch, _Client(**STORED[case]))
 
-    client = _use(monkeypatch, _Client(None))
     READERS[reader]()
-    assert client.requests == missing
+
+    assert client.requests == requests
 
 
 @pytest.mark.parametrize("case", ["declared_over", "body_over", "forbidden_type"])
