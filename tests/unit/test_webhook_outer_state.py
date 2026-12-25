@@ -18,9 +18,9 @@ from src.domain.formatters.command_audit import append_audit_row, parse_audit_ro
 from src.platform.github.client import GITHUB_API, GitHubClient
 from src.services.orchestration.start_run import OrchestrationError
 from src.services.resolve import validate_and_resolve
-from src.services.resolve.handler import handler as parse_command
 from src.services.run_folder import prepare_and_submit
 from src.services.webhook import handler as webhook
+from src.services.webhook.parse_event import parse_github_event
 from tests.helpers.fake_locks_table import FakeLocksTable
 
 _FULL_SHA = "a" * 40
@@ -184,7 +184,6 @@ def test_webhook_starts_thin_safe_lane_and_validate_resolves_it(tmp_path, monkey
     assert outer_input["webhook_info"]["delivery_id"] == _GUID_A.lower()
     assert outer_input["webhook_info"]["comment_id"] == 42
 
-    parsed = parse_command(outer_input, None)
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setattr(validate_and_resolve.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _: object()))
     monkeypatch.setattr(validate_and_resolve, "get_github_token", lambda _: "token")
@@ -193,14 +192,14 @@ def test_webhook_starts_thin_safe_lane_and_validate_resolves_it(tmp_path, monkey
     monkeypatch.setattr(validate_and_resolve.run_lock, "acquire", lambda *_: None)
     _mock_account_alias(monkeypatch)
     monkeypatch.setattr(validate_and_resolve, "resolve_rules", lambda *_, **__: ("b" * 40, "c" * 40))
-    resolved = validate_and_resolve.handler(parsed, None)
+    resolved = validate_and_resolve.handler(outer_input, None)
     assert resolved["map_shared"]["rules_commit"] == "b" * 40
     assert resolved["map_shared"]["rules_tree"] == "c" * 40
     assert resolved["map_shared"]["commit_hash"] == _FULL_SHA
     assert "opa:1.23.2" in resolved["map_shared"]["upstream_urls"]
     assert resolved["map_items"][0]["folder"] == "infra/vpc"
-    parsed["action"] = "apply"
-    parsed["folder_pins"] = {
+    outer_input["action"] = "apply"
+    outer_input["folder_pins"] = {
         "infra/vpc": {
             "source_run_id": "plan-run",
             "plan_sha256": "b" * 64,
@@ -216,8 +215,8 @@ def test_webhook_starts_thin_safe_lane_and_validate_resolves_it(tmp_path, monkey
             },
         }
     }
-    parsed["source_plan_run_id"] = "plan-run"
-    resolved_apply = validate_and_resolve.handler(parsed, None)
+    outer_input["source_plan_run_id"] = "plan-run"
+    resolved_apply = validate_and_resolve.handler(outer_input, None)
     assert resolved_apply["map_items"][0]["action"] == "apply"
     assert resolved_apply["map_items"][0]["folder_pin"]["source_run_id"] == "plan-run"
     assert resolved_apply["map_items"][0]["source_plan_run_id"] == "plan-run"
@@ -323,14 +322,11 @@ def test_pull_request_events_are_ignored_without_starting_run(monkeypatch, actio
     assert deleted == []
 
 
-def test_pull_request_parse_command_returns_noop():
-    parsed = parse_command({
-        "webhook_info": {"event_type": "pull_request", "comment_body": ""},
-        "settings": {},
-    }, None)
-    assert parsed["action"] == "noop"
-    assert "affected_flag" not in parsed
-    assert "auto_plan" not in parsed
+def test_pull_request_event_carries_no_command():
+    payload = json.loads(_pull_request_event()["body"])
+    info = parse_github_event("pull_request", payload, "trigger")
+    assert info.event_type == "pull_request"
+    assert not webhook._has_actionable_command(info)
 
 
 def test_two_deliveries_do_not_cross_accept_done_markers(monkeypatch):
