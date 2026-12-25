@@ -453,6 +453,11 @@ def _plan_superseded(
                 return True
         if not cursor:
             break
+        # Runs come newest first, so no later page holds a run newer than the plan. The
+        # epoch in a run id is taken up to one second after its created_at.
+        last_created_at = runs[-1].get("created_at") if runs else None
+        if not checked and type(last_created_at) is int and last_created_at + 1 < plan_epoch // 1000:
+            return False
     if checked and cursor:
         oldest = parse_outer_run_epoch(runs[-1].get("run_id")) if runs else None
         return oldest is None or oldest >= plan_epoch

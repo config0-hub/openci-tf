@@ -540,7 +540,7 @@ def _store_100_runs(world: _World, newer_at: int | None = None) -> None:
     [
         pytest.param(3, True, 1, id="newer-on-page-1"),
         pytest.param(27, True, 2, id="newer-on-page-2"),
-        pytest.param(None, False, 4, id="absent"),
+        pytest.param(None, False, 2, id="absent"),
     ],
 )
 def test_supersession_scan_pages(
