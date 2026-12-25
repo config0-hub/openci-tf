@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, cast
 
 import requests
 
@@ -228,6 +228,31 @@ def _legacy_suffix_for_managed_comment(
     return legacy_folder_suffix(folder)
 
 
+class _KeptComments:
+    """The bot's comments of the PR, listed at the first lookup and kept for the render.
+
+    Only for a folder whose lock this run holds. Another run can replace the comment of a
+    skipped folder or the ``all`` summary at any time, so those need a fresh listing.
+    """
+
+    def __init__(self, client: GitHubClient) -> None:
+        self._client = client
+        self._comments: list[dict[str, Any]] | None = None
+
+    def bot_comments(
+        self, repo: str, pr: int, matches: Callable[[str], bool]
+    ) -> list[dict[str, Any]]:
+        """Answer the lookup of ``GitHubClient`` from the kept list."""
+        if self._comments is None:
+            self._comments = self._client.bot_comments(repo, pr, lambda _body: True)
+        return [comment for comment in self._comments if matches(comment["body"])]
+
+    def drop(self, comment_id: int) -> None:
+        self._comments = [
+            comment for comment in self._comments or [] if comment["id"] != comment_id
+        ]
+
+
 def _delete_managed_comment(
     client: GitHubClient,
     repo: str,
@@ -235,16 +260,22 @@ def _delete_managed_comment(
     marker: str,
     *,
     legacy_suffix: str,
+    kept: _KeptComments | None = None,
 ) -> None:
     legacy_tag = legacy_opaque_tag(repo, pr, legacy_suffix)
-    for comment_id in _bot_authored_comment_ids(
-        client,
-        repo,
-        pr,
+    rules = (
         (legacy_tag, lambda body: body_has_legacy_opaque_tag(body, legacy_tag)),
         (marker, lambda body: body_has_trailing_managed_marker(body, marker)),
-    ):
-        client.delete_comment(repo, comment_id)
+    )
+    # Some test fakes have no listing to keep.
+    if kept is None or not callable(getattr(client, "bot_comments", None)):
+        for comment_id in _bot_authored_comment_ids(client, repo, pr, *rules):
+            client.delete_comment(repo, comment_id)
+        return
+    for comment in find_bot_comments(cast(GitHubClient, kept), repo, pr, *rules):
+        # A kept id can be old: a 404 says that the comment is already gone.
+        delete_acknowledged_command_comment(client, repo, comment["id"])
+        kept.drop(comment["id"])
 
 
 def _delete_and_repost(
@@ -257,6 +288,7 @@ def _delete_and_repost(
     *,
     report_all: bool = False,
     emit_marker: bool = True,
+    kept: _KeptComments | None = None,
 ) -> int:
     marker = _managed_comment_marker(repo, pr, action, folder, report_all=report_all)
     _delete_managed_comment(
@@ -267,6 +299,7 @@ def _delete_and_repost(
         legacy_suffix=_legacy_suffix_for_managed_comment(
             action, folder, report_all=report_all
         ),
+        kept=kept,
     )
     suffix = f"\n\n{marker}" if emit_marker else ""
     return client.create_comment(repo, pr, bound_comment(body, suffix=suffix))
