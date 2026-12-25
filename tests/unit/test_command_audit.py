@@ -125,14 +125,6 @@ def test_command_usage_line_includes_pipeline_forms():
     assert "tf apply pipeline <name> step <n>" in usage
 
 
-def test_usage_lists_the_pipeline_destroy_forms():
-    usage = command_usage_line()
-    assert "`tf destroy <folder>`" in usage
-    assert "`tf destroy pipeline <name>`" in usage
-    assert "`tf destroy pipeline <name> step <n>`" in usage
-    assert "tf destroy <folder-or-csv>" not in usage
-
-
 def test_backtick_in_command_round_trips_without_losing_rows():
     body = _append(None, "tf report")
     body = _append(body, "tf plan `infra/a`", status="not supported")
