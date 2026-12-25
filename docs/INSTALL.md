@@ -21,7 +21,7 @@ exists in either mode.
 
 - AWS credentials in the environment (e.g. `source /tmp/test.env`); admin in the
   hub account. Only AWS credentials are needed at runtime — no `TF_VAR_` exports.
-- `terraform`, `just`, `jq`, `docker`, and the `aws` CLI.
+- `terraform`, `tofu`, `just`, `jq`, `docker`, and the `aws` CLI.
 - Node 20+, npm, and `zip` when deploying the optional console component.
 - The engine repository checked out next door (default `../aws-execution-engine`,
   override with `ENGINE_REPO_PATH`).
@@ -111,12 +111,13 @@ What each component does:
    `openci-tf-{tmp,package,done}-<account-id>` buckets. These names are a hard
    cross-stack contract (deploy and the engine discover them by name via data
    sources) and are deliberately NOT overridable.
-3. **engine** — runs `scripts/engine_install.sh` on the engine checkout: adopts the shared state
-   bucket (or creates its own when standalone), builds `engine.zip` +
-   `sops-age-layer.zip`, uploads them to `s3://…/engine/artifacts/`, applies
+3. **engine** — runs `scripts/engine_install.sh` on the engine checkout: builds
+   `engine.zip` + `sops-age-layer.zip`, uploads them to
+   `s3://…/engine/artifacts/` in the state bucket from bootstrap, applies
    `infra/01-ecr`, mirrors the published GHCR engine image into tenant ECR, and
    applies `infra/02-deploy` with `project_prefix=openci-tf` and
-   `engine_image_uri` set to that mirrored tag.
+   `engine_image_uri` set to that mirrored tag. Both roots keep their state in
+   the same bucket.
 4. **deploy** — the hub stack including same-account `openci-tf-executor-readonly`
    (hub-setup module). Cross-stack values are discovered with data-source lookups
    on deterministic names (foundation KMS alias and buckets, engine `openci-tf-init-job`
@@ -160,30 +161,28 @@ and source commit as separate release-note fields. It then uses an empty Docker
 config to test an anonymous pull by digest. If the pull fails, the workflow
 stops before creating the GitHub release.
 
-To publish release `1.02` from the feature branch after its commits are pushed,
-a human with package administration rights runs exactly:
+Once per organization, a human with package administration rights makes the
+package public. Until then the workflow stops at the anonymous pull:
 
 ```sh
-cd /home/gary/project/repos/openci-tf
-SOURCE_SHA="$(git rev-parse HEAD)"
-test "$(git branch --show-current)" = post-onboarding-gitops-replay
-test "$(cat IMAGE_VERSION)" = 1.02
 gh api --method PATCH /orgs/config0-hub/packages/container/openci-tf \
   -f visibility=public
-gh workflow run Release --ref post-onboarding-gitops-replay
-RUN_ID="$(gh run list --workflow Release --branch post-onboarding-gitops-replay \
-  --event workflow_dispatch --limit 10 --json databaseId,headSha \
-  --jq ".[] | select(.headSha == \"${SOURCE_SHA}\") | .databaseId" | head -1)"
-test -n "$RUN_ID"
-gh run watch "$RUN_ID" --exit-status
-gh release view v1.02 --json body,targetCommitish
 ```
 
-The final command must show `targetCommitish` equal to `SOURCE_SHA` and three
-release-note fields: `OpenCI-TF image`, `OpenCI-TF tag`, and
-`OpenCI-TF source commit`. Supply those literal digest, tag, and source values
-as `OPENCI_TF_GHCR_IMAGE`, `OPENCI_TF_IMAGE_TAG`, and `OPENCI_TF_GIT_REF` to
-the platform feature deploy. Do not use a tag-only image reference.
+To publish a release:
+
+1. Change the version in `IMAGE_VERSION` and merge the change to `main`. A push
+   to `main` that changes this file starts the Release workflow.
+2. Wait until the Release workflow succeeds on that commit. Find the run with
+   `gh run list --workflow Release --branch main`, then follow it with
+   `gh run watch <run-id> --exit-status`.
+3. Read the release with
+   `gh release view v<version> --json body,targetCommitish`. It must show
+   `targetCommitish` equal to the commit on `main` and three release-note
+   fields: `OpenCI-TF image`, `OpenCI-TF tag`, and `OpenCI-TF source commit`.
+4. Supply those literal digest, tag, and source values as
+   `OPENCI_TF_GHCR_IMAGE`, `OPENCI_TF_IMAGE_TAG`, and `OPENCI_TF_GIT_REF` to the
+   platform feature deploy. Do not use a tag-only image reference.
 
 Before running the add-on install, store the GitHub control token. The command
 writes the default path that `install/register_repo.py` derives from
