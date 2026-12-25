@@ -195,7 +195,8 @@ resource "aws_sfn_state_machine" "openci_tf" {
                 normalize_folder_outcome = true
                 "state.$"                = "$"
               }
-              End = true
+              Retry = [{ ErrorEquals = ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"], IntervalSeconds = 1, MaxAttempts = 3, BackoffRate = 2.0 }]
+              End   = true
             }
           }
         }
