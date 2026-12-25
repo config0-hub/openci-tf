@@ -699,7 +699,13 @@ locals {{
     )
     if console.returncode != 0:
         raise RuntimeError(console.stderr or console.stdout)
-    policy = json.loads(console.stdout.strip())
+    for line in reversed(console.stdout.splitlines()):
+        candidate = line.strip()
+        if candidate.startswith('"'):
+            policy = json.loads(candidate)
+            break
+    else:
+        raise ValueError(f"terraform console did not return JSON: {console.stdout[:200]!r}")
     if isinstance(policy, str):
         policy = json.loads(policy)
     return policy
