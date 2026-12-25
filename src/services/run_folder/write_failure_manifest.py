@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from src.core.logging import get_logger
@@ -19,6 +20,7 @@ from src.domain.engine.manifest import (
 )
 from src.domain.engine.result import ExecutionResult
 from src.domain.engine.run_artifact_layout import (
+    RunArtifactLayout,
     manifest_key_for_layout,
     resolve_run_artifact_layout,
 )
@@ -38,7 +40,27 @@ _ALLOWED_ACTIONS_BY_LANE = {
 }
 
 
-def _unwrap_task_input(event: dict) -> tuple[dict, object | None]:
+@dataclass(frozen=True)
+class FailureRecord:
+    """The failure manifest of one folder attempt, built and validated but not stored."""
+
+    manifest: dict
+    manifest_object_key: str
+    layout: RunArtifactLayout
+    pin: tuple[str, str] | None
+    tmp_bucket: str
+    done_bucket: str
+    package_bucket: str
+    run_id: str
+    folder: str
+    action: str
+    account_id: str
+    exec_id: str
+    attempt: int
+    outcome: dict[str, object]
+
+
+def unwrap_task_input(event: dict) -> tuple[dict, object | None]:
     wrapped = event.get("event")
     if isinstance(wrapped, dict):
         return wrapped, event.get("execution_started_at")
@@ -209,7 +231,6 @@ def _authoritative_summary(
     folder_keys,
     pr_number: int | None = None,
     pointer_type: str | None = None,
-    include_manifest_fields: bool = True,
 ) -> tuple[dict[str, object], dict[str, object], str]:
     succeeded = not bool(manifest.get("failure_reason"))
     failure_reason = None if succeeded else str(manifest.get("failure_reason") or "execution failed")
@@ -235,9 +256,6 @@ def _authoritative_summary(
     )
     summary["manifest_s3_uri"] = manifest["manifest_s3_uri"]
     summary["manifest_sha256"] = manifest["manifest_sha256"]
-    if not include_manifest_fields:
-        summary.pop("manifest_s3_uri", None)
-        summary.pop("manifest_sha256", None)
     validate_outer_child_output(
         summary,
         folder=folder,
@@ -258,12 +276,8 @@ def _authoritative_summary(
     return summary, outcome, status
 
 
-def handler(event: dict, _context: object) -> dict:
-    event, execution_started_at = _unwrap_task_input(event)
-    logger.info(
-        "write_failure_manifest handler invoked",
-        extra={"run_id": event.get("run_id"), "folder": event.get("folder"), "action": event.get("action")},
-    )
+def build_failure(event: dict, execution_started_at: object | None) -> FailureRecord:
+    """Build and validate the failure manifest of a folder attempt. Writes nothing."""
     tmp_bucket = os.environ["TMP_BUCKET_NAME"]
     done_bucket = os.environ["DONE_BUCKET_NAME"]
     package_bucket = os.environ.get("PACKAGE_BUCKET_NAME", tmp_bucket)
@@ -272,8 +286,6 @@ def handler(event: dict, _context: object) -> dict:
     action = str(event.get("action") or "plan")
     account_id = str(event.get("account_id") or "")
     attempt = _attempt(event)
-    raw_deadline = event.get("deadline_at")
-    deadline_at = raw_deadline if isinstance(raw_deadline, str) else None
     exec_id = _execution_id(event)
     failure_reason = _failure_reason(event)
     generated_at_source = _parse_submitted_at(event, execution_started_at)
@@ -317,7 +329,7 @@ def handler(event: dict, _context: object) -> dict:
         manifest_object_key=manifest_object_key,
     )
     # Validate the complete attempted output before the create-only S3 write.
-    _authoritative_summary(
+    _, outcome, _ = _authoritative_summary(
         event=event,
         manifest=manifest,
         exec_id=exec_id,
@@ -331,64 +343,77 @@ def handler(event: dict, _context: object) -> dict:
         pr_number=layout.pr_number,
         pointer_type=layout.pointer_type,
     )
-    registry_only = bool(event.get("registry_only"))
-    if registry_only:
-        summary, outcome, registry_status = _authoritative_summary(
-            event=event,
-            manifest=manifest,
-            exec_id=exec_id,
-            action=action,
-            tmp_bucket=tmp_bucket,
-            done_bucket=done_bucket,
-            account_id=account_id,
-            folder=folder,
-            attempt=attempt,
-            folder_keys=layout.folder_keys,
-            pr_number=layout.pr_number,
-            pointer_type=layout.pointer_type,
-            include_manifest_fields=False,
-        )
-        summary["registry_outcome"] = outcome
-        return summary
-    manifest, _ = _persist_manifest(
-        tmp_bucket,
-        done_bucket,
-        package_bucket,
-        manifest_object_key,
-        exec_id,
-        manifest,
+    return FailureRecord(
+        manifest=manifest,
+        manifest_object_key=manifest_object_key,
+        layout=layout,
+        pin=pin,
+        tmp_bucket=tmp_bucket,
+        done_bucket=done_bucket,
+        package_bucket=package_bucket,
+        run_id=run_id,
+        folder=folder,
+        action=action,
+        account_id=account_id,
+        exec_id=exec_id,
+        attempt=attempt,
+        outcome=outcome,
     )
+
+
+def handler(event: dict, _context: object) -> dict:
+    event, execution_started_at = unwrap_task_input(event)
+    logger.info(
+        "write_failure_manifest handler invoked",
+        extra={"run_id": event.get("run_id"), "folder": event.get("folder"), "action": event.get("action")},
+    )
+    failure = build_failure(event, execution_started_at)
+    manifest, _ = _persist_manifest(
+        failure.tmp_bucket,
+        failure.done_bucket,
+        failure.package_bucket,
+        failure.manifest_object_key,
+        failure.exec_id,
+        failure.manifest,
+    )
+    # An earlier attempt can have committed another manifest, and that one decides.
     summary, outcome, registry_status = _authoritative_summary(
         event=event,
         manifest=manifest,
-        exec_id=exec_id,
-        action=action,
-        tmp_bucket=tmp_bucket,
-        done_bucket=done_bucket,
-        account_id=account_id,
-        folder=folder,
-        attempt=attempt,
-        folder_keys=layout.folder_keys,
-        pr_number=layout.pr_number,
-        pointer_type=layout.pointer_type,
+        exec_id=failure.exec_id,
+        action=failure.action,
+        tmp_bucket=failure.tmp_bucket,
+        done_bucket=failure.done_bucket,
+        account_id=failure.account_id,
+        folder=failure.folder,
+        attempt=failure.attempt,
+        folder_keys=failure.layout.folder_keys,
+        pr_number=failure.layout.pr_number,
+        pointer_type=failure.layout.pointer_type,
     )
-    evidence = read_check_evidence(event, tmp_bucket, layout, pin, committed=manifest)
+    evidence = read_check_evidence(
+        event, failure.tmp_bucket, failure.layout, failure.pin, committed=manifest
+    )
     if evidence is not None and registry_status == "succeeded" and evidence.failure():
         raise ValueError("committed plan has no admissible check evidence")
-    if run_id and folder and os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+    raw_deadline = event.get("deadline_at")
+    if failure.run_id and failure.folder and os.environ.get("RUN_REGISTRY_TABLE_NAME"):
         put_folder_attempt(
-            run_id=run_id,
-            folder=folder,
-            account_id=account_id,
-            execution_id=exec_id,
-            attempt=attempt,
+            run_id=failure.run_id,
+            folder=failure.folder,
+            account_id=failure.account_id,
+            execution_id=failure.exec_id,
+            attempt=failure.attempt,
             status=registry_status,
             manifest_s3_uri=str(manifest["manifest_s3_uri"]),
             manifest_sha256=str(manifest["manifest_sha256"]),
             outcome=outcome,
-            deadline_at=deadline_at,
+            deadline_at=raw_deadline if isinstance(raw_deadline, str) else None,
             step_index=registry_step_index_from_state(event.get("step_index")),
             checks=evidence.checks if evidence else None,
         )
-    logger.info("write_failure_manifest handler completed", extra={"run_id": run_id, "folder": folder, "action": action})
+    logger.info(
+        "write_failure_manifest handler completed",
+        extra={"run_id": failure.run_id, "folder": failure.folder, "action": failure.action},
+    )
     return summary

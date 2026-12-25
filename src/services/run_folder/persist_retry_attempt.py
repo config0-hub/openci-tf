@@ -25,7 +25,8 @@ class CredentialRetry:
 
     @classmethod
     def from_event(cls, event: dict[str, Any]) -> "CredentialRetry":
-        state, execution_started_at = _unwrap_task_input(event)
+        unwrapped, execution_started_at = write_failure_manifest.unwrap_task_input(event)
+        state = deepcopy(unwrapped)
         attempt, execution = _attempt_source(state)
         exec_id = _optional_execution_id(execution)
         submitted_at = _submitted_at(execution, state, execution_started_at)
@@ -57,13 +58,6 @@ class CredentialRetry:
         # encounters credential expiry before it can produce a result envelope.
         state["submitted_at"] = self.submitted_at
         return state
-
-
-def _unwrap_task_input(event: dict[str, Any]) -> tuple[dict[str, Any], object | None]:
-    wrapped = event.get("event")
-    if isinstance(wrapped, dict):
-        return deepcopy(wrapped), event.get("execution_started_at")
-    return deepcopy(event), None
 
 
 def _attempt_source(state: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -123,23 +117,17 @@ def handler(event: dict[str, Any], _context: object) -> dict[str, Any]:
         "persist_retry_attempt handler invoked",
         extra={"run_id": retry.state.get("run_id"), "folder": retry.state.get("folder"), "action": "retry"},
     )
-    summary = write_failure_manifest.handler(retry.manifest_event(), _context)
-    outcome = summary.get("registry_outcome")
-    if not isinstance(outcome, dict):
-        raise ValueError("credential retry manifest did not return a registry outcome")
-    execution_id = summary.get("exec_id")
-    if not isinstance(execution_id, str) or not execution_id:
-        raise ValueError("credential retry manifest did not return an execution id")
+    failure = write_failure_manifest.build_failure(retry.manifest_event(), None)
     put_folder_attempt(
         run_id=str(retry.state["run_id"]),
         folder=str(retry.state["folder"]),
         account_id=str(retry.state["account_id"]),
-        execution_id=execution_id,
+        execution_id=failure.exec_id,
         attempt=retry.attempt,
         status="failed",
         manifest_s3_uri=None,
         manifest_sha256=None,
-        outcome=outcome,
+        outcome=failure.outcome,
         deadline_at=(
             retry.state.get("deadline_at")
             if isinstance(retry.state.get("deadline_at"), str)
