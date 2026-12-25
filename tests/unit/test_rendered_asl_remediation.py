@@ -14,10 +14,6 @@ from unittest.mock import Mock
 import pytest
 
 from src.core.models import FolderConfig, MutationVerbConfig, RepoSettings
-from src.domain.engine.inner_run_folder_state import (
-    collect_task_parameters,
-    route_after_placeholder_failure,
-)
 from src.domain.engine.artifact_paths import manifest_key, pr_pointer_key
 from src.domain.engine.manifest import build_failure_manifest, validate_manifest_schema
 from src.domain.engine.outer_map_state import merge_map_item
@@ -32,6 +28,10 @@ from src.services.run_folder import (
     persist_retry_attempt,
     prepare_and_submit,
     write_failure_manifest,
+)
+from tests.helpers.inner_run_folder_state import (
+    collect_task_parameters,
+    route_after_placeholder_failure,
 )
 from tests.unit.manifest_fixtures import (
     committed_success_plan_manifest,

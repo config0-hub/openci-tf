@@ -135,11 +135,6 @@ def format_command_timestamp(when: datetime | None = None) -> str:
     return moment.strftime(_TIMESTAMP_FORMAT)
 
 
-def parse_command_timestamp(value: str) -> datetime:
-    """Inverse of format_command_timestamp; raises ValueError on any other shape."""
-    return datetime.strptime(value.strip(), _TIMESTAMP_FORMAT).replace(tzinfo=timezone.utc)
-
-
 def format_commands_run_marker(repo_name: str, pr_number: int) -> str:
     if pr_number < 1:
         raise ValueError("pr_number must be positive")

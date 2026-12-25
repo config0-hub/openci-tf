@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Config0, Inc.
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Tests for Infracost JSON table rendering and stable comment upserts."""
+"""Tests for comment bounding with a cost table and stable comment reposts."""
 from __future__ import annotations
 
 import json
@@ -10,120 +10,18 @@ from types import SimpleNamespace
 import pytest
 
 from src.domain.formatters.artifacts import bound_comment, folder_comment
-from src.domain.formatters.infracost_table import render_infracost_table
 from src.platform.github.client import GitHubClient
 from src.services.render import handler as render_handler
 
 _FIXTURES = Path("tests/fixtures/artifacts")
 _SAMPLE_JSON = _FIXTURES / "infracost_breakdown.json"
+_SAMPLE_TABLE = _FIXTURES / "infracost_table.md"
 
 
 def _load_sample() -> str:
     if not _SAMPLE_JSON.exists():
         pytest.skip("infracost breakdown fixture unavailable")
     return _SAMPLE_JSON.read_text()
-
-
-def test_render_realistic_infracost_json_has_itemized_rows_and_no_raw_json():
-    text = _load_sample()
-    table = render_infracost_table(text)
-    rendered = folder_comment(
-        "infra/a",
-        {"status": "succeeded", "account_id": "123456789012"},
-        {
-            "init.out": "ok",
-            "validate.out": "valid",
-            "tf/plan.out": "Plan: 0 to add, 0 to change, 0 to destroy",
-            "tfsec.json": '{"results":[]}',
-            "infracost.json": text,
-            "infracost.output": table,
-        },
-        action="plan",
-    )
-    assert "aws_instance.probe" in table
-    assert "Instance usage (Linux/UNIX, on-demand, t3.nano)" in table
-    assert "root_block_device" in table
-    assert "Storage (general purpose SSD, gp3)" in table
-    assert "Monthly cost depends on usage" in table
-    assert "OVERALL TOTAL" in table
-    assert "$5.73" in table
-    assert '"projects"' not in rendered
-    assert '{"' not in rendered
-
-
-def test_render_skipped_malformed_empty_and_zero_cost_payloads():
-    assert "not configured" in render_infracost_table('{"skipped":true,"reason":"not configured"}')
-    assert "invalid JSON" in render_infracost_table("{not-json")
-    assert "empty breakdown" in render_infracost_table('{"projects":[]}')
-    zero = json.dumps({
-        "totalMonthlyCost": "0",
-        "projects": [{
-            "name": ".",
-            "breakdown": {
-                "resources": [{
-                    "name": "aws_s3_bucket.free",
-                    "costComponents": [{
-                        "name": "Standard storage",
-                        "unit": "GB",
-                        "monthlyQuantity": "0",
-                        "price": "0.023",
-                        "monthlyCost": "0",
-                    }],
-                }],
-                "totalMonthlyCost": "0",
-            },
-        }],
-    })
-    table = render_infracost_table(zero)
-    assert "aws_s3_bucket.free" in table
-    assert "$0.00" in table
-
-
-def test_render_large_payload_truncates_explicitly_but_keeps_totals_and_paid_rows():
-    resources = []
-    for index in range(80):
-        resources.append({
-            "name": f"aws_instance.node{index}",
-            "costComponents": [{
-                "name": "Instance usage",
-                "unit": "hours",
-                "monthlyQuantity": "730",
-                "price": "0.01",
-                "monthlyCost": "7.30",
-            }],
-        })
-    payload = json.dumps({
-        "totalMonthlyCost": "584.00",
-        "projects": [{"name": ".", "breakdown": {"resources": resources, "totalMonthlyCost": "584.00"}}],
-    })
-    table = render_infracost_table(payload, max_rows=12)
-    assert "truncated" in table
-    assert "OVERALL TOTAL" in table
-    assert "PROJECT TOTAL" in table
-    assert "$7.30" in table
-
-
-def test_render_truncation_never_keeps_orphan_component_rows():
-    resources = []
-    for index in range(40):
-        resources.append({
-            "name": f"aws_instance.node{index}",
-            "costComponents": [{
-                "name": "Instance usage",
-                "unit": "hours",
-                "monthlyQuantity": "730",
-                "price": "0.01",
-                "monthlyCost": "7.30",
-            }],
-        })
-    payload = json.dumps({
-        "totalMonthlyCost": "292.00",
-        "projects": [{"name": ".", "breakdown": {"resources": resources, "totalMonthlyCost": "292.00"}}],
-    })
-    table = render_infracost_table(payload, max_rows=8)
-    for line in table.splitlines():
-        if "Instance usage" in line:
-            assert "aws_instance." in table.split(line)[0]
 
 
 def test_render_repeated_folder_and_summary_delete_and_repost_gets_new_ids(monkeypatch):
@@ -196,7 +94,7 @@ def _assert_balanced_markdown(rendered: str) -> None:
 
 def test_bound_comment_truncation_retains_single_tag_and_cost_totals():
     tag = "#openci-tf:::tag::cost-table"
-    table = render_infracost_table(_load_sample())
+    table = _SAMPLE_TABLE.read_text()
     body = "## Terraform\n\n### 5 Cost\n```\n" + table + "\n```\n" + ("detail line\n" * 20_000)
     rendered = bound_comment(body, max_chars=8_000, suffix=f"\n\n{tag}")
     assert len(rendered) <= 8_000
@@ -219,7 +117,7 @@ def test_bound_comment_preserves_cost_section_after_huge_plan():
         "tfsec.json": '{"results":[]}',
         "tfsec.output": "No problems detected!",
         "infracost.json": sample,
-        "infracost.output": render_infracost_table(sample),
+        "infracost.output": _SAMPLE_TABLE.read_text(),
     }
     body = folder_comment("infra/a", {"folder": "infra/a", "succeeded": True, "account_id": "123456789012"}, artifacts)
     rendered = bound_comment(body, max_chars=40_000, suffix=f"\n\n{tag}")
@@ -258,7 +156,7 @@ def test_bound_comment_huge_plan_preserves_realistic_folder_comment_order():
         "tfsec.json": tfsec_json,
         "tfsec.output": "Result #1 HIGH S3 bucket encryption disabled",
         "infracost.json": _load_sample(),
-        "infracost.output": render_infracost_table(_load_sample()),
+        "infracost.output": _SAMPLE_TABLE.read_text(),
     }
     body = folder_comment("infra/a", {"folder": "infra/a", "succeeded": True, "account_id": "123456789012"}, artifacts)
     rendered = bound_comment(body, max_chars=40_000, suffix=f"\n\n{tag}")

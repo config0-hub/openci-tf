@@ -1510,22 +1510,6 @@ def bound_status_progress_comment(
     return bound_comment(visible, max_chars=max_chars, suffix=f"\n\n{marker}")
 
 
-def status_comment_in_progress(
-    commit_hash: str, console_url: str, run_id: str, *, now: int | None = None
-) -> str:
-    """Original-style transient CI Details comment posted immediately after command acceptance."""
-    return "\n".join(
-        [
-            "\n## CI Details ",
-            f"+ {commit_hash}",
-            f"+ [ci pipeline]({console_url})",
-            "+ status: in_progress",
-            "",
-            status_comment_marker(run_id, now=now),
-        ]
-    )
-
-
 def mutation_status_comment_in_progress(
     *,
     action: str,

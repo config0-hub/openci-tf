@@ -5,25 +5,6 @@ from __future__ import annotations
 
 from typing import Any
 
-_COLLECT_BASE_FIELDS = (
-    "exec_id",
-    "attempt",
-    "succeeded",
-    "credential_expired",
-    "steps",
-    "error",
-    "pointers",
-    "action",
-    "repo_name",
-    "commit_hash",
-    "rules_commit",
-    "rules_tree",
-    "account_id",
-    "folder",
-    "run_id",
-    "submitted_at",
-)
-
 
 def collect_task_parameters(state: dict[str, Any], *, mutation: bool) -> dict[str, Any]:
     """Mirror lane-specialized Collect task parameters after ProbeDone."""

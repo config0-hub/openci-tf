@@ -63,22 +63,6 @@ def parse_pipeline(text: str, *, name: str = "") -> Pipeline:
     return Pipeline(name=name, steps=tuple(steps))
 
 
-def discover_pipelines(root: Path) -> dict[str, Path]:
-    """Return safe pipeline names mapped to their YAML definition paths."""
-    base = (root / _PIPELINES_ROOT).resolve()
-    if not base.is_dir():
-        return {}
-    discovered: dict[str, Path] = {}
-    for path in sorted(base.rglob("*.yaml")):
-        resolved = path.resolve()
-        if base not in resolved.parents:
-            raise ConfigResolutionError("pipeline path escapes .openci_tf/pipelines")
-        name = path.relative_to(base).with_suffix("").as_posix()
-        _validate_pipeline_name(name)
-        discovered[name] = resolved
-    return discovered
-
-
 def flatten_pipeline_folders(
     pipeline: Pipeline,
     *,

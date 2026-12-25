@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from src.core.errors import ConfigResolutionError, ConfigValidationError
-from src.domain.config.pipeline import canonical_pipeline_sha256, discover_pipelines, load_pipeline, parse_pipeline
+from src.domain.config.pipeline import canonical_pipeline_sha256, load_pipeline, parse_pipeline
 
 
 _VALID_CONFIG = "account_alias: target\n"
@@ -39,9 +39,6 @@ steps:
 """,
     )
 
-    assert discover_pipelines(tmp_path) == {
-        "data/primary": (tmp_path / ".openci_tf" / "pipelines" / "data" / "primary.yaml").resolve()
-    }
     pipeline = load_pipeline(tmp_path, "data/primary")
 
     assert pipeline.name == "data/primary"
@@ -117,21 +114,3 @@ def test_load_pipeline_rejects_unsafe_name_and_path_escape(tmp_path: Path) -> No
         load_pipeline(tmp_path, "primary:bad")
     with pytest.raises(ConfigResolutionError, match="pipeline name 'all' is reserved"):
         load_pipeline(tmp_path, "all")
-
-
-def test_discover_pipelines_rejects_unsafe_name(tmp_path: Path) -> None:
-    path = tmp_path / ".openci_tf" / "pipelines" / "bad:name.yaml"
-    path.parent.mkdir(parents=True)
-    path.write_text("steps:\n  - folder: infra/vpc\n")
-
-    with pytest.raises(ConfigResolutionError, match="invalid pipeline name"):
-        discover_pipelines(tmp_path)
-
-
-def test_discover_pipelines_rejects_reserved_all_name(tmp_path: Path) -> None:
-    path = tmp_path / ".openci_tf" / "pipelines" / "all.yaml"
-    path.parent.mkdir(parents=True)
-    path.write_text("steps:\n  - folder: infra/vpc\n")
-
-    with pytest.raises(ConfigResolutionError, match="pipeline name 'all' is reserved"):
-        discover_pipelines(tmp_path)

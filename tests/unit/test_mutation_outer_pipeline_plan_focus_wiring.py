@@ -6,11 +6,11 @@ from __future__ import annotations
 
 import pytest
 
-from src.domain.engine.inner_run_folder_state import collect_task_parameters
 from src.domain.engine.manifest import _artifact_names_for_action
 from src.domain.engine.outer_map_state import compact_map_item, merge_map_item
 from src.services.run_folder import persist_retry_attempt
 from tests.helpers.asl_reachability import render_mutation_outer_definition
+from tests.helpers.inner_run_folder_state import collect_task_parameters
 from tests.helpers.rendered_run_folder_asl import load_rendered_run_folder_definition
 
 _UPSTREAMS = {

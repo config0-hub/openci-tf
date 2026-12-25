@@ -17,7 +17,6 @@ from src.domain.cmd_builder.script_generator import ScriptParams, render
 from src.domain.engine.result import derive_error_from_steps
 from src.domain.formatters.artifacts import (
     folder_comment,
-    status_comment_in_progress,
     summary,
 )
 from src.platform.aws.infracost_key import validate_infracost_key_path
@@ -218,17 +217,6 @@ def test_derive_error_prefers_actionable_not_set_over_noise():
     output = "Dload  Upload   Total   Spent    Left  Speed\nAPI key not set"
     derived = derive_error_from_steps([{"status": "failed", "output": output}])
     assert derived == "API key not set"
-
-
-def test_status_comment_in_progress_matches_original_shape():
-    execution_arn = "arn:aws:states:us-east-1:123456789012:execution:openci-tf:abc"
-    console_url = f"https://console.aws.amazon.com/states/home?region=us-east-1#/executions/details/{execution_arn}"
-    body = status_comment_in_progress(_FULL_SHA, console_url, "trigger-7-c42", now=1_700_000_000)
-    assert body.startswith("\n## CI Details ")
-    assert f"+ {_FULL_SHA}" in body
-    assert f"+ [ci pipeline]({console_url})" in body
-    assert "+ status: in_progress" in body
-    assert body.endswith("#openci-tf:::status_comment\ttrigger-7-c42\t1700003600")
 
 
 def test_summary_uses_icon_cells_without_legend():

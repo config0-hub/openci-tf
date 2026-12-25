@@ -19,7 +19,6 @@ from src.domain.formatters.command_audit import (
     format_command_audit_comment,
     format_commands_run_marker,
     parse_audit_rows,
-    parse_command_timestamp,
     unsupported_command_help_comment,
 )
 from src.platform.aws import audit_lock
@@ -155,10 +154,6 @@ def test_append_audit_row_keeps_only_newest_rows():
     assert rows[0][1] == "tf report 5"
     assert rows[-1][1] == f"tf report {MAX_AUDIT_ROWS + 4}"
     assert len(body) < 65_536 // 2
-
-
-def test_parse_command_timestamp_inverts_format():
-    assert parse_command_timestamp("2026-08-18 10:03 UTC") == _WHEN
 
 
 def test_append_audit_row_fails_loud_on_malformed_existing_row():

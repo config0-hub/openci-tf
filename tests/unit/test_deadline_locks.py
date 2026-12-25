@@ -9,11 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.core.errors import (
-    BudgetUnmintableError,
-    DeadlineExceededError,
-    PollDeadlineExceededError,
-)
+from src.core.errors import BudgetUnmintableError, DeadlineExceededError
 from src.domain.accounts.budget import compute_ttl, default_budget_for_action
 from src.domain.deadlines import (
     compute_deadline_at,
