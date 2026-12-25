@@ -326,7 +326,8 @@ just verify       # post-update checks, including legacy lock-table absence
 The engine (`just engine`) and target role recipes only need re-applying when
 their own inputs change (engine release zip, target account list or IAM).
 Changing per-account intent permission uses `just account-set-apply` and does not
-require redeploy.
+require redeploy. Code changes ship with `just deploy`: `just register-target`
+and `just deploy-infra` build and push no image.
 
 ## Enable apply and destroy
 
@@ -518,9 +519,12 @@ is required.
 
    Resolves the hub account from the authenticated AWS identity, stores the same
    derived ExternalId in the DynamoDB alias row, appends the account id to
-   `target_account_ids` (without duplicates), and runs `just deploy` to refresh
-   hub IAM. Runtime recomputes the value and fails loud if the stored row does
-   not match.
+   `target_account_ids` (without duplicates), and runs `just deploy-infra` to
+   refresh hub IAM. That recipe applies the deploy stack with the image that ECR
+   already holds for the checked-out `IMAGE_VERSION`. It builds and pushes no
+   image, and it fails when that image is not in ECR. Code changes ship with
+   `just deploy`. Runtime recomputes the ExternalId and fails loud if the stored
+   row does not match.
 
 Lower-level recipes (`just register-account`, `just config set target_account_ids …`,
 `just target-create-aws-readonly`, `just target-create-aws-poweruser`) remain

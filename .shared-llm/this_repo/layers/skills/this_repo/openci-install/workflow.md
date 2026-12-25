@@ -58,6 +58,10 @@ just target-onboard <leases-1 id>
 just register-target secondary <leases-2 id>
 ```
 
+`just register-target` runs `just deploy-infra`: it refreshes hub IAM with the
+image that `just install` pushed, and builds and pushes none. If the code in the
+checkout changed after `just install`, ship it with `just deploy`.
+
 ## Phase 4 - prove it
 
 Comment `tf plan terraform/primary/ap-northeast-1/03-sqs` on PR #1 and require the

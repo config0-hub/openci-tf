@@ -228,19 +228,12 @@ docker-push:
     docker build --platform linux/amd64 --provenance=false --build-arg EXTRA_CA_CERT="{{env_var_or_default('EXTRA_CA_CERT', 'docker/certs/extra-ca.crt.optional')}}" -f docker/Dockerfile -t "${REPO}:${IMAGE_TAG}" .
     docker push "${REPO}:${IMAGE_TAG}"
 
-deploy:
+# Build and push the image, then apply infra/deploy. Code changes ship with this recipe.
+deploy: _deploy-init && _deploy-apply
     #!/usr/bin/env bash
     set -euo pipefail
     # shellcheck source=scripts/phase_timing.sh
     source ./scripts/phase_timing.sh
-    ACCT="$(aws sts get-caller-identity --query Account --output text)"
-    BUCKET="{{OPENCI_TF_PROJECT}}-state-${ACCT}"
-    ./scripts/deploy_tfvars.sh "{{OPENCI_TF_REGION}}" --require-target-accounts
-    deploy_terraform_init() {
-    ./scripts/generate_backend.sh "$BUCKET" deploy "{{OPENCI_TF_REGION}}" infra/deploy
-    terraform -chdir=infra/deploy init -reconfigure -input=false -backend-config=use_lockfile=true
-    }
-    phase_timing_run terraform-init deploy_terraform_init
     deploy_ecr_bootstrap() {
     # Fresh installs and interrupted deploys need module.ecr in state before push.
     # Upgrades skip the targeted apply when module.ecr already satisfies plan.
@@ -256,6 +249,31 @@ deploy:
     }
     phase_timing_run ecr-bootstrap deploy_ecr_bootstrap
     phase_timing_run engine-image just docker-push
+
+# Apply infra/deploy with the image that ECR already holds for IMAGE_VERSION: no build, no push.
+deploy-infra: _deploy-init _deploy-apply
+
+_deploy-init:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # shellcheck source=scripts/phase_timing.sh
+    source ./scripts/phase_timing.sh
+    ACCT="$(aws sts get-caller-identity --query Account --output text)"
+    BUCKET="{{OPENCI_TF_PROJECT}}-state-${ACCT}"
+    ./scripts/deploy_tfvars.sh "{{OPENCI_TF_REGION}}" --require-target-accounts
+    deploy_terraform_init() {
+    ./scripts/generate_backend.sh "$BUCKET" deploy "{{OPENCI_TF_REGION}}" infra/deploy
+    terraform -chdir=infra/deploy init -reconfigure -input=false -backend-config=use_lockfile=true
+    }
+    phase_timing_run terraform-init deploy_terraform_init
+
+_deploy-apply:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # shellcheck source=scripts/phase_timing.sh
+    source ./scripts/phase_timing.sh
+    ACCT="$(aws sts get-caller-identity --query Account --output text)"
+    BUCKET="{{OPENCI_TF_PROJECT}}-state-${ACCT}"
     deploy_terraform_apply() {
     terraform -chdir=infra/deploy apply -input=false -auto-approve
     }
