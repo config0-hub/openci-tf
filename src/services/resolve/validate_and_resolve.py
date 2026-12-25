@@ -14,7 +14,7 @@ import boto3
 from src.core.errors import BudgetUnmintableError, ConfigResolutionError, LockHeldError
 from src.core.logging import get_logger
 from src.core.models import FolderConfig
-from src.domain.accounts.aliases import load_account_alias
+from src.domain.accounts.aliases import AccountAlias, load_account_alias
 from src.domain.accounts.binding import (
     account_binding_from_alias,
     account_binding_from_dict,
@@ -359,6 +359,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     now = int(time.time())
     candidates: list[dict[str, Any]] = []
     folder_windows: list[tuple[int, int]] = []
+    account_by_alias: dict[str, AccountAlias] = {}
     for folder in folders:
         raw = configs.get(folder)
         if not isinstance(raw, dict):
@@ -381,9 +382,11 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                     f"intent account binding mismatch for folder {folder!r}"
                 )
         else:
-            binding = account_binding_from_alias(
-                load_account_alias(config.account_alias)
-            )
+            account = account_by_alias.get(config.account_alias)
+            if account is None:
+                account = load_account_alias(config.account_alias)
+                account_by_alias[config.account_alias] = account
+            binding = account_binding_from_alias(account)
         account_id = binding.account_id
         budget = default_budget_for_action(action, config.timeout)
         try:

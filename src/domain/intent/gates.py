@@ -91,6 +91,7 @@ def evaluate_intent_gates(
     ``plan_lookups`` holds the lookups of an earlier call for the same intent.
     """
     failures: list[IntentGateFailure] = []
+    account_by_alias: dict[str, AccountAlias] = {}
     account_by_folder: dict[str, AccountAlias] = {}
 
     for folder in folders:
@@ -98,16 +99,19 @@ def evaluate_intent_gates(
         if config is None:
             failures.append(IntentGateFailure(f"folder {folder!r} has no .openci_tf/config.yaml", folder=folder))
             continue
-        try:
-            account = load_account_alias(config.account_alias)
-        except ConfigValidationError as exc:
-            failures.append(
-                IntentGateFailure(
-                    f"account alias {config.account_alias!r} is invalid or not registered: {exc}",
-                    folder=folder,
+        account = account_by_alias.get(config.account_alias)
+        if account is None:
+            try:
+                account = load_account_alias(config.account_alias)
+            except ConfigValidationError as exc:
+                failures.append(
+                    IntentGateFailure(
+                        f"account alias {config.account_alias!r} is invalid or not registered: {exc}",
+                        folder=folder,
+                    )
                 )
-            )
-            continue
+                continue
+            account_by_alias[config.account_alias] = account
         account_by_folder[folder] = account
         if not account.enable_apply:
             failures.append(

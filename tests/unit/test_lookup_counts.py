@@ -484,20 +484,20 @@ def test_an_alias_that_changes_account_between_the_gates_is_looked_up_again(
 
 
 def test_alias_reads_for_three_folders(world: _World) -> None:
-    """The three folders share one alias, and each loop reads it once per folder."""
+    """The three folders share one alias, and each loop reads it once."""
     folders = _FOLDERS[:3]
     world.add_plan(folders)
 
     failure, _record = _apply_intent(folders)
 
     assert failure is None
-    assert world.alias_reads == [_ALIAS, _ALIAS, _ALIAS]
+    assert world.alias_reads == [_ALIAS]
 
     world.alias_reads.clear()
     resolved = _resolve_plan(folders=folders)
 
     assert resolved["folders"] == folders
-    assert world.alias_reads == [_ALIAS, _ALIAS, _ALIAS]
+    assert world.alias_reads == [_ALIAS]
 
 
 @pytest.mark.parametrize(
