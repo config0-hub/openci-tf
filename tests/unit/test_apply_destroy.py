@@ -481,7 +481,7 @@ def test_intent_and_confirmation_after_same_head_plan(monkeypatch, mutation, poi
                 "last_modified": datetime.now(timezone.utc), "checksum_sha256": hashlib.sha256(body).hexdigest()}
     for module in (s3, plan_lookup):
         monkeypatch.setattr(module, "get_object_bytes", read)
-        monkeypatch.setattr(module, "head_object", info)
+    monkeypatch.setattr(s3, "head_object", info)
     def commit(run, decision):
         runs[run] = dict(trigger_id="t", repo_name=repo, action=action, run_id=run, commit_hash=head,
                          status="failed" if decision == "deny" else "succeeded", created_at=100,
