@@ -12,6 +12,7 @@ from src.domain.engine.artifact_paths import (
     FolderArtifactKeys,
     artifact_env_suffix,
     build_folder_artifact_keys_for_run,
+    text_artifact_keys,
 )
 from src.domain.engine.plan_artifacts import plan_retention_days
 from src.platform.aws import s3
@@ -74,21 +75,7 @@ def artifact_upload_secrets(
     expiry: int,
 ) -> dict[str, str]:
     """Return one upload URL for each named artifact of the folder."""
-    keys = {
-        "checks.json": folder_keys.checks_json,
-        "init.out": folder_keys.init_out,
-        "validate.out": folder_keys.validate_out,
-        "tf/plan.out": folder_keys.plan_out,
-        "destroy.plan.out": folder_keys.destroy_plan_out,
-        "apply.out": f"{folder_keys.prefix}apply.out",
-        "destroy.out": f"{folder_keys.prefix}destroy.out",
-        "plan-show.out": f"{folder_keys.prefix}plan-show.out",
-        "drift.json": folder_keys.drift_json,
-        "tfsec.json": folder_keys.tfsec_json,
-        "tfsec.output": folder_keys.tfsec_output,
-        "infracost.json": folder_keys.infracost_json,
-        "infracost.output": folder_keys.infracost_output,
-    }
+    keys = text_artifact_keys(folder_keys)
     return {
         f"ARTIFACT_PUT_URL_{artifact_env_suffix(artifact)}": s3.presign_put(
             bucket, keys[artifact], expiry
