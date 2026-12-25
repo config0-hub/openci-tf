@@ -21,7 +21,7 @@ from src.domain.run.folder_id import decode_folder_id, encode_folder_id
 from src.domain.run.request import RunRequestValidationError, parse_run_request
 from src.platform.aws import admin_registry
 from src.platform.aws.dynamo_codec import normalize_dynamo_item
-from src.platform.aws.run_registry import expire_ttl, is_expired
+from src.platform.aws.run_registry import RunRegistryQueryError, expire_ttl, is_expired
 from src.services.api import handler as api_handler
 
 _FULL_SHA = "a" * 40
@@ -608,6 +608,35 @@ def test_api_admin_routes_require_admin_read_class_before_io(route: str, monkeyp
     ):
         response = api_handler.handler(_admin_event(route), None)
     assert response["statusCode"] == 403
+
+
+@pytest.mark.parametrize(
+    ("route", "reader", "cursor_error"),
+    [
+        ("GET /repos", "list_repo_registrations", admin_registry.AdminCursorError),
+        ("GET /accounts", "list_account_targets", admin_registry.AdminCursorError),
+        ("GET /locks", "list_active_locks", admin_registry.AdminCursorError),
+        ("GET /gates", "list_folder_gate_projections", RunRegistryQueryError),
+    ],
+)
+def test_api_admin_routes_refuse_a_bad_limit_and_a_bad_cursor(route, reader, cursor_error):
+    event = _admin_event(route)
+    with patch(f"src.services.api.handler.{reader}") as listing:
+        response = api_handler.handler({**event, "queryStringParameters": {"limit": "x"}}, None)
+        assert response["statusCode"] == 400
+        assert json.loads(response["body"]) == {"error": "limit must be an integer"}
+        listing.assert_not_called()
+
+        listing.side_effect = cursor_error("bad cursor")
+        response = api_handler.handler({**event, "queryStringParameters": {"cursor": "c"}}, None)
+        assert response["statusCode"] == 400
+        assert json.loads(response["body"]) == {"error": "bad cursor"}
+        listing.assert_called_once_with(limit=25, cursor="c")
+
+        # Any other error of the reader is not the caller's fault.
+        listing.side_effect = ValueError("bad row")
+        with pytest.raises(ValueError, match="bad row"):
+            api_handler.handler(event, None)
 
 
 @pytest.mark.parametrize(

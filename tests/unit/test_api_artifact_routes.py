@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -13,8 +14,10 @@ import boto3
 import pytest
 from botocore.exceptions import ClientError
 
+from src.domain.engine.artifact_limits import MAX_BINARY_PLAN_BYTES
 from src.domain.engine.manifest import _canonical_manifest_digest
 from src.domain.run.folder_id import encode_folder_id
+from src.platform.aws import s3
 from src.services.api import artifact_access, handler as api
 from tests.unit.manifest_fixtures import committed_success_plan_manifest
 
@@ -74,9 +77,11 @@ class _World:
             commit_hash=_COMMIT,
             folder=_FOLDER,
         )
-        self.objects: dict[str, tuple[str, bytes]] = {}
-        # S3 functions that find no artifact, find one that grew too large since
-        # the call before, or are refused by AWS.
+        self.objects: dict[str, tuple[str | None, bytes]] = {}
+        # The S3 requests for the artifact, in order.
+        self.requests: list[str] = []
+        # Requests, as "HEAD 1" or "GET 2", that find no artifact, find one that
+        # grew too large since the request before, or are refused by AWS.
         self.gone: set[str] = set()
         self.grown: set[str] = set()
         self.denied: set[str] = set()
@@ -134,55 +139,32 @@ class _World:
             self.folder_reads_left -= 1
         return {"Item": self.folder}
 
-    # The S3 functions that the handler imports.
+    # The S3 client.
 
-    def _read(self, function: str, bucket: str, key: str) -> tuple[str, bytes] | None:
+    def _answer(self, method: str, bucket: str, key: str) -> tuple[dict[str, Any], bytes]:
         uri = f"s3://{bucket}/{key}"
+        request = ""
         if uri != self.manifest["manifest_s3_uri"]:
-            if function in self.denied:
-                raise ClientError(
-                    {"Error": {"Code": "AccessDenied", "Message": "denied"}}, function
-                )
-            if function in self.gone:
-                return None
-        return self.objects.get(uri)
+            self.requests.append(method)
+            request = f"{method} {self.requests.count(method)}"
+        if request in self.denied:
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "denied"}}, method)
+        if request in self.gone or uri not in self.objects:
+            code = "404" if method == "HEAD" else "NoSuchKey"
+            raise ClientError({"Error": {"Code": code, "Message": "missing"}}, method)
+        content_type, body = self.objects[uri]
+        length = MAX_BINARY_PLAN_BYTES + 1 if request in self.grown else len(body)
+        answer: dict[str, Any] = {"ContentLength": length, "LastModified": _NOW}
+        if content_type is not None:
+            answer["ContentType"] = content_type
+        return answer, body
 
-    def head_object(self, bucket: str, key: str) -> dict[str, Any] | None:
-        found = self._read("head_object", bucket, key)
-        if found is None:
-            return None
-        return {"content_length": len(found[1]), "content_type": found[0]}
+    def head_object(self, *, Bucket: str, Key: str, **_kwargs: Any) -> dict[str, Any]:
+        return self._answer("HEAD", Bucket, Key)[0]
 
-    def get_object_bytes(self, bucket: str, key: str, max_bytes: int) -> bytes | None:
-        found = self._read("get_object_bytes", bucket, key)
-        if found is None:
-            return None
-        if len(found[1]) > max_bytes or "get_object_bytes" in self.grown:
-            raise ValueError(f"object exceeds {max_bytes} bytes")
-        return found[1]
-
-    def get_bounded_json(self, bucket: str, key: str, max_bytes: int) -> dict[str, Any] | None:
-        found = self._read("get_bounded_json", bucket, key)
-        if found is None:
-            return None
-        if len(found[1]) > max_bytes:
-            raise ValueError(f"JSON sidecar exceeds {max_bytes} bytes")
-        payload = json.loads(found[1])
-        if not isinstance(payload, dict):
-            raise TypeError("JSON sidecar must be an object")
-        return payload
-
-    def get_bounded_text(
-        self, bucket: str, key: str, max_bytes: int, allowed: frozenset[str]
-    ) -> tuple[str, str] | None:
-        found = self._read("get_bounded_text", bucket, key)
-        if found is None:
-            return None
-        if len(found[1]) > max_bytes:
-            raise ValueError(f"artifact exceeds {max_bytes} bytes")
-        if found[0] not in allowed:
-            raise ValueError("artifact content type is not allowed")
-        return found[0], found[1].decode("utf-8")
+    def get_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
+        answer, body = self._answer("GET", Bucket, Key)
+        return {**answer, "Body": io.BytesIO(body)}
 
     def presign_get(self, bucket: str, key: str, expires_in: int) -> str:
         return f"https://signed.example/{bucket}/{key}?ttl={expires_in}"
@@ -199,14 +181,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(artifact_access, "datetime", _Clock)
     monkeypatch.setattr(boto3, "resource", fake.resource)
-    for name in (
-        "get_bounded_json",
-        "get_bounded_text",
-        "get_object_bytes",
-        "head_object",
-        "presign_get",
-    ):
-        monkeypatch.setattr(api, name, getattr(fake, name))
+    monkeypatch.setattr(s3, "s3_client", lambda: fake)
+    monkeypatch.setattr(api, "presign_get", fake.presign_get)
     monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
     monkeypatch.setenv("TMP_BUCKET_NAME", _TMP)
     monkeypatch.setenv("DONE_BUCKET_NAME", _DONE)
@@ -280,6 +256,22 @@ def _artifact(name: str, body: bytes) -> _Change:
     def change(world: _World) -> None:
         world.put(name, body)
         world.sign()
+
+    return change
+
+
+def _no_content_type(name: str) -> _Change:
+    def change(world: _World) -> None:
+        uri = world.entry(name)["s3_uri"]
+        world.objects[uri] = (None, world.objects[uri][1])
+
+    return change
+
+
+def _all(*changes: _Change) -> _Change:
+    def change(world: _World) -> None:
+        for one in changes:
+            one(world)
 
     return change
 
@@ -368,6 +360,17 @@ _ARTIFACT_ANSWERS = [
         _artifact("init.out", b"x" * 65_536),
         {"content_type": "text/plain", "body": "x" * 65_536},
     ),
+    (
+        "init.out",
+        lambda w: w.swap("init.out", content_type="text/plain; charset=utf-8"),
+        {"content_type": "text/plain", "body": "Initializing"},
+    ),
+    # A byte that is not UTF-8 is replaced, not refused.
+    (
+        "init.out",
+        _artifact("init.out", b"caf\xe9"),
+        {"content_type": "text/plain", "body": "caf\ufffd"},
+    ),
     ("tfsec.json", _same, {"results": []}),
     ("done", _same, {"content_type": "binary/octet-stream", "body": '{"steps": []}'}),
     (
@@ -435,10 +438,11 @@ _ARTIFACT_REFUSALS = [
         403,
         "artifact type not exposed via inline read",
     ),
-    ("init.out", _set("gone", {"get_bounded_text"}), 404, "artifact missing"),
-    ("init.out", _set("gone", {"head_object"}), 404, "artifact missing"),
-    ("init.out", _set("gone", {"get_object_bytes"}), 404, "artifact missing"),
+    ("init.out", _set("gone", {"GET 1"}), 404, "artifact missing"),
+    ("init.out", _set("gone", {"HEAD 1"}), 404, "artifact missing"),
+    ("init.out", _set("gone", {"GET 2"}), 404, "artifact missing"),
     ("init.out", lambda w: w.swap("init.out", body=b"short"), 404, "artifact metadata mismatch"),
+    ("init.out", _no_content_type("init.out"), 404, "artifact metadata mismatch"),
     (
         "init.out",
         lambda w: w.swap("init.out", content_type="application/json"),
@@ -447,6 +451,18 @@ _ARTIFACT_REFUSALS = [
     ),
     ("init.out", lambda w: w.swap("init.out", body=b"INITIALIZING"), 404, "artifact checksum mismatch"),
     ("init.out", _artifact("init.out", b"x" * 65_537), 413, "artifact exceeds inline bound"),
+    # The bound counts the text that is sent: each of these bytes becomes three.
+    ("init.out", _artifact("init.out", b"\xff" * 30_000), 413, "artifact exceeds inline bound"),
+    # The checksum is compared before the bound.
+    (
+        "init.out",
+        _all(
+            _artifact("init.out", b"x" * 65_537),
+            lambda w: w.swap("init.out", body=b"y" * 65_537),
+        ),
+        404,
+        "artifact checksum mismatch",
+    ),
     # JSON artifacts.
     (
         "tfsec.json",
@@ -454,10 +470,11 @@ _ARTIFACT_REFUSALS = [
         403,
         "caller is not authorized for this artifact class",
     ),
-    ("tfsec.json", _set("gone", {"get_bounded_json"}), 404, "artifact missing"),
-    ("tfsec.json", _set("gone", {"head_object"}), 404, "artifact missing"),
-    ("tfsec.json", _set("gone", {"get_object_bytes"}), 404, "artifact missing"),
+    ("tfsec.json", _set("gone", {"GET 1"}), 404, "artifact missing"),
+    ("tfsec.json", _set("gone", {"HEAD 1"}), 404, "artifact missing"),
+    ("tfsec.json", _set("gone", {"GET 2"}), 404, "artifact missing"),
     ("tfsec.json", lambda w: w.swap("tfsec.json", body=b"{}"), 404, "artifact metadata mismatch"),
+    ("tfsec.json", _no_content_type("tfsec.json"), 404, "artifact metadata mismatch"),
     (
         "tfsec.json",
         lambda w: w.swap("tfsec.json", content_type="text/plain"),
@@ -477,9 +494,19 @@ _ARTIFACT_REFUSALS = [
         403,
         "caller is not authorized for binary plan download",
     ),
-    ("plan.tfplan", _set("gone", {"head_object"}), 404, "artifact missing"),
-    ("plan.tfplan", _set("gone", {"get_object_bytes"}), 404, "artifact missing"),
+    ("plan.tfplan", _set("gone", {"HEAD 1"}), 404, "artifact missing"),
+    ("plan.tfplan", _set("gone", {"GET 1"}), 404, "artifact missing"),
     ("plan.tfplan", lambda w: w.swap("plan.tfplan", body=b"short"), 404, "artifact metadata mismatch"),
+    # The size is compared before the plan is read.
+    (
+        "plan.tfplan",
+        _all(
+            lambda w: w.swap("plan.tfplan", body=b"short"),
+            _set("denied", {"GET 1"}),
+        ),
+        404,
+        "artifact metadata mismatch",
+    ),
     (
         "plan.tfplan",
         lambda w: w.swap("plan.tfplan", content_type="text/plain"),
@@ -493,7 +520,7 @@ _ARTIFACT_REFUSALS = [
         "artifact checksum mismatch",
     ),
     # Here, and only here, a reader's ValueError is an answer and not a 500.
-    ("plan.tfplan", _set("grown", {"get_object_bytes"}), 400, "invalid artifact uri"),
+    ("plan.tfplan", _set("grown", {"GET 1"}), 400, "invalid artifact uri"),
 ]
 
 
@@ -522,10 +549,19 @@ _ARTIFACT_ERRORS = [
     ),
     ("tfsec.json", lambda w: w.swap("tfsec.json", body=b"{"), json.JSONDecodeError, "Expecting property name"),
     ("tfsec.json", lambda w: w.swap("tfsec.json", body=b"[]"), TypeError, "JSON sidecar must be an object"),
-    ("init.out", _set("grown", {"get_object_bytes"}), ValueError, "object exceeds 262144 bytes"),
-    ("tfsec.json", _set("grown", {"get_object_bytes"}), ValueError, "object exceeds 262144 bytes"),
-    ("plan.tfplan", _set("denied", {"head_object"}), ClientError, "AccessDenied"),
-    ("plan.tfplan", _set("denied", {"get_object_bytes"}), ClientError, "AccessDenied"),
+    # JSON in another encoding is not guessed.
+    (
+        "tfsec.json",
+        lambda w: w.swap("tfsec.json", body='{"results": []}'.encode("utf-16")),
+        UnicodeDecodeError,
+        "utf-8",
+    ),
+    ("init.out", _set("grown", {"GET 2"}), ValueError, "object exceeds 262144 bytes"),
+    ("tfsec.json", _set("grown", {"GET 2"}), ValueError, "object exceeds 262144 bytes"),
+    ("init.out", _set("denied", {"GET 1"}), ClientError, "AccessDenied"),
+    ("tfsec.json", _set("denied", {"GET 1"}), ClientError, "AccessDenied"),
+    ("plan.tfplan", _set("denied", {"HEAD 1"}), ClientError, "AccessDenied"),
+    ("plan.tfplan", _set("denied", {"GET 1"}), ClientError, "AccessDenied"),
 ]
 
 
@@ -549,6 +585,22 @@ def test_artifact_route_answers(
 ) -> None:
     change(world)
     assert _call(world, monkeypatch, "artifacts", name) == (status, body)
+
+
+@pytest.mark.parametrize(
+    ("name", "requests"),
+    [
+        ("init.out", ["GET", "HEAD", "GET"]),
+        ("tfsec.json", ["GET", "HEAD", "GET"]),
+        ("plan.tfplan", ["HEAD", "GET"]),
+    ],
+)
+def test_s3_requests_for_one_artifact(
+    monkeypatch: pytest.MonkeyPatch, world: _World, name: str, requests: list[str]
+) -> None:
+    status, _body = _call(world, monkeypatch, "artifacts", name)
+    assert status == 200
+    assert world.requests == requests
 
 
 @pytest.mark.parametrize(("name", "change", "error", "text"), _ARTIFACT_ERRORS)
