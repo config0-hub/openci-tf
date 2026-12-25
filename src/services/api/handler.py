@@ -53,10 +53,10 @@ from src.platform.aws.run_registry import (
 )
 from src.platform.aws.s3 import (
     get_bounded_json,
-    get_bounded_text,
     get_object_bytes,
     head_object,
     presign_get,
+    read_bounded,
 )
 from src.services.api.artifact_access import (
     _artifact_expired,
@@ -376,6 +376,13 @@ def _object_error(
     return None
 
 
+def _json_object(raw: bytes) -> dict[str, Any]:
+    payload = json.loads(raw.decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise TypeError("JSON sidecar must be an object")
+    return payload
+
+
 def _get_manifest(event: dict[str, Any]) -> dict[str, Any]:
     params = _path_params(event)
     run_id, folder_param = params.get("run_id", ""), params.get("folder", "")
@@ -509,32 +516,29 @@ def _get_artifact(event: dict[str, Any]) -> dict[str, Any]:
         art_bucket, art_key = _s3_parts(uri)
     except ValueError:
         return _error_response(400, "invalid artifact uri")
-    if name.endswith(".json"):
-        payload = get_bounded_json(art_bucket, art_key, MAX_ARTIFACT_BYTES)
-        if payload is None:
-            return _error_response(404, "artifact missing")
-        refusal = _object_error(
-            match,
-            head_object(art_bucket, art_key),
-            lambda: get_object_bytes(art_bucket, art_key, MAX_ARTIFACT_BYTES),
-        )
-        if refusal is not None:
-            return refusal
-        return _response(200, payload)
-    text = get_bounded_text(art_bucket, art_key, MAX_ARTIFACT_BYTES, ALLOWED_ARTIFACT_CONTENT_TYPES)
-    if text is None:
-        return _error_response(404, "artifact missing")
-    content_type, body = text
-    refusal = _object_error(
-        match,
-        head_object(art_bucket, art_key),
-        lambda: get_object_bytes(art_bucket, art_key, MAX_ARTIFACT_BYTES),
+    is_json = artifact_class == "json"
+    stored = read_bounded(
+        art_bucket,
+        art_key,
+        MAX_ARTIFACT_BYTES,
+        label="JSON sidecar" if is_json else "artifact",
+        allowed_content_types=None if is_json else ALLOWED_ARTIFACT_CONTENT_TYPES,
     )
+    if stored is None:
+        return _error_response(404, "artifact missing")
+    raw, meta = stored
+    # Malformed JSON is an error of its own, before any mismatch with the manifest.
+    payload = _json_object(raw) if is_json else None
+    stored_type = str(meta["content_type"] or "application/octet-stream")
+    refusal = _object_error(match, {**meta, "content_type": stored_type}, lambda: raw)
     if refusal is not None:
         return refusal
+    if payload is not None:
+        return _response(200, payload)
+    body = raw.decode("utf-8", errors="replace")
     if len(body.encode("utf-8")) > _MAX_INLINE_BYTES:
         return _error_response(413, "artifact exceeds inline bound")
-    return _response(200, {"content_type": content_type, "body": body})
+    return _response(200, {"content_type": stored_type.split(";", 1)[0], "body": body})
 
 
 _ROUTES: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {

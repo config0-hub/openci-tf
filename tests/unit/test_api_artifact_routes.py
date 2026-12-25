@@ -80,7 +80,7 @@ class _World:
         self.objects: dict[str, tuple[str | None, bytes]] = {}
         # The S3 requests for the artifact, in order.
         self.requests: list[str] = []
-        # Requests, as "HEAD 1" or "GET 2", that find no artifact, find one that
+        # Requests, as "HEAD 1" or "GET 1", that find no artifact, find one that
         # grew too large since the request before, or are refused by AWS.
         self.gone: set[str] = set()
         self.grown: set[str] = set()
@@ -439,8 +439,6 @@ _ARTIFACT_REFUSALS = [
         "artifact type not exposed via inline read",
     ),
     ("init.out", _set("gone", {"GET 1"}), 404, "artifact missing"),
-    ("init.out", _set("gone", {"HEAD 1"}), 404, "artifact missing"),
-    ("init.out", _set("gone", {"GET 2"}), 404, "artifact missing"),
     ("init.out", lambda w: w.swap("init.out", body=b"short"), 404, "artifact metadata mismatch"),
     ("init.out", _no_content_type("init.out"), 404, "artifact metadata mismatch"),
     (
@@ -471,8 +469,6 @@ _ARTIFACT_REFUSALS = [
         "caller is not authorized for this artifact class",
     ),
     ("tfsec.json", _set("gone", {"GET 1"}), 404, "artifact missing"),
-    ("tfsec.json", _set("gone", {"HEAD 1"}), 404, "artifact missing"),
-    ("tfsec.json", _set("gone", {"GET 2"}), 404, "artifact missing"),
     ("tfsec.json", lambda w: w.swap("tfsec.json", body=b"{}"), 404, "artifact metadata mismatch"),
     ("tfsec.json", _no_content_type("tfsec.json"), 404, "artifact metadata mismatch"),
     (
@@ -556,8 +552,6 @@ _ARTIFACT_ERRORS = [
         UnicodeDecodeError,
         "utf-8",
     ),
-    ("init.out", _set("grown", {"GET 2"}), ValueError, "object exceeds 262144 bytes"),
-    ("tfsec.json", _set("grown", {"GET 2"}), ValueError, "object exceeds 262144 bytes"),
     ("init.out", _set("denied", {"GET 1"}), ClientError, "AccessDenied"),
     ("tfsec.json", _set("denied", {"GET 1"}), ClientError, "AccessDenied"),
     ("plan.tfplan", _set("denied", {"HEAD 1"}), ClientError, "AccessDenied"),
@@ -590,8 +584,8 @@ def test_artifact_route_answers(
 @pytest.mark.parametrize(
     ("name", "requests"),
     [
-        ("init.out", ["GET", "HEAD", "GET"]),
-        ("tfsec.json", ["GET", "HEAD", "GET"]),
+        ("init.out", ["GET"]),
+        ("tfsec.json", ["GET"]),
         ("plan.tfplan", ["HEAD", "GET"]),
     ],
 )
