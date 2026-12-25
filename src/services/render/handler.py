@@ -62,7 +62,6 @@ from src.services.render.artifact_access import (
     _scoped_pr_context,
 )
 from src.services.render.comments import (
-    _KeptComments,
     _delete_and_repost,
     _delete_and_repost_unmanaged,
     _delete_generated_comment,
@@ -623,7 +622,6 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
             ),
         }
     pipeline_plan_focus = _pipeline_plan_focus_enabled(event)
-    kept = _KeptComments(client)
     for item in folders:
         folder = item["folder"]
         if action in {"apply", "destroy"} and console_url and run_id:
@@ -653,7 +651,6 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
                 ),
                 action,
                 folder,
-                kept=kept,
             )
     if pipeline_plan_focus:
         preview_label = (
@@ -1143,8 +1140,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     table = cast(Any, boto3.resource("dynamodb")).Table(os.environ["LOCKS_TABLE_NAME"])
     pipeline_plan_focus = _pipeline_plan_focus_enabled(event)
     pipeline_mutation = _is_pipeline_mutation(event, action)
-    kept = _KeptComments(client)
-    for position, outcome in enumerate(render_items):
+    for outcome in render_items:
         folder = outcome["folder"]
         execution_id = outcome.get("execution_id", outcome.get("exec_id"))
         try:
@@ -1222,8 +1218,6 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                     action,
                     folder,
                     emit_marker=should_emit_comment_object_marker(action, terminal=True),
-                    # The skipped folders come after the outcomes. Another run can hold them.
-                    kept=kept if position < len(outcomes) else None,
                 )
                 folder_urls[folder] = comment_url(repo, pr, comment_id)
         finally:
