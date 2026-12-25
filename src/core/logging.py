@@ -35,7 +35,8 @@ class _JsonFormatter(logging.Formatter):
             entry["exception"] = self.formatException(record.exc_info)
         # Merge any extra fields passed via logger.info("msg", extra={...})
         for key in ("trace_id", "run_id", "order_name", "action", "repo",
-                    "source", "trigger_id", "event_type", "status_code"):
+                    "source", "trigger_id", "event_type", "status_code",
+                    "folder", "exec_id", "attempt", "route"):
             val = getattr(record, key, None)
             if val is not None:
                 entry[key] = val

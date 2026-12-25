@@ -20,6 +20,10 @@ _KEPT_FIELDS = {
     "trigger_id": "trigger-1",
     "event_type": "issue_comment",
     "status_code": 200,
+    "folder": "network",
+    "exec_id": "run-1.0a1b2c3d.1",
+    "attempt": 1,
+    "route": "GET /runs",
 }
 
 
