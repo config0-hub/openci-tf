@@ -34,6 +34,7 @@ from src.domain.engine.checks import rules_pin
 from src.domain.engine.lifecycle import (
     conservative_api_expiry_iso,
     done_retention_days,
+    iso_z,
     package_retention_days,
     tmp_retention_days,
 )
@@ -79,15 +80,11 @@ def _strict_non_negative_int(value: object, *, label: str) -> int:
     return value
 
 
-def _iso_z(dt: datetime) -> str:
-    return dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
 def _generated_at_from_metadata(*timestamps: datetime | None) -> str:
     candidates = [ts for ts in timestamps if isinstance(ts, datetime)]
     if not candidates:
         raise ValueError("generated_at requires object metadata timestamps")
-    return _iso_z(max(candidates))
+    return iso_z(max(candidates))
 
 
 def _expiry_from_modified(last_modified: datetime, days: int) -> str:
@@ -634,6 +631,36 @@ def _build_artifact_entries(
         )
 
 
+def _finish_manifest(
+    manifest: dict[str, Any],
+    *,
+    execution_id: str,
+    source_plan_run_id: str | None,
+    pr_number: int | None,
+    pointer_type: str | None,
+    pin: tuple[str, str] | None,
+    check_entry: dict[str, Any] | None,
+) -> None:
+    """Add the optional fields, then the digest over every field, and validate."""
+    if source_plan_run_id is not None:
+        manifest["source_plan_run_id"] = source_plan_run_id
+    if pr_number is not None:
+        manifest["pr_number"] = pr_number
+    if pointer_type is not None:
+        manifest["pointer_type"] = pointer_type
+    if pin is not None:
+        manifest["rules_commit"], manifest["rules_tree"] = pin
+    if check_entry is not None:
+        manifest["entries"].append(check_entry)
+    manifest["manifest_sha256"] = _canonical_manifest_digest(manifest)
+    validate_manifest_schema(
+        manifest,
+        execution_id=execution_id,
+        pr_number=pr_number,
+        pointer_type=pointer_type,
+    )
+
+
 def build_manifest(
     *,
     execution_id: str,
@@ -866,9 +893,9 @@ def build_manifest(
     if generated_timestamps:
         generated_at = _generated_at_from_metadata(*generated_timestamps)
     elif isinstance(generated_at_source, datetime):
-        generated_at = _iso_z(generated_at_source)
+        generated_at = iso_z(generated_at_source)
     else:
-        generated_at = _iso_z(datetime.now(timezone.utc))
+        generated_at = iso_z(datetime.now(timezone.utc))
     manifest: dict[str, Any] = {
         "version": 1,
         "execution_id": execution_id,
@@ -897,27 +924,19 @@ def build_manifest(
         manifest["folder"] = folder
     if attempt is not None:
         manifest["attempt"] = attempt
-    if source_plan_run_id is not None:
-        manifest["source_plan_run_id"] = source_plan_run_id
-    if pr_number is not None:
-        manifest["pr_number"] = pr_number
-    if pointer_type is not None:
-        manifest["pointer_type"] = pointer_type
     if pipeline_plan_focus:
         manifest["pipeline_plan_focus"] = True
-    if pin is not None:
-        manifest["rules_commit"], manifest["rules_tree"] = pin
-    if check_entry is not None:
-        manifest["entries"].append(check_entry)
     bounded_failure = _bound_failure_reason(failure_reason)
     if bounded_failure:
         manifest["failure_reason"] = bounded_failure
-    manifest["manifest_sha256"] = _canonical_manifest_digest(manifest)
-    validate_manifest_schema(
+    _finish_manifest(
         manifest,
         execution_id=execution_id,
+        source_plan_run_id=source_plan_run_id,
         pr_number=pr_number,
         pointer_type=pointer_type,
+        pin=pin,
+        check_entry=check_entry,
     )
     encoded = json.dumps(manifest, separators=(",", ":"), sort_keys=True).encode("utf-8")
     if len(encoded) > MAX_MANIFEST_BYTES:
@@ -976,22 +995,14 @@ def build_failure_manifest(
         "attempt": attempt,
         "failure_reason": _bound_failure_reason(failure_reason) or "execution failed",
     }
-    if source_plan_run_id is not None:
-        manifest["source_plan_run_id"] = source_plan_run_id
-    if pr_number is not None:
-        manifest["pr_number"] = pr_number
-    if pointer_type is not None:
-        manifest["pointer_type"] = pointer_type
-    if pin is not None:
-        manifest["rules_commit"], manifest["rules_tree"] = pin
-    if check_entry is not None:
-        manifest["entries"].append(check_entry)
-    manifest["manifest_sha256"] = _canonical_manifest_digest(manifest)
-    validate_manifest_schema(
+    _finish_manifest(
         manifest,
         execution_id=execution_id,
+        source_plan_run_id=source_plan_run_id,
         pr_number=pr_number,
         pointer_type=pointer_type,
+        pin=pin,
+        check_entry=check_entry,
     )
     return manifest
 
