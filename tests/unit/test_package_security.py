@@ -2,18 +2,23 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Security tests for package archive construction."""
 
+import base64
+import hashlib
 import json
 import os
 import subprocess
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from src.core.errors import ConfigResolutionError
 from src.domain.engine import checks
+from src.domain.engine.manifest import BucketSet, ManifestBinding, build_manifest
 from src.services.run_folder import prepare_and_submit as prepare
 from tests.helpers.frozen_account import frozen_account_fields
+from tests.unit.manifest_fixtures import complete_plan_object_mocks
 from tests.unit.test_report_fix import _prepare_env
 from src.platform.git.package import (
     _RESERVED_MEMBER_BASENAMES,
@@ -255,3 +260,96 @@ test ! -e "$checks_dir/checks.json"
     del event["rules_commit"]
     with pytest.raises(KeyError, match="rules_commit"):
         prepare.handler(event, None)
+
+
+class _PackageBucket:
+    """Stands in for the S3 client: keeps what each upload stores and notes the call."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.objects: dict[tuple[str, str], dict] = {}
+
+    def upload_file(self, path: str, bucket: str, key: str, ExtraArgs: dict) -> None:
+        self.calls.append("upload_file")
+        self.objects[bucket, key] = {"Body": Path(path).read_bytes(), **ExtraArgs}
+
+    def put_object(self, *, Bucket: str, Key: str, Body, **stored: str) -> None:
+        self.calls.append("put_object")
+        self.objects[Bucket, Key] = {"Body": Body.read(), **stored}
+
+    def head_object(self, *, Bucket: str, Key: str, ChecksumMode: str) -> dict:
+        assert ChecksumMode == "ENABLED"
+        stored = dict(self.objects[Bucket, Key])
+        return {
+            "ContentLength": len(stored.pop("Body")),
+            "LastModified": datetime(2026, 8, 10, 12, 0, tzinfo=timezone.utc),
+            **stored,
+        }
+
+
+@pytest.fixture
+def package_bucket(monkeypatch: pytest.MonkeyPatch) -> _PackageBucket:
+    client = _PackageBucket()
+    monkeypatch.setattr(prepare.s3.boto3, "client", lambda *_args, **_kwargs: client)
+    return client
+
+
+def test_package_upload_is_one_put_with_the_sha256(tmp_path: Path, package_bucket: _PackageBucket) -> None:
+    archive = _write_package(tmp_path, {"main.tf": "terraform {}"})
+    package = Path(archive).read_bytes()
+
+    prepare._upload_bounded_package(archive, "packages", "run.zip")
+
+    assert package_bucket.calls == ["put_object"]
+    assert package_bucket.objects == {
+        ("packages", "run.zip"): {
+            "Body": package,
+            "ContentType": "application/zip",
+            "ChecksumSHA256": base64.b64encode(hashlib.sha256(package).digest()).decode(),
+        }
+    }
+
+
+def test_package_checksum_is_read_without_a_download(tmp_path: Path, package_bucket: _PackageBucket) -> None:
+    archive = _write_package(tmp_path, {"main.tf": "terraform {}"})
+    package = Path(archive).read_bytes()
+    prepare._upload_bounded_package(archive, "pkg", "run.abc.0.zip")
+    commit, account = "b" * 40, "123456789012"
+    written_at = datetime(2026, 8, 10, 12, 0, tzinfo=timezone.utc)
+    plan_metadata, head_other, read_other = complete_plan_object_mocks(
+        execution_id="run.abc.0", repo_name="org/repo", run_id="run", commit_hash=commit,
+        account_id=account, folder="infra/a", attempt=0, last_modified=written_at, package_body=package,
+    )
+    downloads = []
+
+    def head_object(bucket: str, key: str) -> dict | None:
+        return prepare.s3.head_object(bucket, key) if bucket == "pkg" else head_other(bucket, key)
+
+    def read_object_bytes(bucket: str, key: str, max_bytes: int) -> bytes | None:
+        if bucket == "pkg":
+            downloads.append(key)
+        return read_other(bucket, key, max_bytes)
+
+    manifest = build_manifest(
+        execution_id="run.abc.0",
+        buckets=BucketSet(
+            tmp_bucket="tmp", done_bucket="done", package_bucket="pkg",
+            done_uri="s3://done/run.abc.0/done", package_uri="s3://pkg/run.abc.0.zip",
+        ),
+        binding=ManifestBinding(
+            run_id="run", repo_name="org/repo", commit_hash=commit, account_id=account, folder="infra/a", attempt=0,
+        ),
+        action="plan",
+        head_object=head_object,
+        read_object_bytes=read_object_bytes,
+        plan_metadata=plan_metadata,
+        plan_dimensions={
+            "repo_name": "org/repo", "commit_hash": commit, "account_id": account, "folder": "infra/a", "attempt": 0,
+        },
+        generated_at_source=written_at,
+    )
+
+    entry = next(entry for entry in manifest["entries"] if entry["name"] == "package")
+    assert entry["checksum"] == hashlib.sha256(package).hexdigest()
+    assert entry["size"] == len(package)
+    assert downloads == []
