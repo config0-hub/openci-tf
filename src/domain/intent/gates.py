@@ -17,8 +17,15 @@ from src.domain.intent.models import (
     IntentGateResult,
     IntentRecord,
 )
-from src.domain.intent.plan_lookup import CheckedPlans, find_newest_fresh_plan_run
+from src.domain.intent.plan_lookup import (
+    CheckedPlans,
+    PlanLookupResult,
+    find_newest_fresh_plan_run,
+)
 from src.domain.intent.token import mint_intent_id, mint_token
+
+# Folder, account id and runtime: the inputs that can differ between two gate calls of one intent.
+PlanLookupKey = tuple[str, str, str]
 
 
 class _ApprovalClient(Protocol):
@@ -77,8 +84,12 @@ def evaluate_intent_gates(
     now: int | None = None,
     prior_checkpoint_completed_at: int | None = None,
     checked_plans: CheckedPlans | None = None,
+    plan_lookups: dict[PlanLookupKey, PlanLookupResult] | None = None,
 ) -> IntentGateResult:
-    """Run the ask-if tree for apply/destroy step 1."""
+    """Run the ask-if tree for apply/destroy step 1.
+
+    ``plan_lookups`` holds the lookups of an earlier call for the same intent.
+    """
     failures: list[IntentGateFailure] = []
     account_by_folder: dict[str, AccountAlias] = {}
 
@@ -122,12 +133,15 @@ def evaluate_intent_gates(
     if failures:
         return IntentGateResult(ok=False, failures=failures)
 
-    pins: list[FolderPlanPin] = []
-    source_run_ids: set[str] = set()
-    for folder in folders:
-        config = folder_configs[folder]
+    if plan_lookups is None:
+        plan_lookups = {}
+    # Last folder first: a pipeline intent pins the first folder, so its lookup is the freshest.
+    for folder in reversed(folders):
         account_id = account_by_folder[folder].account_id
-        lookup = find_newest_fresh_plan_run(
+        tf_runtime = folder_configs[folder].tf_runtime
+        if (folder, account_id, tf_runtime) in plan_lookups:
+            continue
+        plan_lookups[(folder, account_id, tf_runtime)] = find_newest_fresh_plan_run(
             trigger_id=settings.trigger_id,
             repo_name=settings.repo_name,
             pr_number=pr_number,
@@ -135,9 +149,15 @@ def evaluate_intent_gates(
             mutation_action=action,
             commit_hash=commit_hash,
             account_id=account_id,
-            expected_tf_runtime=config.tf_runtime,
+            expected_tf_runtime=tf_runtime,
             checked_plans=checked_plans,
         )
+
+    pins: list[FolderPlanPin] = []
+    source_run_ids: set[str] = set()
+    for folder in folders:
+        account_id = account_by_folder[folder].account_id
+        lookup = plan_lookups[(folder, account_id, folder_configs[folder].tf_runtime)]
         if lookup.match is None:
             if lookup.stale:
                 if action == "apply":

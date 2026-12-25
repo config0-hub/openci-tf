@@ -20,9 +20,13 @@ from src.domain.config.pipeline import (
     folder_at_checkpoint,
     load_pipeline,
 )
-from src.domain.intent.gates import evaluate_intent_gates, folders_for_pipeline_mutation_gate
+from src.domain.intent.gates import (
+    PlanLookupKey,
+    evaluate_intent_gates,
+    folders_for_pipeline_mutation_gate,
+)
 from src.domain.intent.models import IntentGateFailure
-from src.domain.intent.plan_lookup import CheckedPlans, load_checked_plans
+from src.domain.intent.plan_lookup import CheckedPlans, PlanLookupResult, load_checked_plans
 from src.platform.aws.dynamo import get_repo_settings
 from src.platform.git.clone import cleanup_clone, resolve_rules, shallow_clone
 from src.platform.git.origin import validate_clone_source
@@ -183,8 +187,10 @@ def _create_pipeline_mutation_intent(
     gate_folders = folders_for_pipeline_mutation_gate(
         pipeline, checkpoint_index, reverse=reverse
     )
+    plan_lookups: dict[PlanLookupKey, PlanLookupResult] = {}
     all_gates = evaluate_intent_gates(
         checked_plans=checked_plans,
+        plan_lookups=plan_lookups,
         action=action,
         folders=gate_folders,
         folder_configs=folder_configs,
@@ -200,6 +206,7 @@ def _create_pipeline_mutation_intent(
     )
     checkpoint_gates = evaluate_intent_gates(
         checked_plans=checked_plans,
+        plan_lookups=plan_lookups,
         action=action,
         folders=[checkpoint_folder],
         folder_configs=folder_configs,

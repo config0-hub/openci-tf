@@ -414,14 +414,14 @@ def _resolve_plan(**fields: Any) -> dict[str, Any]:
 
 
 def test_checkpoint_lookups_for_a_four_folder_pipeline(world: _World) -> None:
-    """Every folder from the step on is looked up, then the step's folder again."""
+    """Every folder from the step on is looked up once, the step's own folder last."""
     world.add_plan(_FOLDERS)
 
     failure, record = _apply_intent([], pipeline="release", step=1)
 
     assert failure is None
     assert record is not None and record["folders"] == ["infra/a"]
-    assert world.pointer_reads == [*_FOLDERS, "infra/a"]
+    assert world.pointer_reads == _FOLDERS[::-1]
 
     world.pointer_reads.clear()
     prior_run = _run_row(_PLAN_CREATED_AT - 600, 0xC, "apply")
@@ -441,7 +441,7 @@ def test_checkpoint_lookups_for_a_four_folder_pipeline(world: _World) -> None:
 
     assert failure is None
     assert record is not None and record["folders"] == ["infra/d"]
-    assert world.pointer_reads == ["infra/d", "infra/d"]
+    assert world.pointer_reads == ["infra/d"]
 
 
 def test_message_when_two_folders_fail(world: _World) -> None:
@@ -455,7 +455,7 @@ def test_message_when_two_folders_fail(world: _World) -> None:
     assert record is None
     assert failure.folder == "infra/a"
     assert failure.message == "stale plan — re-run tf plan infra/a"
-    assert world.pointer_reads == _FOLDERS
+    assert world.pointer_reads == _FOLDERS[::-1]
 
 
 def test_an_alias_that_changes_account_between_the_gates_is_looked_up_again(
