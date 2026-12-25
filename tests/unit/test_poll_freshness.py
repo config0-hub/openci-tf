@@ -78,44 +78,9 @@ def test_probe_returns_pending_for_old_last_modified(monkeypatch):
     assert "last_modified" in result["pending_reason"]
 
 
-def test_probe_falls_back_to_submitted_at_plus_legacy_budget(monkeypatch):
-    monkeypatch.setenv("DONE_BUCKET_NAME", "done")
-    monkeypatch.setattr(
-        poll_done, "get_bounded_json_with_meta", lambda *_args: (None, None)
-    )
-    event = {
-        "exec_id": "run",
-        "budget": 5,
-        "attempt": 0,
-        "submitted_at": 1_700_000_000.0,
-        "done_baseline_version_id": None,
-    }
-    monkeypatch.setattr(poll_done.time, "time", lambda: 1_700_000_004.0)
-    assert poll_done.handler(event, object())["probe_status"] == "pending"
-    monkeypatch.setattr(poll_done.time, "time", lambda: 1_700_000_005.0)
-    assert poll_done.handler(event, object())["probe_status"] == "expired"
-
-
-def test_probe_honors_nested_execution_deadline_without_legacy_budget(monkeypatch):
-    monkeypatch.setenv("DONE_BUCKET_NAME", "done")
-    monkeypatch.setattr(
-        poll_done, "get_bounded_json_with_meta", lambda *_args: (None, None)
-    )
-    event = {
-        "result": {
-            "exec_id": "run",
-            "attempt": 0,
-            "submitted_at": 1_700_000_000.0,
-        },
-        "execution_context": {"deadline_at": "2099-01-01T00:00:00Z"},
-    }
-
-    assert poll_done.handler(event, object())["probe_status"] == "pending"
-
-
 @pytest.mark.parametrize("deadline", [float("inf"), float("-inf"), float("nan")])
 def test_probe_rejects_non_finite_deadline(deadline):
-    with pytest.raises(ValueError, match="deadline_at must be finite"):
+    with pytest.raises(TypeError, match="deadline_at must be a UTC RFC3339 string"):
         poll_done.ProbeInput.from_event(
             {
                 "exec_id": "run",

@@ -259,7 +259,7 @@ def test_poll_done_returns_parsed_marker(monkeypatch):
         "error": None,
         "credential_expired": False,
         "steps": [{"step_name": "step-0", "status": "succeeded", "exit_code": 0}],
-        "pointers": {"artifacts_prefix": "s3://tmp/run/", "done": "s3://done/run/done"},
+        "pointers": {"done": "s3://done/run/done"},
     }
 
 

@@ -3,7 +3,6 @@
 """Single-shot done-marker probe for the explicit Step Functions poll loop."""
 from __future__ import annotations
 
-import math
 import os
 import time
 from dataclasses import dataclass
@@ -20,6 +19,7 @@ from src.core.errors import (
     TriggerMismatchError,
 )
 from src.core.terminal_evidence import redact_and_bound_terminal_evidence
+from src.domain.deadlines import deadline_epoch
 from src.domain.engine.artifact_limits import MAX_DONE_MARKER_BYTES
 from src.domain.engine.result import (
     bound_poll_done_payload,
@@ -60,7 +60,6 @@ class ProbeInput:
         exec_id = source.get("exec_id")
         if not isinstance(exec_id, str) or not exec_id:
             raise ValueError("probe exec_id must be a non-empty string")
-        submitted_at = float(source["submitted_at"])
         previous_probe = event.get("probe")
         previous_build_id = None
         if (
@@ -71,14 +70,12 @@ class ProbeInput:
         return cls(
             exec_id=exec_id,
             attempt=int(source["attempt"]),
-            submitted_at=submitted_at,
+            submitted_at=float(source["submitted_at"]),
             baseline_version_id=_optional_string(source.get("done_baseline_version_id")),
             plan_metadata_uri=_optional_string(source.get("plan_metadata_uri")),
             codebuild_build_id=previous_build_id
             or _optional_string(source.get("codebuild_build_id")),
-            deadline_at=_resolve_deadline_at(
-                event, source=source, submitted_at=submitted_at
-            ),
+            deadline_at=float(deadline_epoch(event["deadline_at"])),
         )
 
 
@@ -86,45 +83,6 @@ def _optional_string(value: object) -> str | None:
     if isinstance(value, str) and value:
         return value
     return None
-
-
-def _parse_deadline(value: object) -> float:
-    if isinstance(value, bool):
-        raise ValueError("deadline_at must be an epoch number or ISO-8601 timestamp")
-    if isinstance(value, (int, float)):
-        deadline = float(value)
-    elif isinstance(value, str) and value.strip():
-        text = value.strip()
-        if text.endswith("Z"):
-            text = text[:-1] + "+00:00"
-        parsed = datetime.fromisoformat(text)
-        if parsed.tzinfo is None:
-            raise ValueError("deadline_at timestamp must include a timezone")
-        deadline = parsed.timestamp()
-    else:
-        raise ValueError("deadline_at must be an epoch number or ISO-8601 timestamp")
-    if not math.isfinite(deadline):
-        raise ValueError("deadline_at must be finite")
-    return deadline
-
-
-def _resolve_deadline_at(
-    event: dict[str, Any], *, source: dict[str, Any], submitted_at: float
-) -> float:
-    """Use the execution-context deadline when supplied, otherwise the legacy budget."""
-    if "deadline_at" in event:
-        return _parse_deadline(event["deadline_at"])
-    folder_context = event.get("folder_execution_context")
-    if isinstance(folder_context, dict) and "deadline_at" in folder_context:
-        return _parse_deadline(folder_context["deadline_at"])
-    execution_context = event.get("execution_context")
-    if isinstance(execution_context, dict) and "deadline_at" in execution_context:
-        return _parse_deadline(execution_context["deadline_at"])
-    # Compatibility path until every outer map item carries deadline_at.
-    raw_budget = event.get("budget", source.get("budget"))
-    if raw_budget is None:
-        raise ValueError("probe requires deadline_at or a legacy budget")
-    return submitted_at + int(raw_budget)
 
 
 def _aware_utc(value: datetime) -> datetime:
@@ -248,10 +206,7 @@ def handler(event: dict[str, Any], _context: object) -> dict[str, Any]:
     except TriggerMismatchError:
         return _pending(probe, reason="trigger_mismatch", codebuild_build_id=codebuild_build_id)
 
-    pointers = {
-        "artifacts_prefix": f"s3://{os.environ['TMP_BUCKET_NAME']}/{probe.exec_id}/",
-        "done": f"s3://{os.environ['DONE_BUCKET_NAME']}/{probe.exec_id}/done",
-    }
+    pointers = {"done": f"s3://{os.environ['DONE_BUCKET_NAME']}/{probe.exec_id}/done"}
     if probe.plan_metadata_uri is not None:
         pointers["plan_metadata"] = probe.plan_metadata_uri
     terminal_error = redact_and_bound_terminal_evidence(result.error)
