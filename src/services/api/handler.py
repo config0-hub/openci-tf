@@ -180,7 +180,12 @@ def _create_run(event: dict[str, Any]) -> dict[str, Any]:
         run_id, created = start_run_from_request(request)
     except IdempotencyConflictError as error:
         return _error_response(409, str(error), request_id=request_id)
-    except OrchestrationError:
+    except OrchestrationError as error:
+        logger.warning(
+            "failed to start run for request %s: %s",
+            request_id,
+            error.__cause__ or error,
+        )
         return _error_response(502, "orchestration failed", request_id=request_id)
     return _response(202, {"run_id": run_id, "created": created})
 
