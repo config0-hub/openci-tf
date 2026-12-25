@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import Any
 
@@ -335,25 +336,24 @@ def list_text_prefix(
     With ``read_names``, any other object is listed with "" and is not downloaded.
     """
     client = s3_client()
-    response = client.list_objects_v2(Bucket=bucket, Prefix=prefix)
-    artifacts: dict[str, str] = {}
-    for item in response.get("Contents", []):
+
+    def read_text(item: dict[str, Any]) -> str:
         key, size = item["Key"], item["Size"]
-        name = key.removeprefix(prefix)
         if size > max_bytes:
-            artifacts[name] = "[artifact rejected: exceeds size limit]"
-            continue
-        if read_names is not None and name not in read_names:
-            artifacts[name] = ""
-            continue
+            return "[artifact rejected: exceeds size limit]"
+        if read_names is not None and key.removeprefix(prefix) not in read_names:
+            return ""
         response = client.get_object(Bucket=bucket, Key=key)
         content_type = response.get("ContentType", "application/octet-stream").split(";", 1)[0]
         if content_type not in allowed_content_types:
-            artifacts[name] = "[artifact rejected: unsupported content type]"
-            continue
+            return "[artifact rejected: unsupported content type]"
         body = response["Body"].read(max_bytes + 1)
         if len(body) > max_bytes:
-            artifacts[name] = "[artifact rejected: exceeds size limit]"
-            continue
-        artifacts[name] = body.decode("utf-8", errors="replace")
-    return artifacts
+            return "[artifact rejected: exceeds size limit]"
+        return body.decode("utf-8", errors="replace")
+
+    items = client.list_objects_v2(Bucket=bucket, Prefix=prefix).get("Contents", [])
+    names = [item["Key"].removeprefix(prefix) for item in items]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        # map gives the texts in listing order, and raises the first error in that order.
+        return dict(zip(names, pool.map(read_text, items)))
