@@ -332,7 +332,7 @@ def test_put_json_create_only_uses_bounded_manifest_read(monkeypatch):
         {"Error": {"Code": "PreconditionFailed", "Message": "exists"}},
         "PutObject",
     )
-    client.head_object.return_value = {"ContentLength": MAX_MANIFEST_BYTES + 1}
+    client.get_object.return_value = {"ContentLength": MAX_MANIFEST_BYTES + 1, "Body": Mock()}
     monkeypatch.setattr(s3.boto3, "client", lambda *_args, **_kwargs: client)
     with pytest.raises(ValueError, match=str(MAX_MANIFEST_BYTES)):
         s3.put_json_create_only("tmp", "run/manifest.json", {"version": 1})

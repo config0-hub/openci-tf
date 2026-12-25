@@ -357,6 +357,7 @@ def test_declared_content_length_overflow_raises(monkeypatch):
     body.read.return_value = b"{" + (b"x" * 128)
     client.get_object.return_value = {
         "Body": body,
+        "ContentLength": 64,
         "LastModified": _fresh_modified(),
         "VersionId": "v1",
     }

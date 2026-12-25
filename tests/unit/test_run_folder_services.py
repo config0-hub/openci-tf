@@ -915,7 +915,7 @@ def test_collect_s3_requests_for_one_planned_folder(monkeypatch):
         "Body": serialize_execution_pointer(run_id),
         "ContentType": "text/plain",
     }
-    assert Counter(client.requests) == {"HeadObject": 26, "GetObject": 13, "PutObject": 2}
+    assert Counter(client.requests) == {"HeadObject": 13, "GetObject": 13, "PutObject": 2}
 
 
 def test_report_pointer_write_is_text_and_conditional(monkeypatch):

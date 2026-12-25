@@ -149,10 +149,10 @@ def test_bounded_read_errors_type_and_text(monkeypatch, reader, case, expected):
 @pytest.mark.parametrize(
     ("reader", "found", "missing"),
     [
-        ("bytes", ["HEAD", "GET"], ["HEAD"]),
-        ("json", ["HEAD", "GET"], ["HEAD"]),
+        ("bytes", ["GET"], ["GET"]),
+        ("json", ["GET"], ["GET"]),
         ("json_meta", ["HEAD", "GET"], ["HEAD"]),
-        ("text", ["HEAD", "GET"], ["HEAD"]),
+        ("text", ["GET"], ["GET"]),
     ],
 )
 def test_requests_of_one_bounded_read(monkeypatch, reader, found, missing):
@@ -163,6 +163,16 @@ def test_requests_of_one_bounded_read(monkeypatch, reader, found, missing):
     client = _use(monkeypatch, _Client(None))
     READERS[reader]()
     assert client.requests == missing
+
+
+@pytest.mark.parametrize("case", ["declared_over", "body_over", "forbidden_type"])
+def test_a_refused_body_is_closed(monkeypatch, case):
+    client = _use(monkeypatch, _Client(**STORED[case]))
+
+    with pytest.raises(ValueError):
+        READERS["text"]()
+
+    assert client.body.closed
 
 
 def test_body_longer_than_declared_is_a_plain_value_error(monkeypatch):

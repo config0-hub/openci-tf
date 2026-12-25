@@ -167,21 +167,25 @@ def read_bounded(
         too_large += f": s3://{bucket}/{key}"
     client = s3_client()
     try:
-        head = client.head_object(Bucket=bucket, Key=key, ChecksumMode="ENABLED")
-        content_length = int(head["ContentLength"])
-        content_type = head.get("ContentType")
-        if content_length > max_bytes:
-            raise ObjectTooLargeError(too_large)
-        if allowed_content_types is not None and _media_type(content_type) not in allowed_content_types:
-            raise ValueError(f"{label} content type is not allowed")
         response = client.get_object(Bucket=bucket, Key=key)
-        body = response["Body"].read(max_bytes + 1)
+        content_length = int(response["ContentLength"])
+        content_type = response.get("ContentType")
+        stream = response["Body"]
+        try:
+            if content_length > max_bytes:
+                raise ObjectTooLargeError(too_large)
+            if allowed_content_types is not None and _media_type(content_type) not in allowed_content_types:
+                raise ValueError(f"{label} content type is not allowed")
+            body = stream.read(max_bytes + 1)
+            if len(body) > max_bytes:
+                raise ObjectTooLargeError(too_large)
+        except ValueError:
+            stream.close()
+            raise
     except ClientError as error:
         if error.response["Error"]["Code"] in {"404", "NoSuchKey"}:
             return None
         raise
-    if len(body) > max_bytes:
-        raise ObjectTooLargeError(too_large)
     return body, {
         "version_id": response.get("VersionId"),
         "last_modified": response.get("LastModified"),
@@ -224,12 +228,27 @@ def get_bounded_json_with_meta(
     key: str,
     max_bytes: int,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """Download bounded JSON from S3 with object metadata. Returns (payload, meta)."""
+    """Download bounded JSON from S3 with object metadata. Returns (payload, meta).
+
+    The done-marker probe reads through here and looks for expired credentials in
+    the error text. A failed HEAD has no error body and a failed GET has one, so
+    without the HEAD the probe would take another route.
+    """
+    client = s3_client()
+    try:
+        head = client.head_object(Bucket=bucket, Key=key, ChecksumMode="ENABLED")
+    except ClientError as error:
+        if error.response["Error"]["Code"] in {"404", "NoSuchKey"}:
+            return None, None
+        raise
+    content_length = int(head["ContentLength"])
+    if content_length > max_bytes:
+        raise ObjectTooLargeError(f"JSON object exceeds {max_bytes} bytes: s3://{bucket}/{key}")
     stored = read_bounded(bucket, key, max_bytes, label="JSON object")
     if stored is None:
         return None, None
     body, meta = stored
-    if len(body) > meta["content_length"]:
+    if len(body) > content_length:
         raise ValueError(f"JSON object exceeds declared content length: s3://{bucket}/{key}")
     try:
         payload = json.loads(body.decode("utf-8"))
@@ -237,7 +256,11 @@ def get_bounded_json_with_meta(
         raise ValueError(f"malformed JSON object: s3://{bucket}/{key}") from error
     if not isinstance(payload, dict):
         raise TypeError("JSON object must be an object")
-    return payload, {**meta, "content_type": meta["content_type"] or "application/json"}
+    return payload, {
+        **meta,
+        "content_type": meta["content_type"] or "application/json",
+        "content_length": content_length,
+    }
 
 
 def get_bounded_json(bucket: str, key: str, max_bytes: int) -> dict[str, Any] | None:
