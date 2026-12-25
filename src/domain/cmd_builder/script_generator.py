@@ -7,10 +7,11 @@ import shlex
 from dataclasses import dataclass
 
 from src.domain.cmd_builder.installers import (
-    OPA_INSTALLER,
     bin_dir,
+    installers_for_run,
     render_installer,
 )
+from src.domain.engine.artifact_paths import artifact_names
 
 _SAFE_VERBS = frozenset({"plan", "report", "drift", "plan_destroy", "apply", "destroy"})
 
@@ -334,28 +335,15 @@ OPENCI_TF_STAGE_CHECKS'''
 
 
 def _installer_specs(params: ScriptParams) -> tuple[tuple[str, str], ...]:
-    specs = ((params.binary, params.binary_version),)
-    if params.check_digests:
-        if params.verb not in {"plan", "report", "plan_destroy"}:
-            raise ValueError("checks require a saved plan")
-        specs += (OPA_INSTALLER,)
-    if params.verb in {"plan", "report"} and not params.pipeline_plan_focus:
-        return (*specs, ("tfsec", "1.28.10"), ("infracost", "0.10.39"))
-    return specs
-
-
-def _artifact_names(verb: str, *, pipeline_plan_focus: bool = False, checked: bool = False) -> tuple[str, ...]:
-    evidence = ("checks.json",) if checked else ()
-    if verb == "plan_destroy":
-        return (*evidence, "init.out", "validate.out", "destroy.plan.out")
-    if verb == "apply":
-        return ("init.out", "validate.out", "plan-show.out", "apply.out")
-    if verb == "destroy":
-        return ("init.out", "validate.out", "plan-show.out", "destroy.out")
-    names = (*evidence, "init.out", "validate.out", "tf/plan.out", "drift.json")
-    if verb in {"plan", "report"} and not pipeline_plan_focus:
-        return (*names, "tfsec.json", "tfsec.output", "infracost.json", "infracost.output")
-    return names
+    checked = bool(params.check_digests)
+    if checked and params.verb not in {"plan", "report", "plan_destroy"}:
+        raise ValueError("checks require a saved plan")
+    return installers_for_run(
+        (params.binary, params.binary_version),
+        params.verb,
+        pipeline_plan_focus=params.pipeline_plan_focus,
+        checked=checked,
+    )
 
 
 def _render_plan_checks(params: ScriptParams, output_path: str) -> str:
@@ -434,8 +422,8 @@ def _render_plan_like(params: ScriptParams) -> str:
         render_installer(binary, version, params.execution_target)
         for binary, version in _installer_specs(params)
     )
-    artifact_names = " ".join(
-        _artifact_names(params.verb, pipeline_plan_focus=params.pipeline_plan_focus, checked=bool(params.check_digests))
+    upload_names = " ".join(
+        artifact_names(params.verb, pipeline_plan_focus=params.pipeline_plan_focus, checked=bool(params.check_digests))
     )
     check_upload = '''
     if [ "$name" = checks.json ]; then
@@ -510,7 +498,7 @@ set -euo pipefail
 {S3_CURL_HELPER}
 upload_artifacts() {{
   upload_failed=0
-  for name in {artifact_names}; do
+  for name in {upload_names}; do
     artifact="${{ARTIFACTS_DIR:-/tmp}}/$name"{check_upload}
     [ -f "$artifact" ] || continue
     upper=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]' | tr -c '[:alnum:]_' '_')
@@ -568,15 +556,15 @@ def _render_apply_like(params: ScriptParams) -> str:
         render_installer(binary, version, params.execution_target)
         for binary, version in _installer_specs(params)
     )
-    artifact_names = " ".join(
-        _artifact_names(params.verb, pipeline_plan_focus=params.pipeline_plan_focus)
+    upload_names = " ".join(
+        artifact_names(params.verb, pipeline_plan_focus=params.pipeline_plan_focus)
     )
     return f'''#!/usr/bin/env bash
 set -euo pipefail
 {S3_CURL_HELPER}
 upload_artifacts() {{
   upload_failed=0
-  for name in {artifact_names}; do
+  for name in {upload_names}; do
     artifact="${{ARTIFACTS_DIR:-/tmp}}/$name"
     [ -f "$artifact" ] || continue
     upper=$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]' | tr -c '[:alnum:]_' '_')

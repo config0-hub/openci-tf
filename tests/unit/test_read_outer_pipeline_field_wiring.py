@@ -10,12 +10,13 @@ from types import SimpleNamespace
 import pytest
 import requests
 
+from src.domain.cmd_builder.installers import installers_for_run
 from src.domain.cmd_builder.script_generator import ScriptParams, render
 from src.domain.config.outer_state import resolve_outer_state
+from src.domain.engine.artifact_paths import artifact_names
 from src.domain.engine.execution_id import compose_execution_id
 from src.domain.engine.outer_map_state import compact_map_item
 from src.services.resolve import validate_and_resolve
-from src.services.run_folder.prepare_and_submit import _artifact_names, _installers
 from tests.helpers.asl_reachability import render_read_outer_definition
 
 _UPSTREAMS = {
@@ -302,17 +303,15 @@ def test_compact_map_item_always_carries_pipeline_plan_focus():
 
 
 def test_regular_plan_keeps_tfsec_and_infracost_while_pipeline_preview_is_plan_only():
-    from src.core.models import FolderConfig
-
-    regular_installers = _installers("plan", FolderConfig(account_alias="target"), pipeline_plan_focus=False)
-    focus_installers = _installers("plan", FolderConfig(account_alias="target"), pipeline_plan_focus=True)
+    regular_installers = installers_for_run(("tofu", "1.10.6"), "plan", pipeline_plan_focus=False)
+    focus_installers = installers_for_run(("tofu", "1.10.6"), "plan", pipeline_plan_focus=True)
     assert ("tfsec", "1.28.10") in regular_installers
     assert ("infracost", "0.10.39") in regular_installers
     assert ("tfsec", "1.28.10") not in focus_installers
     assert ("infracost", "0.10.39") not in focus_installers
 
-    regular_artifacts = _artifact_names("plan", pipeline_plan_focus=False)
-    focus_artifacts = _artifact_names("plan", pipeline_plan_focus=True)
+    regular_artifacts = artifact_names("plan", pipeline_plan_focus=False)
+    focus_artifacts = artifact_names("plan", pipeline_plan_focus=True)
     assert "tfsec.json" in regular_artifacts
     assert "infracost.json" in regular_artifacts
     assert "tfsec.json" not in focus_artifacts

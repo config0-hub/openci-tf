@@ -10,7 +10,7 @@ from typing import Any
 
 from src.core.errors import ConfigResolutionError, ConfigValidationError
 from src.core.models import GlobalSettings
-from src.domain.cmd_builder.installers import OPA_INSTALLER, installer_key, upstream_url
+from src.domain.cmd_builder.installers import OPA_INSTALLER, SCAN_INSTALLERS, installer_key, upstream_url
 from src.domain.config.folder_config import compact_folder_config_for_outer_state, parse_folder_config
 from src.domain.config.folder_discovery import CONFIG_PATH, discover_folder_paths
 from src.domain.config.folder_discovery import discover_folders as _discover_folders
@@ -18,7 +18,6 @@ from src.domain.config.global_config import parse_global_config
 from src.domain.config.pipeline import load_pipeline
 
 _CONFIG_PATH = CONFIG_PATH
-_SHARED_INSTALLERS = (("tfsec", "1.28.10"), ("infracost", "0.10.39"))
 _SAFE_ACTIONS = frozenset({"plan", "drift", "report", "plan_destroy", "apply", "destroy"})
 
 
@@ -120,7 +119,7 @@ def _validated_upstream_urls(
         raise ConfigResolutionError("upstream_urls settings must be an object")
     required = {tuple(str(config["tf_runtime"]).split(":", 1)) for config in configs.values()}
     if action in {"plan", "report", "plan_destroy"} and not pipeline_plan_focus:
-        required |= set(_SHARED_INSTALLERS)
+        required |= set(SCAN_INSTALLERS)
     if checked:
         if action not in {"plan", "report", "plan_destroy"}:
             raise ConfigResolutionError("checks require a saved plan")

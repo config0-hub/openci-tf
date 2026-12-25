@@ -34,13 +34,13 @@ from src.domain.accounts.target_session import (
 from src.domain.cmd_builder.cmd_resolver import resolve_commands
 from src.domain.deadlines import remaining_seconds
 from src.domain.cmd_builder.installers import (
-    OPA_INSTALLER,
+    installers_for_run,
     require_runtime,
 )
 from src.domain.cmd_builder.script_generator import ScriptParams, render
 from src.domain.engine import checks
 from src.domain.engine.artifact_limits import MAX_PACKAGE_BYTES
-from src.domain.engine.artifact_paths import FolderArtifactKeys
+from src.domain.engine.artifact_paths import FolderArtifactKeys, artifact_names
 from src.domain.engine.run_artifact_layout import resolve_run_artifact_layout
 from src.domain.engine.execution_id import compose_execution_id
 from src.domain.engine.payload import EnginePayload
@@ -73,7 +73,6 @@ _SAFE_ACTIONS = frozenset(
     {"plan", "drift", "report", "plan_destroy", "apply", "destroy"}
 )
 _READ_ACTIONS = frozenset({"plan", "drift", "report", "plan_destroy"})
-_SHARED_INSTALLERS = (("tfsec", "1.28.10"), ("infracost", "0.10.39"))
 
 
 def _assume_target_role(
@@ -173,31 +172,6 @@ def _update_without_collision(
     if overlap:
         raise ValueError(f"{source} collides with existing secrets: {overlap}")
     target.update(incoming)
-
-
-def _artifact_names(action: str, *, pipeline_plan_focus: bool = False, checked: bool = False) -> tuple[str, ...]:
-    evidence = ("checks.json",) if checked else ()
-    if action == "plan_destroy":
-        return (*evidence, "init.out", "validate.out", "destroy.plan.out")
-    if action == "apply":
-        return ("init.out", "validate.out", "plan-show.out", "apply.out")
-    if action == "destroy":
-        return ("init.out", "validate.out", "plan-show.out", "destroy.out")
-    names = (*evidence, "init.out", "validate.out", "tf/plan.out", "drift.json")
-    if action in {"plan", "report"} and not pipeline_plan_focus:
-        return (*names, "tfsec.json", "tfsec.output", "infracost.json", "infracost.output")
-    return names
-
-
-def _installers(
-    action: str, config: FolderConfig, *, pipeline_plan_focus: bool = False, checked: bool = False
-) -> tuple[tuple[str, str], ...]:
-    runtime = ((config.binary, config.runtime_version),)
-    if checked:
-        runtime += (OPA_INSTALLER,)
-    if action in {"plan", "report"} and not pipeline_plan_focus:
-        return (*runtime, *_SHARED_INSTALLERS)
-    return runtime
 
 
 def _folder_keys(event: dict) -> FolderArtifactKeys:
@@ -364,7 +338,12 @@ def handler(event: dict, _context: object) -> dict:
     if not isinstance(upstream_urls, dict):
         raise TypeError("upstream_urls must be an object")
     pin = checks.rules_pin(event)
-    installers = _installers(action, config, pipeline_plan_focus=pipeline_plan_focus, checked=pin is not None)
+    installers = installers_for_run(
+        (config.binary, config.runtime_version),
+        action,
+        pipeline_plan_focus=pipeline_plan_focus,
+        checked=pin is not None,
+    )
     expiry = execution_budget
     secrets = {"ARTIFACTS_DIR": "/tmp/artifacts"}
     # The other actions read their run row below, after the folder pin checks.
@@ -408,7 +387,7 @@ def handler(event: dict, _context: object) -> dict:
         )
     if folder_keys is None:
         folder_keys = _folder_keys(event)
-    artifacts = _artifact_names(
+    artifacts = artifact_names(
         action, pipeline_plan_focus=pipeline_plan_focus, checked=pin is not None
     )
     secrets.update(

@@ -1246,13 +1246,12 @@ def test_every_presignable_artifact_content_type_matches_engine_uploader():
     text/plain, so the upload 403'd and collect failed on a missing artifact.
     The presign content-type table must agree with the uploader's rule
     (*.out => text/plain, *.json => application/json, else octet-stream)."""
-    from src.domain.engine.artifact_paths import build_folder_artifact_keys
+    from src.domain.engine.artifact_paths import artifact_names, build_folder_artifact_keys
     from src.platform.aws.s3 import _content_type_for_key
-    from src.services.run_folder.prepare_and_submit import _artifact_names
 
     names = set()
     for action in ("plan", "report", "drift", "plan_destroy", "apply", "destroy"):
-        names.update(_artifact_names(action))
+        names.update(artifact_names(action))
     # Sidecars uploaded by the engine helper scripts with explicit content types
     # (live failure: destroy-plan-metadata.json signed octet-stream vs sent json).
     keys = build_folder_artifact_keys(repo_name="o/r", run_id="a" * 32, folder_path="f")

@@ -248,6 +248,21 @@ def expected_plan_artifact_uris(
     )
 
 
+def artifact_names(action: str, *, pipeline_plan_focus: bool = False, checked: bool = False) -> tuple[str, ...]:
+    """The files ``upload_artifacts`` in the folder script uploads. The handler presigns the same list."""
+    evidence = ("checks.json",) if checked else ()
+    if action == "plan_destroy":
+        return (*evidence, "init.out", "validate.out", "destroy.plan.out")
+    if action == "apply":
+        return ("init.out", "validate.out", "plan-show.out", "apply.out")
+    if action == "destroy":
+        return ("init.out", "validate.out", "plan-show.out", "destroy.out")
+    names = (*evidence, "init.out", "validate.out", "tf/plan.out", "drift.json")
+    if action in {"plan", "report"} and not pipeline_plan_focus:
+        return (*names, "tfsec.json", "tfsec.output", "infracost.json", "infracost.output")
+    return names
+
+
 def artifact_env_suffix(relative_name: str) -> str:
     return re.sub(r"[^A-Z0-9_]", "_", relative_name.upper())
 
