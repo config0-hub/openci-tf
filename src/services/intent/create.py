@@ -112,7 +112,6 @@ def _create_pipeline_mutation_intent(
     commit_hash: str,
     requested_comment_id: int | None = None,
     requested_comment_body: str | None = None,
-    source_plan_run_id: str | None = None,
 ) -> tuple[IntentGateFailure | None, dict[str, Any] | None]:
     if action not in {"apply", "destroy"}:
         return IntentGateFailure(f"unsupported pipeline mutation action: {action}"), None
@@ -211,7 +210,6 @@ def _create_pipeline_mutation_intent(
         commit_hash=commit_hash,
         approval_client=_GitHubApprovalClient(approval_token),
         prior_checkpoint_completed_at=prior_checkpoint_completed_at,
-        source_plan_run_id=source_plan_run_id,
     )
     if not checkpoint_gates.ok or checkpoint_gates.record is None:
         return (
@@ -246,7 +244,6 @@ def create_intent(
     pipeline_step: int | None = None,
     requested_comment_id: int | None = None,
     requested_comment_body: str | None = None,
-    source_plan_run_id: str | None = None,
 ) -> tuple[IntentGateFailure | None, dict[str, Any] | None]:
     settings = get_repo_settings(trigger_id, with_webhook_secret=False)
     token = get_github_token(settings.ssm_openci_tf_github_token)
@@ -269,7 +266,6 @@ def create_intent(
             commit_hash=commit_hash,
             requested_comment_id=requested_comment_id,
             requested_comment_body=requested_comment_body,
-            source_plan_run_id=source_plan_run_id,
         )
     folder_configs = _folder_configs_for_intent(settings=settings, commit_hash=commit_hash, folders=folders)
     result = evaluate_intent_gates(

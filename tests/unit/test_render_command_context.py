@@ -824,30 +824,6 @@ def _render_both(
     return placeholder_calls, github.calls
 
 
-def test_plan_first_event_deletes_the_command_comment_in_both_renders(monkeypatch):
-    """The webhook leaves the comment of a pipeline apply, so the renders delete it."""
-    github = _GitHub({42: "tf apply pipeline data/primary"})
-    event = _plan_event(
-        pipeline_plan_focus=True,
-        pipeline_mutation_plan_first=True,
-        pending_mutation_action="apply",
-    )
-    event["webhook_info"].update(
-        comment_body="tf apply pipeline data/primary",
-        pipeline="data/primary",
-        pipeline_sha256="c" * 64,
-        pipeline_step_index=1,
-        pipeline_step_count=2,
-    )
-
-    placeholder_calls, final_calls = _render_both(monkeypatch, github, event)
-
-    delete = "DELETE /repos/org/repo/issues/comments/42"
-    assert placeholder_calls.count(delete) == 1
-    # The placeholder already deleted it: GitHub answers 404 and the render goes on.
-    assert final_calls.count(delete) == 1
-
-
 def test_plain_plan_deletes_no_command_comment(monkeypatch):
     """The webhook deleted comment 42 before the run, and a plan posts no status comment."""
     github = _GitHub({10: "openci-tf commands"})

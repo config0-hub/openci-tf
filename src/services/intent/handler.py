@@ -305,14 +305,6 @@ def _terminalize_intent_create_run(event: dict[str, Any], status: str) -> None:
     run_id = event.get("run_id")
     if not isinstance(run_id, str) or not run_id:
         raise ValueError("intent-create run terminalization requires run_id")
-    source_plan_run_id = event.get("source_plan_run_id")
-    if (
-        status == "failed"
-        and isinstance(source_plan_run_id, str)
-        and source_plan_run_id
-        and run_id == source_plan_run_id
-    ):
-        return
     update_run_status(run_id, status)
 
 
@@ -368,9 +360,6 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     requested_comment_body = webhook.get("comment_body")
     if isinstance(requested_comment_body, str):
         requested_comment_body = normalized_command_context_line(requested_comment_body)
-    source_plan_run_id = event.get("source_plan_run_id")
-    if not isinstance(source_plan_run_id, str) or not source_plan_run_id:
-        source_plan_run_id = None
     try:
         failure, record = create_intent(
             action=action,
@@ -390,7 +379,6 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             requested_comment_body=requested_comment_body
             if isinstance(requested_comment_body, str)
             else None,
-            source_plan_run_id=source_plan_run_id,
         )
     except IntentCreationError as error:
         failures = [IntentGateFailure(str(error))]

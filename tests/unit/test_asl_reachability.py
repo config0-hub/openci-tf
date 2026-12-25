@@ -51,7 +51,7 @@ def test_read_outer_retains_intent_create_not_confirm():
     [
         (
             render_read_outer_definition,
-            30,
+            29,
             4,
             {
                 "RenderEarlyPlaceholder",
@@ -64,6 +64,7 @@ def test_read_outer_retains_intent_create_not_confirm():
                 "CreateDestroyIntent",
                 "FailCreateApplyIntent",
                 "FailCreateDestroyIntent",
+                "PreparePipelineIntent",
             },
         ),
         (

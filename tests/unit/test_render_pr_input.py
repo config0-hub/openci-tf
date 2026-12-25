@@ -257,7 +257,5 @@ def test_render_pr_input_for_a_one_folder_plan(
         "all_flag": False,
         "affected_flag": False,
         "pipeline_plan_focus": False,
-        "pipeline_mutation_plan_first": False,
-        "pending_mutation_action": None,
         "execution_arn": _EXECUTION_ARN,
     }

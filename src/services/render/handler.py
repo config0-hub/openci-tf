@@ -20,7 +20,6 @@ from src.domain.engine.artifact_limits import (
 )
 from src.domain.formatters.artifacts import (
     folder_comment,
-    plan_check_section,
     mutation_status_comment_in_progress,
     mutation_terminal_comment,
     pending_plan_comment,
@@ -216,24 +215,13 @@ def _pipeline_mutation_footer(
 
 
 def _is_pipeline_mutation(event: dict[str, Any], action: str) -> bool:
-    if action not in {"apply", "destroy", "plan", "plan_destroy"}:
+    if action not in {"apply", "destroy"}:
         return False
     webhook = event.get("webhook_info")
     if not isinstance(webhook, dict):
         return False
     pipeline = webhook.get("pipeline")
-    if not isinstance(pipeline, str) or not pipeline:
-        return False
-    if action in {"plan", "plan_destroy"}:
-        return event.get("pipeline_mutation_plan_first") is True
-    return True
-
-
-def _pipeline_mutation_action(event: dict[str, Any], action: str) -> str:
-    pending = event.get("pending_mutation_action")
-    if isinstance(pending, str) and pending in {"apply", "destroy"}:
-        return pending
-    return action
+    return isinstance(pipeline, str) and bool(pipeline)
 
 
 def _pipeline_aggregate_identity(event: dict[str, Any], action: str) -> dict[str, Any] | None:
@@ -246,8 +234,7 @@ def _pipeline_aggregate_identity(event: dict[str, Any], action: str) -> dict[str
     repo_name = webhook.get("repo_name")
     pr_number = webhook.get("pr_number")
     commit_hash = webhook.get("commit_hash")
-    mutation_action = _pipeline_mutation_action(event, action)
-    if mutation_action not in {"apply", "destroy"}:
+    if action not in {"apply", "destroy"}:
         return None
     if (
         not isinstance(pipeline, str)
@@ -262,7 +249,7 @@ def _pipeline_aggregate_identity(event: dict[str, Any], action: str) -> dict[str
         "trigger_id": trigger_id,
         "repo_name": repo_name,
         "pipeline": pipeline,
-        "action": mutation_action,
+        "action": action,
         "pr_number": pr_number,
         "commit_hash": commit_hash.lower(),
         "pipeline_sha256": pipeline_sha256,
@@ -276,22 +263,10 @@ def _checkpoint_row_from_outcome(
     action: str,
     outcome: dict[str, Any],
     artifacts: dict[str, str],
-    plan_pending: bool,
 ) -> dict[str, Any]:
     folder = str(outcome.get("folder") or "")
     plan_show = artifacts.get("plan-show.out", "")
     pinned = "plan.tfplan" if action == "apply" else "destroy.plan.tfplan"
-    if plan_pending:
-        return {
-            "checkpoint_index": step_index,
-            "folder": folder,
-            "account_id": str(outcome.get("account_id") or ""),
-            "plan_show_text": plan_show or None,
-            "pinned_plan_artifact": pinned,
-            "replanned_after_prior": step_index > 1,
-            "confirmation_status": "Confirmation required",
-            "result_label": "Plan ready ⏳",
-        }
     succeeded = outcome.get("succeeded") is True and str(outcome.get("status") or "") not in {
         "failed",
         "infrastructure_error",
@@ -397,7 +372,6 @@ def _pipeline_mutation_aggregate_body(
     outcomes: list[dict[str, Any]],
     artifacts_by_folder: dict[str, dict[str, str]],
     footer: str | None,
-    plan_pending: bool = False,
 ) -> tuple[str, list[dict[str, Any]], int | None]:
     webhook = event["webhook_info"]
     pipeline = str(webhook.get("pipeline") or "")
@@ -407,17 +381,15 @@ def _pipeline_mutation_aggregate_body(
         raise ValueError("pipeline mutation render requires step metadata")
     if not outcomes:
         raise ValueError("pipeline mutation render requires one folder outcome")
-    mutation_action = _pipeline_mutation_action(event, action)
     outcome = outcomes[0]
     folder = str(outcome.get("folder") or "")
     artifacts = artifacts_by_folder.get(folder, {})
     current_row = _checkpoint_row_from_outcome(
         step_index=step_index,
         step_count=step_count,
-        action=mutation_action,
+        action=action,
         outcome=outcome,
         artifacts=artifacts,
-        plan_pending=plan_pending,
     )
     prior_rows: list[dict[str, Any]] = []
     existing_comment_id: int | None = None
@@ -449,7 +421,7 @@ def _pipeline_mutation_aggregate_body(
         cumulative_failed=cumulative_failed,
     )
     body = pipeline_mutation_aggregate_comment(
-        action=mutation_action,
+        action=action,
         pipeline=pipeline,
         checkpoint_count=step_count,
         checkpoint_rows=checkpoint_rows,
@@ -634,7 +606,7 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
         }
     token = get_github_token(event["settings"]["ssm_openci_tf_github_token"])
     client = GitHubClient(token)
-    if _is_pipeline_mutation(event, action) and action in {"apply", "destroy"}:
+    if _is_pipeline_mutation(event, action):
         cleanup_warnings: list[str] = []
         return _with_cleanup_warnings(
             {
@@ -716,17 +688,7 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
             "all",
             report_all=_summary_uses_report_all(action),
         )
-    cleanup_warnings: list[str] = []
-    # The webhook deleted the command comment of every other read run.
-    if event.get("pipeline_mutation_plan_first") is True:
-        cleanup_warnings.extend(
-            delete_acknowledged_command_comment(
-                client,
-                repo,
-                webhook.get("comment_id") if isinstance(webhook.get("comment_id"), int) else None,
-            )
-        )
-    return _with_cleanup_warnings({"placeholder_rendered": True}, cleanup_warnings)
+    return {"placeholder_rendered": True}
 
 
 def _resolved_no_op_reason(event: dict[str, Any]) -> str | None:
@@ -1185,8 +1147,6 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     table = cast(Any, boto3.resource("dynamodb")).Table(os.environ["LOCKS_TABLE_NAME"])
     pipeline_plan_focus = _pipeline_plan_focus_enabled(event)
     pipeline_mutation = _is_pipeline_mutation(event, action)
-    plan_pending = event.get("pipeline_mutation_plan_first") is True
-    mutation_action = _pipeline_mutation_action(event, action)
     for outcome in render_items:
         folder = outcome["folder"]
         execution_id = outcome.get("execution_id", outcome.get("exec_id"))
@@ -1274,13 +1234,10 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             action=action,
             outcomes=outcomes,
             artifacts_by_folder=artifacts_by_folder,
-            footer=None if plan_pending else pipeline_footer,
-            plan_pending=plan_pending,
+            footer=pipeline_footer,
         )
-        if plan_pending and (section := plan_check_section(outcomes)):
-            aggregate_body = f"{section}\n\n{aggregate_body}"
         identity = _pipeline_aggregate_identity(event, action)
-        _delete_pipeline_plan_preview_placeholder(client, repo, pr, mutation_action)
+        _delete_pipeline_plan_preview_placeholder(client, repo, pr, action)
         comment_id = _upsert_managed_comment(
             client,
             repo,
@@ -1289,12 +1246,12 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 event,
                 aggregate_body,
                 run_id=run_id,
-                comments_removed=not plan_pending,
+                comments_removed=True,
                 include_account=False,
                 include_source_plan_run_id=False,
                 include_metadata=False,
             ),
-            mutation_action,
+            action,
             "all",
             report_all=False,
             existing_comment_id=existing_comment_id,
@@ -1382,14 +1339,6 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         )
         cleanup_warnings.extend(
             _cleanup_terminal_mutation_comments(client, repo, pr, event)
-        )
-    elif event.get("pipeline_mutation_plan_first") is True:
-        cleanup_warnings.extend(
-            delete_acknowledged_command_comment(
-                client,
-                repo,
-                webhook.get("comment_id") if isinstance(webhook.get("comment_id"), int) else None,
-            )
         )
     _update_run_registry(event, outcomes, action, skipped=skipped_items)
     terminal = _terminal_status(outcomes, skipped_items)

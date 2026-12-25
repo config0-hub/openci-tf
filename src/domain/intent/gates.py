@@ -76,7 +76,6 @@ def evaluate_intent_gates(
     approval_client: _ApprovalClient | None = None,
     now: int | None = None,
     prior_checkpoint_completed_at: int | None = None,
-    source_plan_run_id: str | None = None,
     checked_plans: CheckedPlans | None = None,
 ) -> IntentGateResult:
     """Run the ask-if tree for apply/destroy step 1."""
@@ -156,14 +155,6 @@ def evaluate_intent_gates(
             failures.append(
                 IntentGateFailure(
                     "plan record is missing a valid creation timestamp",
-                    folder=folder,
-                )
-            )
-            continue
-        if source_plan_run_id is not None and plan_run_id != source_plan_run_id:
-            failures.append(
-                IntentGateFailure(
-                    "plan does not match the pinned checkpoint plan",
                     folder=folder,
                 )
             )

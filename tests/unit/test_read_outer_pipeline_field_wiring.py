@@ -14,7 +14,6 @@ from src.domain.cmd_builder.script_generator import ScriptParams, render
 from src.domain.config.outer_state import resolve_outer_state
 from src.domain.engine.execution_id import compose_execution_id
 from src.domain.engine.outer_map_state import compact_map_item
-from src.services.resolve import handler as parse_handler
 from src.services.resolve import validate_and_resolve
 from src.services.run_folder.prepare_and_submit import _artifact_names, _installers
 from tests.helpers.asl_reachability import render_read_outer_definition
@@ -296,66 +295,10 @@ def test_pipeline_preview_resolve_emits_pipeline_fields(
                     _resolve_item_selector(selector, state={**resolved, "map_shared": shared}, map_item=item)
 
 
-@pytest.mark.parametrize(
-    ("pending_action", "resolved_action"),
-    [("apply", "plan"), ("destroy", "plan_destroy")],
-)
-def test_plan_first_mutation_resolve_emits_pipeline_fields(
-    monkeypatch,
-    tmp_path: Path,
-    read_outer_definition,
-    pending_action: str,
-    resolved_action: str,
-):
-    _folder(tmp_path, "infra/vpc")
-    _folder(tmp_path, "infra/rds")
-    _pipeline(
-        tmp_path,
-        "data/primary",
-        "steps:\n  - folder: infra/vpc\n  - folder: infra/rds\n",
-    )
-    monkeypatch.chdir(tmp_path)
-    _wire_validate_handler(monkeypatch, folders=[], clone_dir=tmp_path, use_real_outer_state=True)
-    from src.services.resolve import handler as parse_handler
-
-    event = _handler_event()
-    del event["action"]
-    event["webhook_info"]["comment_body"] = f"tf {pending_action} pipeline data/primary step 1"
-    event = parse_handler.handler(event, None)
-    monkeypatch.setattr(validate_and_resolve, "resolve_rules", lambda *_, **__: ("b" * 40, "c" * 40))
-    event["settings"]["upstream_urls"] = {**_UPSTREAMS, "opa:1.23.2": "https://example/opa"}
-    resolved = validate_and_resolve.handler(event, object())
-
-    assert resolved["map_shared"]["rules_tree"] == "c" * 40
-    assert "opa:1.23.2" in resolved["map_shared"]["upstream_urls"]
-    assert resolved["action"] == resolved_action
-    assert resolved["pipeline_plan_focus"] is True
-    assert resolved["pipeline_mutation_plan_first"] is True
-    assert resolved["pending_mutation_action"] == pending_action
-    assert resolved["map_items"][0]["folder"] == ("infra/rds" if pending_action == "destroy" else "infra/vpc")
-    assert resolved["map_items"][0]["pipeline_plan_focus"] is True
-    _assert_read_outer_paths_resolve(resolved, read_outer_definition)
-
-
 def test_compact_map_item_always_carries_pipeline_plan_focus():
     item = compact_map_item(_full_map_item("infra/a", pipeline_plan_focus=False))
     assert "pipeline_plan_focus" in item
     assert item["pipeline_plan_focus"] is False
-
-
-def test_parse_command_initializes_plan_first_defaults():
-    result = parse_handler.handler(
-        {
-            "webhook_info": {
-                "repo_name": "org/repo",
-                "comment_body": "tf plan infra/a",
-            },
-            "settings": {},
-        },
-        None,
-    )
-    assert result["pipeline_mutation_plan_first"] is False
-    assert result["pending_mutation_action"] is None
 
 
 def test_regular_plan_keeps_tfsec_and_infracost_while_pipeline_preview_is_plan_only():

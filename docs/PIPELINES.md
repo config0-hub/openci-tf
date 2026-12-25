@@ -78,14 +78,17 @@ order.
 
 Apply order:
 
-1. `tf apply pipeline X` starts checkpoint 1 (first folder in apply order).
-2. openci-tf resolves a fresh pinned plan for that folder only, publishes it in
-   the stable aggregate pipeline PR comment, and posts `tf apply confirm <token>`.
+1. Plan first, with `tf plan pipeline X`. The apply command does not plan.
+2. `tf apply pipeline X` starts checkpoint 1 (first folder in apply order).
+   openci-tf looks for an existing fresh plan of every folder in the pipeline. It
+   pins the plan of the first folder and posts `tf apply confirm <token>`, or it
+   refuses with `no fresh plan — run tf plan first`.
 3. After `tf apply confirm <token>` succeeds, the aggregate comment shows the
    result and the next required command before Metadata:
    `tf apply pipeline X step 2` (or completion on the last checkpoint).
 4. Each later checkpoint requires a successful apply of the prior checkpoint for the
-   same pipeline definition hash, plus a fresh plan created after that prior apply.
+   same pipeline definition hash, plus a fresh plan of its folder created after that
+   prior apply. Plan again before the command for the next step.
 5. A plan from the original pipeline preview cannot be reused for a later checkpoint.
 
 Destroy uses the same checkpoint model in reverse flattened order:
