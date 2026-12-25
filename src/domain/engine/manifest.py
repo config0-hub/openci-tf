@@ -28,6 +28,7 @@ from src.domain.engine.artifact_paths import (
     expected_plan_artifact_uris,
     manifest_key,
     pointer_type_for_action,
+    text_artifact_keys,
 )
 from src.domain.engine.checks import rules_pin
 from src.domain.engine.lifecycle import (
@@ -268,18 +269,12 @@ def _folder_keys(
         resolved_pr_number = int(manifest["pr_number"])
     if resolved_pointer_type is None and isinstance(manifest.get("pointer_type"), str):
         resolved_pointer_type = str(manifest["pointer_type"])
-    if resolved_pr_number is not None and resolved_pointer_type is not None:
-        return build_folder_artifact_keys_for_run(
-            repo_name=str(manifest["repo_name"]),
-            run_id=str(manifest["run_id"]),
-            folder_path=str(manifest["folder"]),
-            pr_number=resolved_pr_number,
-            pointer_type=resolved_pointer_type,
-        )
-    return build_folder_artifact_keys(
+    return build_folder_artifact_keys_for_run(
         repo_name=str(manifest["repo_name"]),
         run_id=str(manifest["run_id"]),
         folder_path=str(manifest["folder"]),
+        pr_number=resolved_pr_number,
+        pointer_type=resolved_pointer_type,
     )
 
 
@@ -318,21 +313,7 @@ def _expected_entry_uri(
     done_bucket = str(manifest["done_bucket"])
     package_bucket = str(manifest["package_bucket"])
     keys = _folder_keys(manifest, pr_number=pr_number, pointer_type=pointer_type)
-    key_by_name = {
-        "checks.json": keys.checks_json,
-        "init.out": keys.init_out,
-        "validate.out": keys.validate_out,
-        "tf/plan.out": keys.plan_out,
-        "drift.json": keys.drift_json,
-        "tfsec.json": keys.tfsec_json,
-        "tfsec.output": keys.tfsec_output,
-        "infracost.json": keys.infracost_json,
-        "infracost.output": keys.infracost_output,
-        "destroy.plan.out": keys.destroy_plan_out,
-        "apply.out": f"{keys.prefix}apply.out",
-        "plan-show.out": f"{keys.prefix}plan-show.out",
-        "destroy.out": f"{keys.prefix}destroy.out",
-    }
+    key_by_name = text_artifact_keys(keys)
     if name in key_by_name:
         return f"s3://{tmp_bucket}/{key_by_name[name]}"
     if name == "done":
@@ -625,20 +606,7 @@ def _build_artifact_entries(
     pipeline_plan_focus: bool = False,
 ) -> None:
     """Append one validated manifest entry per expected per-action tmp artifact."""
-    key_by_name = {
-        "init.out": keys.init_out,
-        "validate.out": keys.validate_out,
-        "tf/plan.out": keys.plan_out,
-        "drift.json": keys.drift_json,
-        "tfsec.json": keys.tfsec_json,
-        "tfsec.output": keys.tfsec_output,
-        "infracost.json": keys.infracost_json,
-        "infracost.output": keys.infracost_output,
-        "destroy.plan.out": keys.destroy_plan_out,
-        "apply.out": f"{keys.prefix}apply.out",
-        "plan-show.out": f"{keys.prefix}plan-show.out",
-        "destroy.out": f"{keys.prefix}destroy.out",
-    }
+    key_by_name = text_artifact_keys(keys)
     for name in _artifact_names_for_action(action, pipeline_plan_focus=pipeline_plan_focus):
         key = key_by_name[name]
         uri = f"s3://{tmp_bucket}/{key}"

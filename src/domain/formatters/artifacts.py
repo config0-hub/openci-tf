@@ -14,7 +14,6 @@ from typing import Any
 from src.core.terminal_evidence import redact_and_bound_terminal_evidence
 from src.domain.engine.artifact_paths import (
     FolderArtifactKeys,
-    build_folder_artifact_keys,
     build_folder_artifact_keys_for_run,
     pointer_type_for_action,
 )
@@ -1069,16 +1068,12 @@ def _report_artifact_layout_keys(
         else:
             scoped_pr = pr_number
             pointer_type = pointer_type_for_action(action)
-    if scoped_pr is not None and pointer_type is not None:
-        return build_folder_artifact_keys_for_run(
-            repo_name=repo_name,
-            run_id=run_id,
-            folder_path=folder,
-            pr_number=scoped_pr,
-            pointer_type=pointer_type,
-        )
-    return build_folder_artifact_keys(
-        repo_name=repo_name, run_id=run_id, folder_path=folder
+    return build_folder_artifact_keys_for_run(
+        repo_name=repo_name,
+        run_id=run_id,
+        folder_path=folder,
+        pr_number=scoped_pr,
+        pointer_type=pointer_type,
     )
 
 

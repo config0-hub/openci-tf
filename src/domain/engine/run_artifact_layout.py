@@ -11,7 +11,6 @@ from botocore.exceptions import BotoCoreError, ClientError  # type: ignore[impor
 
 from src.domain.engine.artifact_paths import (
     FolderArtifactKeys,
-    build_folder_artifact_keys,
     build_folder_artifact_keys_for_run,
     manifest_key,
     pointer_type_for_action,
@@ -49,19 +48,13 @@ def resolve_run_artifact_layout(
     pointer_type = None
     if pr_number is not None:
         pointer_type = pointer_type_for_action(action)
-        folder_keys = build_folder_artifact_keys_for_run(
-            repo_name=repo_name,
-            run_id=run_id,
-            folder_path=folder_path,
-            pr_number=pr_number,
-            pointer_type=pointer_type,
-        )
-    else:
-        folder_keys = build_folder_artifact_keys(
-            repo_name=repo_name,
-            run_id=run_id,
-            folder_path=folder_path,
-        )
+    folder_keys = build_folder_artifact_keys_for_run(
+        repo_name=repo_name,
+        run_id=run_id,
+        folder_path=folder_path,
+        pr_number=pr_number,
+        pointer_type=pointer_type,
+    )
     return RunArtifactLayout(
         folder_keys=folder_keys,
         pr_number=pr_number,
