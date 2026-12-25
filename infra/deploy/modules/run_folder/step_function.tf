@@ -126,13 +126,13 @@ resource "aws_sfn_state_machine" "this" {
           }
           Retry      = [{ ErrorEquals = ["States.ALL"], IntervalSeconds = 1, MaxAttempts = 3, BackoffRate = 2.0 }]
           Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "WriteFailureManifestFailed" }]
-          ResultPath = null
+          ResultPath = "$.failure"
           Next       = "FolderExecutionFailed"
         }
         FolderExecutionFailed = {
-          Type  = "Fail"
-          Error = "FolderExecutionFailed"
-          Cause = "folder execution failed after failure manifest persistence"
+          Type      = "Fail"
+          Error     = "FolderExecutionFailed"
+          CausePath = "$.failure.failure_cause"
         }
         WriteFailureManifestFailed = {
           Type  = "Fail"

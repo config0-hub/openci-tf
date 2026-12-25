@@ -356,7 +356,7 @@ resource "aws_sfn_state_machine" "openci_tf_apply" {
               }
               End = true
             }
-            SequentialFailFolderIteration = { Type = "Fail", Error = "FolderExecutionFailed", Cause = "sequential folder execution failed" }
+            SequentialFailFolderIteration = { Type = "Fail", Error = "FolderExecutionFailed", CausePath = "States.Format('sequential folder execution failed: {}', $.folder)" }
           }
         }
         Next = "RenderPR"
@@ -528,7 +528,7 @@ resource "aws_sfn_state_machine" "openci_tf_destroy" {
               }
               End = true
             }
-            SequentialFailFolderIteration = { Type = "Fail", Error = "FolderExecutionFailed", Cause = "sequential folder execution failed" }
+            SequentialFailFolderIteration = { Type = "Fail", Error = "FolderExecutionFailed", CausePath = "States.Format('sequential folder execution failed: {}', $.folder)" }
           }
         }
         Next = "RenderPR"

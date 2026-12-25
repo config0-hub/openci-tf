@@ -416,4 +416,8 @@ def handler(event: dict, _context: object) -> dict:
         "write_failure_manifest handler completed",
         extra={"run_id": failure.run_id, "folder": failure.folder, "action": failure.action},
     )
+    # The Fail state reads this key, so it must be there when a succeeded manifest won.
+    summary["failure_cause"] = (
+        summary.get("error") or "folder execution failed after failure manifest persistence"
+    )
     return summary

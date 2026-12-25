@@ -76,7 +76,7 @@
       "Type": "Task"
     },
     "FolderExecutionFailed": {
-      "Cause": "folder execution failed after failure manifest persistence",
+      "CausePath": "$.failure.failure_cause",
       "Error": "FolderExecutionFailed",
       "Type": "Fail"
     },
@@ -301,7 +301,7 @@
         "execution_started_at.$": "$$.Execution.StartTime"
       },
       "Resource": "arn:aws:lambda:us-east-1:123456789012:function:mock",
-      "ResultPath": null,
+      "ResultPath": "$.failure",
       "Retry": [
         {
           "BackoffRate": 2,
