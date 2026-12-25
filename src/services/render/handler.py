@@ -397,7 +397,6 @@ def _pipeline_mutation_aggregate_body(
     action: str,
     outcomes: list[dict[str, Any]],
     artifacts_by_folder: dict[str, dict[str, str]],
-    commit_hash: str,
     footer: str | None,
     plan_pending: bool = False,
 ) -> tuple[str, list[dict[str, Any]], int | None]:
@@ -1275,7 +1274,6 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             action=action,
             outcomes=outcomes,
             artifacts_by_folder=artifacts_by_folder,
-            commit_hash=commit_hash,
             footer=None if plan_pending else pipeline_footer,
             plan_pending=plan_pending,
         )

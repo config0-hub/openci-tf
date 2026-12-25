@@ -546,7 +546,6 @@ def test_pipeline_mutation_aggregate_handler_counts_replace_plan_first_row(monke
         "artifacts_by_folder": {
             "infra/vpc": {"plan-show.out": "Plan: 1 to add, 0 to change, 0 to destroy"}
         },
-        "commit_hash": "a" * 40,
         "footer": None,
     }
     outcome = event["outcomes"][0]
@@ -581,7 +580,6 @@ def test_pipeline_mutation_aggregate_handler_counts_replace_plan_first_row(monke
         "artifacts_by_folder": {
             "infra/rds": {"plan-show.out": "Plan: 1 to add, 0 to change, 0 to destroy"}
         },
-        "commit_hash": "a" * 40,
         "footer": None,
     }
     identity_step2 = _pipeline_aggregate_identity(event_step2, "plan")
