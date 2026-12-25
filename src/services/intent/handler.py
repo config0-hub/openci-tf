@@ -328,6 +328,10 @@ def _record_confirmed_pipeline_metadata(
 
 
 def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
+    logger.info(
+        "intent create handler invoked",
+        extra={"run_id": event.get("run_id"), "action": event.get("action")},
+    )
     action = str(event.get("action") or "")
     folders = event.get("folders") or []
     webhook = event["webhook_info"]
@@ -345,7 +349,12 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         commit_hash = _current_pr_head_sha(
             settings, repo_name, pr_number, require_open=True
         )
-    except _CONFIRM_PR_STATE_ERRORS:
+    except _CONFIRM_PR_STATE_ERRORS as error:
+        logger.warning(
+            "intent create ignored, pull request not open or not readable: %s",
+            error,
+            extra={"run_id": event.get("run_id"), "repo": repo_name, "action": action},
+        )
         return _closed_pr_intent_failure(
             event,
             webhook,
@@ -490,6 +499,10 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
 
 
 def confirm_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
+    logger.info(
+        "intent confirm handler invoked",
+        extra={"run_id": event.get("run_id"), "action": event.get("action")},
+    )
     action = str(event.get("action") or "")
     token = str(event.get("confirm_token") or "")
     webhook = event["webhook_info"]
@@ -505,7 +518,12 @@ def confirm_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         raise TypeError("confirm requires pr_number, trigger_id, and repo_name")
     try:
         commit_hash = _current_pr_head_sha(settings, repo_name, pr_number, True)
-    except _CONFIRM_PR_STATE_ERRORS:
+    except _CONFIRM_PR_STATE_ERRORS as error:
+        logger.warning(
+            "intent confirm ignored, pull request not open or not readable: %s",
+            error,
+            extra={"run_id": event.get("run_id"), "repo": repo_name, "action": action},
+        )
         return _closed_pr_intent_failure(
             event,
             webhook,
