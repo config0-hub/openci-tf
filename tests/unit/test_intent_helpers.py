@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Config0, Inc.
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The stored intent record, the intent clones and a token read that fails."""
+"""The stored intent record, the intent clones and the token reads of one intent call."""
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +13,7 @@ import requests
 from botocore.exceptions import ClientError
 
 from src.domain.intent.models import FolderPlanPin, IntentRecord
-from src.services.intent import create
+from src.services.intent import confirm, create
 from src.services.intent.handler import confirm_handler, create_handler
 from src.services.intent.registry import put_intent
 
@@ -33,6 +33,8 @@ class _Aws:
         # One error per failing token read, in order. Later reads succeed.
         self.token_errors: list[Exception] = []
         self.token_paths: list[str] = []
+        self.tokens = {_TOKEN_PATH: "clone-token\n"}
+        self.require_approval = False
 
     def resource(self, service: str, **_kwargs: Any) -> "_Aws":
         assert service == "dynamodb"
@@ -49,9 +51,12 @@ class _Aws:
         self.token_paths.append(Name)
         if self.token_errors:
             raise self.token_errors.pop(0)
-        return {"Parameter": {"Value": "clone-token\n"}}
+        return {"Parameter": {"Value": self.tokens[Name]}}
 
     def get_item(self, *, Key: dict[str, str], **_kwargs: Any) -> dict[str, Any]:
+        if Key["pk"].startswith("intent#"):
+            [item] = [item for item in self.puts if item["pk"] == Key["pk"]]
+            return {"Item": item}
         if Key["pk"] == "repo":
             return {
                 "Item": {
@@ -59,6 +64,7 @@ class _Aws:
                     "repo_name": "org/repo",
                     "git_url": "https://github.com/org/repo.git",
                     "ssm_openci_tf_github_token": _TOKEN_PATH,
+                    "require_approval": self.require_approval,
                     "upstream_urls": {
                         "tofu": "https://downloads.example/tofu",
                         "tfsec": "https://downloads.example/tfsec",
@@ -110,6 +116,7 @@ class _GitHub:
         }
         self.calls: list[str] = []
         self.authorizations: set[str] = set()
+        self.sessions: list[requests.Session] = []
 
     @staticmethod
     def _comment(comment_id: int, login: str, body: str) -> dict[str, Any]:
@@ -124,6 +131,8 @@ class _GitHub:
         self, session: requests.Session, method: str, url: str, **kwargs: Any
     ) -> _Response:
         self.authorizations.add(str(session.headers["Authorization"]))
+        if session not in self.sessions:
+            self.sessions.append(session)
         path = url.removeprefix("https://api.github.com")
         self.calls.append(f"{method} {path}")
         comment_id = int(path.rsplit("/", 1)[1]) if "/issues/comments/" in path else 0
@@ -131,6 +140,8 @@ class _GitHub:
             return _Response({"login": "openci-bot"})
         if (method, path) == ("GET", "/repos/org/repo/pulls/7"):
             return _Response({"head": {"sha": _COMMIT}, "state": "open", "merged": False})
+        if (method, path) == ("GET", "/repos/org/repo/pulls/7/reviews"):
+            return _Response([])
         if (method, path) == ("GET", "/repos/org/repo/issues/7/comments"):
             first_page = (kwargs.get("params") or {}).get("page", 1) == 1
             return _Response(list(self.comments.values()) if first_page else [])
@@ -434,3 +445,95 @@ def test_bad_token_path_in_confirm_handler(aws: _Aws, github: _GitHub) -> None:
         aws,
         github,
     )
+
+
+@pytest.fixture
+def clone_tokens(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """A clone with one configured folder. The list holds the token of each clone."""
+    config = tmp_path / "infra/a/.openci_tf/config.yaml"
+    config.parent.mkdir(parents=True)
+    config.write_text("account_alias: target\n", encoding="utf-8")
+    tokens: list[str] = []
+
+    def shallow_clone(_url: str, *, token: str, **_kwargs: Any) -> str:
+        tokens.append(token)
+        return str(tmp_path)
+
+    monkeypatch.setattr(create, "resolve_rules", lambda *_a, **_k: (None, None))
+    monkeypatch.setattr(create, "shallow_clone", shallow_clone)
+    monkeypatch.setattr(create, "cleanup_clone", lambda _clone_dir: None)
+    return tokens
+
+
+def test_one_token_read_per_create(
+    aws: _Aws, github: _GitHub, clone_tokens: list[str]
+) -> None:
+    """The PR check, the clone, the approval check and the answer share one client."""
+    aws.require_approval = True
+
+    result = create_handler(_event(), object())
+
+    assert result["intent_failures"] == [_REACHED_THE_GATES]
+    assert clone_tokens == ["clone-token"]
+    assert "GET /repos/org/repo/pulls/7/reviews" in github.calls
+    assert _COMMAND_COMMENT_ID not in github.comments
+    assert aws.token_paths == [_TOKEN_PATH]
+    assert len(github.sessions) == 1
+
+    # Nothing is kept for the next call, so a rotated token works at once.
+    aws.tokens[_TOKEN_PATH] = "rotated-token"
+    github.comments[_COMMAND_COMMENT_ID] = github._comment(
+        _COMMAND_COMMENT_ID, "octocat", "tf apply"
+    )
+    create_handler(_event(), object())
+    assert clone_tokens == ["clone-token", "rotated-token"]
+    assert aws.token_paths == [_TOKEN_PATH, _TOKEN_PATH]
+    assert len(github.sessions) == 2
+
+
+def test_one_token_read_per_confirm(
+    monkeypatch: pytest.MonkeyPatch, aws: _Aws, github: _GitHub
+) -> None:
+    """The PR check, the rules, the answer and the comment clean-up share one client."""
+    record = replace(
+        _MINIMAL,
+        expires_at=4_000_000_000,
+        folder_pins=(replace(_FULL.folder_pins[0], plan_artifact_name="plan.tfplan"),),
+        requested_comment_id=_COMMAND_COMMENT_ID,
+        requested_comment_body="tf apply infra/a",
+        intent_comment_id=4343,
+    )
+    put_intent(record)
+    github.comments[4343] = github._comment(4343, "openci-bot", "## tf apply")
+    rules_tokens: list[str] = []
+
+    def resolve_rules(_url: str, *, token: str, **_kwargs: Any) -> tuple[None, None]:
+        rules_tokens.append(token)
+        return None, None
+
+    monkeypatch.setattr(confirm, "resolve_rules", resolve_rules)
+    monkeypatch.setattr(confirm, "pinned_plan_has_rules", lambda **_kwargs: True)
+
+    result = confirm_handler(_event(confirm_token=record.token), object())
+
+    assert result["intent_failures"] == ["Pinned plan is no longer valid. Run a fresh plan."]
+    assert rules_tokens == ["clone-token"]
+    [answer] = github.comments.values()
+    assert "Pinned plan is no longer valid" in answer["body"]
+    assert aws.token_paths == [_TOKEN_PATH]
+    assert len(github.sessions) == 1
+
+
+def test_create_clones_with_the_token_of_the_stored_settings(
+    aws: _Aws, github: _GitHub, clone_tokens: list[str]
+) -> None:
+    """The registration changed after the webhook: the event still names the old path."""
+    event = _event()
+    event["settings"]["ssm_openci_tf_github_token"] = "/openci-tf/clone-token/old"
+    aws.tokens["/openci-tf/clone-token/old"] = "old-token"
+
+    result = create_handler(event, object())
+
+    assert result["intent_failures"] == [_REACHED_THE_GATES]
+    assert clone_tokens == ["clone-token"]
+    assert github.authorizations == {"token old-token"}
