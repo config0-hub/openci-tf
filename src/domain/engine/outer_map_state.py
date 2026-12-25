@@ -66,7 +66,6 @@ OPTIONAL_COMPACT_MAP_ITEM_FIELDS = frozenset(
 
 BOUNDED_TASK_CATCH_ERROR = "nested execution failed"
 BOUNDED_MAP_CATCH_ERROR = "map execution failed"
-BOUNDED_RENDER_CATCH_ERROR = "render failed"
 
 
 def validate_folder_config_outer_size(folder_config: object) -> None:

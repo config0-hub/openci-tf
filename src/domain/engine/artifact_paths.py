@@ -18,7 +18,6 @@ OPENCI_TF_PREFIX = "openci-tf"
 MANIFEST_KEY_SUFFIX = "manifest.json"
 _RUN_ID = re.compile(r"^[\w+=,.@-]+$")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
-_S3_URI = re.compile(r"^s3://([^/]+)/(.+)$")
 
 
 @dataclass(frozen=True)
@@ -253,15 +252,6 @@ def artifact_env_suffix(relative_name: str) -> str:
     return re.sub(r"[^A-Z0-9_]", "_", relative_name.upper())
 
 
-def run_scoped_plan_pointer(*, repo_name: str, run_id: str, folder_path: str) -> str:
-    return artifact_key(
-        repo_name=repo_name,
-        run_id=run_id,
-        folder_path=folder_path,
-        relative_name="tf/plan.tfplan",
-    )
-
-
 _MANAGED_POINTER_TYPES = frozenset(
     {"plan", "report", "report-all", "apply", "destroy"}
 )
@@ -411,49 +401,4 @@ def build_folder_artifact_keys_for_run(
         destroy_plan_tfplan=f"{prefix}tf/destroy.plan.tfplan",
         destroy_plan_sha256=f"{prefix}tf/destroy.plan.tfplan.sha256",
         destroy_plan_metadata=f"{prefix}tf/destroy-plan-metadata.json",
-    )
-
-
-def manifest_tmp_copy_keys(
-    manifest: dict,
-    *,
-    tmp_bucket: str,
-    folder_prefix: str,
-) -> tuple[str, ...]:
-    """Return distinct tmp-bucket keys from manifest entries under folder_prefix."""
-    entries = manifest.get("entries")
-    if not isinstance(entries, list):
-        return ()
-    keys: list[str] = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        uri = entry.get("s3_uri")
-        if not isinstance(uri, str):
-            continue
-        match = _S3_URI.fullmatch(uri)
-        if match is None or match.group(1) != tmp_bucket:
-            continue
-        key = match.group(2)
-        if key.startswith(folder_prefix):
-            keys.append(key)
-    return tuple(sorted(set(keys)))
-
-
-def existing_manifest_tmp_copy_keys(
-    manifest: dict,
-    *,
-    tmp_bucket: str,
-    folder_prefix: str,
-    object_exists,
-) -> tuple[str, ...]:
-    """Return manifest tmp keys that are present in the bucket."""
-    return tuple(
-        key
-        for key in manifest_tmp_copy_keys(
-            manifest,
-            tmp_bucket=tmp_bucket,
-            folder_prefix=folder_prefix,
-        )
-        if object_exists(tmp_bucket, key) is not None
     )

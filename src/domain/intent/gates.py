@@ -45,11 +45,6 @@ def folders_for_pipeline_mutation_gate(
     return all_folders[checkpoint_index - 1 :]
 
 
-def folders_for_pipeline_apply_gate(pipeline: Pipeline, pipeline_step: int) -> list[str]:
-    """Backward-compatible alias for preliminary pipeline gate folder selection."""
-    return folders_for_pipeline_mutation_gate(pipeline, pipeline_step, reverse=False)
-
-
 def _folder_config_allows(action: str, config: FolderConfig) -> bool:
     if action == "apply":
         return config.apply.allow is True

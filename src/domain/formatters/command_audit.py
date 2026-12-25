@@ -11,7 +11,6 @@ from datetime import datetime, timezone
 from src.domain.command.grammar import accepted_verbs
 from src.domain.formatters.command_text import (
     MAX_COMMAND_CONTEXT_CHARS,
-    bound_command_line,
     normalized_command_context_line,
     redact_confirm_token,
     sanitize_command_line,
@@ -85,11 +84,6 @@ def canonical_audit_rows(rows: list[AuditRow]) -> list[AuditRow]:
         seen.add(identity)
         canonical.append(row)
     return canonical
-
-
-def bound_audit_command(command_text: str) -> str:
-    """Cap a command cell at MAX_AUDIT_COMMAND_CHARS, suffixing a sha256 prefix when cut."""
-    return bound_command_line(command_text)
 
 
 def sanitize_audit_command(command_text: str) -> str:

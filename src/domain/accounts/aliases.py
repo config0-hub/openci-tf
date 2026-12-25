@@ -9,7 +9,6 @@ from src.core.errors import ConfigValidationError
 from src.platform.aws.dynamo import get_account_alias
 
 _ACCOUNT = re.compile(r"^\d{12}$"); _ROLE = re.compile(r"^[A-Za-z0-9+=,.@_-]{1,64}$"); _EXTERNAL_ID = re.compile(r"^openci-tf-[0-9a-f]{16}$")
-_DEFAULT_READONLY_ROLE = "openci-tf-executor-readonly"
 _LEGACY_READONLY_ROLE = "openci-tf-executor-remote"
 _DEFAULT_POWERUSER_ROLE = "openci-tf-executor-poweruser"
 

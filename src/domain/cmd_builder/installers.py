@@ -51,7 +51,6 @@ def installer_key(binary: str, version: str) -> str:
     return f"{binary}:{version}"
 
 
-PINNED_SHA256 = {key: installer.sha256 for key, installer in PINNED_INSTALLERS.items()}
 PINNED_UPSTREAM_URLS = {installer_key(*key): installer.url for key, installer in PINNED_INSTALLERS.items()}
 
 

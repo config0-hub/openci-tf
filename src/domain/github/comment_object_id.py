@@ -107,14 +107,6 @@ def parse_comment_object_marker(line: str) -> dict[str, str] | None:
     }
 
 
-def find_comment_object_marker(body: str) -> dict[str, str] | None:
-    for line in body.splitlines():
-        parsed = parse_comment_object_marker(line)
-        if parsed is not None:
-            return parsed
-    return None
-
-
 def _first_non_empty_line(body: str) -> str | None:
     for line in body.splitlines():
         stripped = line.strip()

@@ -833,24 +833,6 @@ def _report_rows(
     ]
 
 
-def _report_highest_alert(rows: list[_ReportRow]) -> str | None:
-    attention = [row for row in rows if row.needs_attention]
-    if not attention:
-        return None
-    row = min(attention, key=lambda item: item.sort_key)
-    if row.failed:
-        return f"> [!CAUTION]\n> **{row.folder}** - ❌ FAILED execution"
-    if row.unknown:
-        return f"> [!CAUTION]\n> **{row.folder}** - ❔ UNKNOWN evidence"
-    if row.skipped:
-        return f"> [!IMPORTANT]\n> **{row.folder}** - ⏭️ NOT RUN"
-    if row.pending:
-        return f"> [!IMPORTANT]\n> **{row.folder}** - ⏳ PENDING"
-    if row.bucket == 1:
-        return f"> [!WARNING]\n> **{row.folder}** - review critical/high security findings or planned destroys"
-    return f"> [!IMPORTANT]\n> **{row.folder}** - review drift or security findings"
-
-
 def _report_folder_summary_line(
     folder: str,
     outcome: dict[str, Any],
@@ -918,27 +900,6 @@ def _security_status_icon(tfsec_json: str) -> str:
     if security in {"medium", "low"}:
         return "⚠️"
     return "❔"
-
-
-def _init_status(text: str) -> str:
-    if not text:
-        return "Init unavailable"
-    return (
-        "Init succeeded"
-        if "successfully initialized" in _strip_ansi(text).lower()
-        else "Init failed"
-    )
-
-
-def _validate_status(text: str) -> str:
-    if not text:
-        return "Validate unavailable"
-    clean = _strip_ansi(text).lower()
-    return (
-        "Validate succeeded"
-        if "success!" in clean or "configuration is valid" in clean
-        else "Validate failed"
-    )
 
 
 def _highlight_plan(text: str) -> str:
@@ -1733,16 +1694,6 @@ def _format_error(outcome: dict[str, Any]) -> str:
     return redact_confirm_token(bounded)
 
 
-def _terminal_status(outcomes: list[dict[str, Any]]) -> str:
-    if any(
-        outcome.get("status") in {"failed", "infrastructure_error"}
-        or outcome.get("succeeded") is False
-        for outcome in outcomes
-    ):
-        return "failed"
-    return "succeeded"
-
-
 def pending_plan_comment(
     folder: str, account_id: str, commit_hash: str, action: str
 ) -> str:
@@ -1751,13 +1702,6 @@ def pending_plan_comment(
         f"{_running_label(action)} at `{_short_hash(commit_hash)}`…"
     )
     return _wrap_collapsed(f"{folder} · Drift ⏳ · Security ⏳", body)
-
-
-def pending_summary_all(commit_hash: str, action: str) -> str:
-    short = commit_hash[:7]
-    verb = _running_label(action)
-    lines = [_action_heading(action), "", _action_type_line(action), ""]
-    return f"{'\n'.join(lines)}\n{verb} all folders at `{short}`…"
 
 
 def pending_summary(

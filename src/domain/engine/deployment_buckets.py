@@ -28,8 +28,3 @@ def foundation_bucket_names(name_prefix: str, account_id: str = BUDGET_ACCOUNT_I
 def maximum_foundation_bucket_names(account_id: str = BUDGET_ACCOUNT_ID) -> dict[str, str]:
     """Worst-case foundation buckets at the supported installer name bound."""
     return foundation_bucket_names("p" * MAX_DEPLOYMENT_NAME_PREFIX_CHARS, account_id)
-
-
-def default_foundation_bucket_names(account_id: str = BUDGET_ACCOUNT_ID) -> dict[str, str]:
-    """Default installer bucket names."""
-    return foundation_bucket_names("openci-tf", account_id)
