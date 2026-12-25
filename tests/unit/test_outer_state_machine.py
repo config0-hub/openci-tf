@@ -9,7 +9,10 @@ import pytest
 from src.core.models import FolderConfig
 from src.domain.cmd_builder.cmd_resolver import resolve_commands
 from src.services.render import handler as render_handler
-from tests.helpers.asl_reachability import render_read_outer_definition
+from tests.helpers.asl_reachability import (
+    render_mutation_outer_definition,
+    render_read_outer_definition,
+)
 
 SOURCE = Path("infra/deploy/modules/openci_tf/step_function.tf").read_text()
 RUN_FOLDER_SOURCE = Path("infra/deploy/modules/run_folder/step_function.tf").read_text()
@@ -167,6 +170,44 @@ def test_normalize_states_retry_lambda_service_errors():
                 "BackoffRate": 2,
             }
         ]
+
+
+@pytest.mark.parametrize(
+    ("definition_loader", "map_state", "normalize_state"),
+    [
+        (render_read_outer_definition, "RunStepFolders", "NormalizeStepFolderOutcome"),
+        (
+            lambda: render_mutation_outer_definition("openci_tf_apply"),
+            "RunFoldersSequential",
+            "SequentialNormalizeFolderOutcome",
+        ),
+        (
+            lambda: render_mutation_outer_definition("openci_tf_destroy"),
+            "RunFoldersSequential",
+            "SequentialNormalizeFolderOutcome",
+        ),
+    ],
+    ids=["pipeline-plan", "apply", "destroy"],
+)
+def test_pipeline_and_mutation_normalize_states_retry_lambda_service_errors(
+    definition_loader, map_state, normalize_state
+):
+    """One Lambda service error must not fail the whole Map after the folder already ran."""
+    states = definition_loader()["States"]
+    state = states[map_state]["Iterator"]["States"][normalize_state]
+    assert state["Retry"] == [
+        {
+            "ErrorEquals": [
+                "Lambda.ServiceException",
+                "Lambda.AWSLambdaException",
+                "Lambda.SdkClientException",
+                "Lambda.TooManyRequestsException",
+            ],
+            "IntervalSeconds": 1,
+            "MaxAttempts": 3,
+            "BackoffRate": 2,
+        }
+    ]
 
 
 @pytest.mark.parametrize("action", ["apply", "destroy", "plan_destroy"])
