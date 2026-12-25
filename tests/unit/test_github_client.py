@@ -30,6 +30,7 @@ from src.platform.github import command_audit
 from src.platform.github.client import (
     GITHUB_API,
     GitHubClient,
+    find_bot_comments,
     get_collaborator_permission,
     get_pull_request,
 )
@@ -341,6 +342,14 @@ def test_each_lookup_keeps_its_own_rule(
 
     assert pull_request.deleted == deleted
     assert pull_request.calls[:2] == ["login", "list 1"]
+
+
+def test_bot_comment_lookup_with_an_empty_text_finds_nothing():
+    pull_request = _PullRequest([_comment(1, "every body holds the empty text")])
+    client = pull_request.client()
+
+    assert find_bot_comments(client, "org/repo", 7, ("", lambda _body: True)) == []
+    assert len(client.bot_comments("org/repo", 7, lambda _body: True)) == 1
 
 
 def test_audit_lookup_returns_sorted_ids():
