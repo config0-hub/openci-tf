@@ -223,6 +223,11 @@ def test_rendered_mutation_graph_is_sequential_fail_fast_and_lane_locked(
     route = states["SequentialRouteChildOutcome"]
     assert route["Default"] == "SequentialFailFolderIteration"
     assert route["Choices"][0]["Next"] == "SequentialNormalizeFolderOutcome"
+    assert states["SequentialFailFolderIteration"] == {
+        "Type": "Fail",
+        "Error": "FolderExecutionFailed",
+        "CausePath": "States.Format('sequential folder execution failed: {}', $.folder)",
+    }
     assert states["SequentialRunFolder"]["Parameters"]["StateMachineArn"].endswith(
         f":stateMachine:{expected_child}"
     )
