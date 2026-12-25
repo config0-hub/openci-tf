@@ -14,6 +14,7 @@ import requests
 from src.core.models import RepoSettings
 from src.domain.engine.outer_map_state import merge_map_item
 from src.domain.formatters.command_audit import append_audit_row, parse_audit_rows
+from src.platform.github.client import GITHUB_API, GitHubClient
 from src.services.resolve import validate_and_resolve
 from src.services.resolve.handler import handler as parse_command
 from src.services.run_folder import prepare_and_submit
@@ -458,6 +459,58 @@ def test_webhook_open_pull_request_still_starts_run(monkeypatch):
         body for body, _ in posted if "## openci-tf commands" in body
     )
     assert deleted == [42]
+
+
+def test_accepted_command_builds_one_client_and_reads_user_once(monkeypatch):
+    started, _posted, _deleted, _audit = _wire_webhook(monkeypatch, "", pr_state="open")
+    audit_body = append_audit_row(
+        None,
+        command_text="tf report",
+        status="accepted",
+        repo_name="org/repo",
+        pr_number=7,
+        delivery_id=_GUID_B,
+    )
+    audit_comment = {
+        "id": 9001,
+        "user": {"login": "openci-bot"},
+        "body": audit_body,
+        "created_at": "2026-08-18T10:03:00Z",
+    }
+    built: list[str] = []
+    calls: list[tuple[str, str]] = []
+
+    class CountedClient(GitHubClient):
+        def __init__(self, token):
+            super().__init__(token)
+            built.append(token)
+
+    def fake_request(_session, method, url, params=None, **_kwargs):
+        path = url.removeprefix(GITHUB_API)
+        calls.append((method, path))
+        payload: object = {}
+        if path == "/user":
+            payload = {"login": "openci-bot"}
+        elif path == "/repos/org/repo/issues/7/comments":
+            payload = [audit_comment] if params["page"] == 1 else []
+        elif (method, path) == ("GET", "/repos/org/repo/issues/comments/9001"):
+            payload = audit_comment
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps(payload).encode()
+        return response
+
+    monkeypatch.setattr(webhook, "GitHubClient", CountedClient)
+    monkeypatch.setattr(requests.Session, "request", fake_request)
+
+    response = webhook.handler(_event("tf plan infra/vpc"), None)
+
+    assert json.loads(response["body"])["message"] == "Accepted"
+    assert len(started) == 1
+    assert ("PATCH", "/repos/org/repo/issues/comments/9001") in calls
+    assert ("DELETE", "/repos/org/repo/issues/comments/42") in calls
+    assert built == ["token"]
+    assert calls.count(("GET", "/user")) == 1
 
 
 def test_webhook_revalidates_pr_state_after_audit_before_starting_run(monkeypatch):
