@@ -35,15 +35,12 @@ from src.domain.cmd_builder.cmd_resolver import resolve_commands
 from src.domain.deadlines import remaining_seconds
 from src.domain.cmd_builder.installers import (
     OPA_INSTALLER,
-    cache_key,
-    env_suffix,
     require_runtime,
-    upstream_url,
 )
 from src.domain.cmd_builder.script_generator import ScriptParams, render
 from src.domain.engine import checks
 from src.domain.engine.artifact_limits import MAX_PACKAGE_BYTES
-from src.domain.engine.artifact_paths import artifact_env_suffix
+from src.domain.engine.artifact_paths import FolderArtifactKeys
 from src.domain.engine.run_artifact_layout import resolve_run_artifact_layout
 from src.domain.engine.execution_id import compose_execution_id
 from src.domain.engine.payload import EnginePayload
@@ -63,10 +60,11 @@ from src.services.run_folder.notify import (
     _notify_after_acceptance,
 )
 from src.services.run_folder.secrets import (
-    _destroy_plan_artifact_secrets,
     _infracost_secret,
     _pinned_plan_secrets,
-    _plan_artifact_secrets,
+    artifact_upload_secrets,
+    installer_secrets,
+    plan_artifact_secrets,
 )
 
 logger = get_logger(__name__)
@@ -200,6 +198,15 @@ def _installers(
     if action in {"plan", "report"} and not pipeline_plan_focus:
         return (*runtime, *_SHARED_INSTALLERS)
     return runtime
+
+
+def _folder_keys(event: dict) -> FolderArtifactKeys:
+    return resolve_run_artifact_layout(
+        repo_name=event["repo_name"],
+        run_id=event["run_id"],
+        folder_path=event["folder"],
+        action=event["action"],
+    ).folder_keys
 
 
 def _upload_bounded_package(archive: str, bucket: str, key: str) -> None:
@@ -360,8 +367,13 @@ def handler(event: dict, _context: object) -> dict:
     installers = _installers(action, config, pipeline_plan_focus=pipeline_plan_focus, checked=pin is not None)
     expiry = execution_budget
     secrets = {"ARTIFACTS_DIR": "/tmp/artifacts"}
-    plan_secrets, plan_metadata_uri = _plan_artifact_secrets(
-        action=action,
+    # The other actions read their run row below, after the folder pin checks.
+    folder_keys = (
+        _folder_keys(event) if action in {"plan", "report", "plan_destroy"} else None
+    )
+    plan_secrets, plan_metadata_uri = plan_artifact_secrets(
+        action,
+        folder_keys,
         bucket=tmp_bucket,
         repo_name=event["repo_name"],
         run_id=event["run_id"],
@@ -372,18 +384,6 @@ def handler(event: dict, _context: object) -> dict:
         config=config,
     )
     _update_without_collision(secrets, plan_secrets, "plan artifact")
-    destroy_plan_secrets, destroy_plan_metadata_uri = _destroy_plan_artifact_secrets(
-        action=action,
-        bucket=tmp_bucket,
-        repo_name=event["repo_name"],
-        run_id=event["run_id"],
-        commit_hash=event["commit_hash"],
-        account_id=binding.account_id,
-        folder=event["folder"],
-        expiry=expiry,
-        config=config,
-    )
-    _update_without_collision(secrets, destroy_plan_secrets, "destroy plan artifact")
     folder_pin = event.get("folder_pin")
     if action in {"apply", "destroy"}:
         if not isinstance(folder_pin, dict):
@@ -406,47 +406,19 @@ def handler(event: dict, _context: object) -> dict:
             ),
             "pinned plan",
         )
-    folder_keys = resolve_run_artifact_layout(
-        repo_name=event["repo_name"],
-        run_id=event["run_id"],
-        folder_path=event["folder"],
-        action=action,
-    ).folder_keys
-    for artifact in _artifact_names(action, pipeline_plan_focus=pipeline_plan_focus, checked=pin is not None):
-        key = {
-            "checks.json": folder_keys.checks_json,
-            "init.out": folder_keys.init_out,
-            "validate.out": folder_keys.validate_out,
-            "tf/plan.out": folder_keys.plan_out,
-            "destroy.plan.out": folder_keys.destroy_plan_out,
-            "apply.out": f"{folder_keys.prefix}apply.out",
-            "destroy.out": f"{folder_keys.prefix}destroy.out",
-            "plan-show.out": f"{folder_keys.prefix}plan-show.out",
-            "drift.json": folder_keys.drift_json,
-            "tfsec.json": folder_keys.tfsec_json,
-            "tfsec.output": folder_keys.tfsec_output,
-            "infracost.json": folder_keys.infracost_json,
-            "infracost.output": folder_keys.infracost_output,
-        }[artifact]
-        secrets[f"ARTIFACT_PUT_URL_{artifact_env_suffix(artifact)}"] = s3.presign_put(
-            tmp_bucket, key, expiry
+    if folder_keys is None:
+        folder_keys = _folder_keys(event)
+    artifacts = _artifact_names(
+        action, pipeline_plan_focus=pipeline_plan_focus, checked=pin is not None
+    )
+    secrets.update(
+        artifact_upload_secrets(artifacts, folder_keys, bucket=tmp_bucket, expiry=expiry)
+    )
+    secrets.update(
+        installer_secrets(
+            installers, bucket=package_bucket, expiry=expiry, upstream_urls=upstream_urls
         )
-    for binary, version in installers:
-        name = env_suffix(binary, version)
-        installer_cache_key = cache_key(binary, version)
-        secrets[f"CACHE_GET_URL_{name}"] = s3.presign_get(
-            package_bucket, installer_cache_key, expiry
-        )
-        secrets[f"CACHE_PUT_URL_{name}"] = s3.presign_put(
-            package_bucket,
-            installer_cache_key,
-            expiry,
-            content_type="application/octet-stream",
-        )
-        # A folder runs one version of each binary, so a bare binary key applies.
-        secrets[f"UPSTREAM_URL_{name}"] = upstream_url(
-            binary, version, upstream_urls, bare_key=True
-        )
+    )
     if config.ssm_env_paths:
         _update_without_collision(
             secrets,
@@ -574,7 +546,7 @@ def handler(event: dict, _context: object) -> dict:
             "attempt": attempt,
             "submitted_at": submission["submitted_at"],
             "done_baseline_version_id": done_baseline_version_id,
-            "plan_metadata_uri": plan_metadata_uri or destroy_plan_metadata_uri,
+            "plan_metadata_uri": plan_metadata_uri,
             "submission_status": "accepted",
         }
         if lane_mode in _MUTATION_ACTIONS:

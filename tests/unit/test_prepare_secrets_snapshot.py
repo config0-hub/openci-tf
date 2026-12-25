@@ -276,10 +276,10 @@ def test_full_secrets_dict_per_action(monkeypatch, tmp_path, action):
 @pytest.mark.parametrize(
     ("action", "own_reads", "source_reads"),
     [
-        ("plan", 2, 0),
+        ("plan", 1, 0),
         ("drift", 1, 0),
-        ("report", 2, 0),
-        ("plan_destroy", 2, 0),
+        ("report", 1, 0),
+        ("plan_destroy", 1, 0),
         ("apply", 1, 1),
         ("destroy", 1, 1),
     ],
