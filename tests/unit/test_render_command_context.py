@@ -831,11 +831,11 @@ def test_plain_plan_deletes_no_command_comment(monkeypatch):
     placeholder_calls, final_calls = _render_both(monkeypatch, github, _plan_event())
 
     assert "DELETE /repos/org/repo/issues/comments/42" not in placeholder_calls + final_calls
-    # One listing is two GETs: the page with the comments and the empty page after it.
+    # One listing is one GET: GitHub names no page after the page with the comments.
     # Each replaced comment is two listings, and each render reads the bot login once.
-    assert Counter(call.split()[0] for call in placeholder_calls) == {"GET": 9, "POST": 2}
+    assert Counter(call.split()[0] for call in placeholder_calls) == {"GET": 5, "POST": 2}
     # The final render deletes the two placeholder comments and posts the folder result.
-    assert Counter(call.split()[0] for call in final_calls) == {"GET": 9, "DELETE": 2, "POST": 1}
+    assert Counter(call.split()[0] for call in final_calls) == {"GET": 5, "DELETE": 2, "POST": 1}
 
 
 @pytest.mark.parametrize("flag", ["placeholder", "pipeline_failure"])

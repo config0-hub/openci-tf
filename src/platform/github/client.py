@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import requests
@@ -62,6 +63,24 @@ class GitHubClient:
             self._token_login = login
         return self._token_login
 
+    def _pages(self, url: str) -> Iterator[list[dict]]:
+        """Yield the pages of a listing.
+
+        GitHub's ``Link`` header names a next page on every page but the last. The
+        length of a page proves nothing: a page can be short and not be the last.
+        """
+        page = 1
+        while True:
+            resp = self.session.get(url, params={"page": page, "per_page": 100})
+            resp.raise_for_status()
+            items = resp.json()
+            if not items:
+                return
+            yield items
+            if not resp.links.get("next"):
+                return
+            page += 1
+
     def create_comment(self, repo: str, pr_number: int, body: str) -> int:
         """Create a PR comment. Returns comment_id."""
         url = f"{GITHUB_API}/repos/{repo}/issues/{pr_number}/comments"
@@ -110,13 +129,7 @@ class GitHubClient:
             return []
         url = f"{GITHUB_API}/repos/{repo}/issues/{pr_number}/comments"
         matches: list[dict[str, str | int]] = []
-        page = 1
-        while True:
-            resp = self.session.get(url, params={"page": page, "per_page": 100})
-            resp.raise_for_status()
-            comments = resp.json()
-            if not comments:
-                break
+        for comments in self._pages(url):
             for comment in comments:
                 if needle in comment.get("body", ""):
                     login = (comment.get("user") or {}).get("login")
@@ -129,7 +142,6 @@ class GitHubClient:
                             "created_at": created_at if isinstance(created_at, str) else "",
                         }
                     )
-            page += 1
         return matches
 
     def get_pr_changed_files(
@@ -146,20 +158,12 @@ class GitHubClient:
         """
         url = f"{GITHUB_API}/repos/{repo}/pulls/{pr_number}/files"
         files: list[dict] = []
-        page = 1
-        per_page = 100
-        while True:
-            resp = self.session.get(url, params={"page": page, "per_page": per_page})
-            resp.raise_for_status()
-            batch = resp.json()
-            if not batch:
-                break
+        for batch in self._pages(url):
             if max_files is not None and len(files) + len(batch) > max_files:
                 raise GitHubChangedFilesLimitExceeded(
                     f"pull request changed more than {max_files} files"
                 )
             files.extend(batch)
-            page += 1
         return files
 
     def get_pr_state(self, repo: str, pr_number: int) -> PullRequestState:
@@ -187,13 +191,7 @@ class GitHubClient:
         """Return True when at least one reviewer has APPROVED as their latest review."""
         url = f"{GITHUB_API}/repos/{repo}/pulls/{pr_number}/reviews"
         latest_by_user: dict[int, tuple[str, str]] = {}
-        page = 1
-        while True:
-            resp = self.session.get(url, params={"per_page": 100, "page": page})
-            resp.raise_for_status()
-            reviews = resp.json()
-            if not reviews:
-                break
+        for reviews in self._pages(url):
             for review in reviews:
                 user = review.get("user") or {}
                 user_id = user.get("id")
@@ -204,9 +202,6 @@ class GitHubClient:
                 previous = latest_by_user.get(user_id)
                 if previous is None or submitted_at >= previous[0]:
                     latest_by_user[user_id] = (submitted_at, state)
-            if len(reviews) < 100:
-                break
-            page += 1
         return any(state == "APPROVED" for _, state in latest_by_user.values())
 
 
