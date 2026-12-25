@@ -111,7 +111,7 @@ What each component does:
    `openci-tf-{tmp,package,done}-<account-id>` buckets. These names are a hard
    cross-stack contract (deploy and the engine discover them by name via data
    sources) and are deliberately NOT overridable.
-3. **engine** — runs `just install` in the engine repo: adopts the shared state
+3. **engine** — runs `scripts/engine_install.sh` on the engine checkout: adopts the shared state
    bucket (or creates its own when standalone), builds `engine.zip` +
    `sops-age-layer.zip`, uploads them to `s3://…/engine/artifacts/`, applies
    `infra/01-ecr`, mirrors the published GHCR engine image into tenant ECR, and

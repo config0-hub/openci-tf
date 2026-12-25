@@ -215,32 +215,14 @@ engine:
     set -euo pipefail
     # shellcheck source=scripts/phase_timing.sh
     source ./scripts/phase_timing.sh
-    engine_install() {
-    ENGINE_ROOT="{{ENGINE_REPO_PATH}}"
-    if [ -f "${ENGINE_ROOT}/justfile" ]; then
-      ENGINE_PROJECT="{{OPENCI_TF_PROJECT}}" just --justfile "${ENGINE_ROOT}/justfile" --working-directory "${ENGINE_ROOT}" install
-    else
-      chmod +x ./scripts/engine_install.sh
-      ./scripts/engine_install.sh "${ENGINE_ROOT}"
-    fi
-    }
-    phase_timing_run engine-install engine_install
+    phase_timing_run engine-install ./scripts/engine_install.sh "{{ENGINE_REPO_PATH}}"
 
 engine-destroy:
     #!/usr/bin/env bash
     set -euo pipefail
     # shellcheck source=scripts/phase_timing.sh
     source ./scripts/phase_timing.sh
-    engine_uninstall() {
-    ENGINE_ROOT="{{ENGINE_REPO_PATH}}"
-    if [ -f "${ENGINE_ROOT}/justfile" ]; then
-      ENGINE_PROJECT="{{OPENCI_TF_PROJECT}}" just --justfile "${ENGINE_ROOT}/justfile" --working-directory "${ENGINE_ROOT}" uninstall
-    else
-      chmod +x ./scripts/engine_uninstall.sh
-      ./scripts/engine_uninstall.sh "${ENGINE_ROOT}"
-    fi
-    }
-    phase_timing_run engine-uninstall engine_uninstall
+    phase_timing_run engine-uninstall ./scripts/engine_uninstall.sh "{{ENGINE_REPO_PATH}}"
 
 # Build the openci-tf Lambda container image at the fixed IMAGE_VERSION and push it to ECR.
 docker-push:
