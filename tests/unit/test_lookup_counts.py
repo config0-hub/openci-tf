@@ -445,16 +445,28 @@ def test_checkpoint_lookups_for_a_four_folder_pipeline(world: _World) -> None:
 
 
 def test_next_apply_after_a_replan_in_which_one_folder_failed(world: _World) -> None:
-    """Step 1 is applied, then the new plan fails for infra/a and succeeds for the others.
+    """A pipeline plan fails for infra/a and succeeds for the others. The repository has no rules.
 
-    Step 2 does not look at infra/a. Its own plan is fresh, so a person can confirm it, in a
-    repository without rules. Step 1 itself stays refused.
+    A plain apply of infra/b, and step 2 after an earlier apply of step 1, do not look at
+    infra/a. Their own plan is fresh, so a person can confirm them. infra/a stays refused.
     """
     world.add_plan(_FOLDERS)
     [replan] = world.runs
     replan["status"] = "failed"
     failed = world.rows[(replan["pk"], folder_summary_sk("infra/a"))]
     failed["status"] = "failed"
+
+    # Without the pipeline form the gate looks only at the folder that the command names.
+    failure, record = _apply_intent(["infra/b"])
+
+    assert failure is None
+    assert record is not None and record["source_run_id"] == _PLAN_RUN
+
+    failure, record = _apply_intent(["infra/a"])
+
+    assert record is None
+    assert (failure.folder, failure.message) == ("infra/a", "no fresh plan — run tf plan first")
+
     world.checkpoints = [
         {
             **_run_row(_PLAN_CREATED_AT - 600, 0xC, "apply"),

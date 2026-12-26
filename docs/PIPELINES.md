@@ -94,9 +94,10 @@ Apply order:
    prior apply. Plan again before the command for the next step.
 5. A plan from the original pipeline preview cannot be reused for a later checkpoint.
 6. A checkpoint checks the plans of its own folder and of the later folders, not of the
-   folders before it. If the first folder is applied and its next plan fails while the
-   plans of the later folders succeed, the second checkpoint can still be confirmed, in a
-   repository without policy rules.
+   folders before it. When one folder of a pipeline plan fails, the folders whose plans
+   succeeded have a fresh plan. In a repository without policy rules a person can then
+   confirm the second checkpoint, if the first was applied before that plan, or a plain
+   `tf apply <folder>` of such a folder.
 
 Destroy uses the same checkpoint model in reverse flattened order:
 
