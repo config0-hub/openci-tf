@@ -282,7 +282,7 @@
     },
     "WaitBeforeProbe": {
       "Next": "ProbeDone",
-      "Seconds": 5,
+      "Seconds": 30,
       "Type": "Wait"
     },
     "WriteFailureManifest": {

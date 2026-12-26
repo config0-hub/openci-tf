@@ -102,7 +102,7 @@ resource "aws_sfn_state_machine" "this" {
         }
         WaitBeforeProbe = {
           Type    = "Wait"
-          Seconds = local.mutation_lane ? 10 : 5
+          Seconds = 30
           Next    = "ProbeDone"
         }
         BookkeepCredentialRetry = {
