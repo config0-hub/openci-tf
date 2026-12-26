@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Config0, Inc.
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A pipeline read starts every folder in one Map, and each way out of it ends the run cleanly."""
+"""A pipeline read starts every folder in one Map. Check what each exit leaves behind."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -153,11 +153,15 @@ def test_map_failure_is_finalized_when_its_comment_fails_too(
 
     assert run.path[-3:] == ["RenderPipelineFailure", "FinalizeRun", "PipelineFailed"]
     assert run.run["status"] == "failed"
+    assert _rows(run, "status") == {
+        "infra/vpc": "succeeded", "infra/rds": "failed", "infra/ec2": "failed", "infra/app": "failed",
+    }
+    assert _rows(run, "step_index") == _STEPS
     assert run.locks == {}
 
 
 @pytest.mark.parametrize("cleanup_fails", [False, True])
-def test_render_failure_keeps_the_rows_and_fails_the_run(
+def test_render_failure_keeps_the_rows_and_releases_the_locks(
     definition: dict[str, Any], run: ReadRun, cleanup_fails: bool
 ) -> None:
     run.broken_comments = True
@@ -168,8 +172,9 @@ def test_render_failure_keeps_the_rows_and_fails_the_run(
 
     assert last == ("FinalizeRunFailed" if cleanup_fails else "RenderPRFailed")
     assert _rows(run, "status") == {folder: "succeeded" for folder in _FOLDERS}
-    if not cleanup_fails:
-        assert run.run["status"] == "failed"
+    # If cleanup fails, the run stays running until the outer_execution_failures
+    # EventBridge rule invokes finalize-run outside this walk.
+    assert run.run["status"] == ("running" if cleanup_fails else "failed")
     assert run.locks == {}
 
 
