@@ -36,7 +36,6 @@ def test_outer_definition_has_safe_and_intent_lanes():
     assert "MaxConcurrency = 1" in MUTATION_OUTER
     assert "states:startExecution.sync:2" in SOURCE
     assert "NormalizeFolderOutcome" in SOURCE
-    assert "NormalizeStepFolderOutcome" in SOURCE
     assert 'ErrorEquals = ["States.ALL"]' in SOURCE
     assert 'normalize_folder_outcome = true' in SOURCE
     assert "RouteChildOutcome" not in SOURCE
@@ -76,7 +75,7 @@ def test_no_op_uses_the_normal_empty_map_and_final_render_path():
     assert "RenderNoOp" not in SOURCE
     assert "FailRenderNoOp" not in SOURCE
     assert 'Next = "RenderPlaceholder"' in _state_block(SOURCE, "ValidateAndResolve")
-    assert 'ItemsPath      = "$.current_step_items"' in _state_block(SOURCE, "RunStepFolders")
+    assert 'ItemsPath      = "$.map_items"' in _state_block(SOURCE, "RunFolders")
     assert '"no_op_reason.$"        = "$.no_op_reason"' in _state_block(
         SOURCE, "RenderPR"
     )
@@ -121,8 +120,7 @@ def test_pipeline_failure_catch_chains_end_in_fail():
     for state in (
         "CreateIntent",
         "ValidateAndResolve",
-        "RunStepFolders",
-        "CollectStepOutcomes",
+        "RunFolders",
     ):
         block = _state_block(SOURCE, state)
         assert "RenderPipelineFailure" in block or "Fail" in block
@@ -175,7 +173,7 @@ def test_normalize_states_retry_lambda_service_errors():
 @pytest.mark.parametrize(
     ("definition_loader", "map_state", "normalize_state"),
     [
-        (render_read_outer_definition, "RunStepFolders", "NormalizeStepFolderOutcome"),
+        (render_read_outer_definition, "RunFolders", "NormalizeFolderOutcome"),
         (
             lambda: render_mutation_outer_definition("openci_tf_apply"),
             "RunFoldersSequential",

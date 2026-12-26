@@ -51,9 +51,14 @@ def test_read_outer_retains_intent_create_not_confirm():
     [
         (
             render_read_outer_definition,
-            27,
-            4,
+            22,
+            2,
             {
+                "RunStepFolders",
+                "CollectStepOutcomes",
+                "AdvanceOrStop",
+                "FailRunStepFolders",
+                "FailCollectStepOutcomes",
                 "RenderEarlyPlaceholder",
                 "RouteResolved",
                 "RenderNoOp",
@@ -109,29 +114,29 @@ def test_rendered_read_iterator_delegates_all_child_envelopes_to_one_consumer():
         "normalize_config_error": True,
         "state.$": "$",
     }
-    assert top_level_states["NextStep"]["Choices"][0]["Next"] == "RunStepFolders"
-    run_folders = top_level_states["RunStepFolders"]
-    assert run_folders["ItemsPath"] == "$.current_step_items"
-    assert run_folders["ResultPath"] == "$.step_outcomes"
-    assert run_folders["MaxConcurrency"] == 40
-    assert top_level_states["CollectStepOutcomes"]["Parameters"] == {
-        "collect_step_outcomes": True,
-        "state.$": "$",
-        "step_outcomes.$": "$.step_outcomes",
+    assert top_level_states["NextStep"] == {
+        "Type": "Choice",
+        "Choices": [{"Variable": "$.map_items[0]", "IsPresent": True, "Next": "RunFolders"}],
+        "Default": "RenderPR",
     }
-    assert top_level_states["CollectStepOutcomes"]["Next"] == "AdvanceOrStop"
-    assert top_level_states["AdvanceOrStop"]["Default"] == "NextStep"
+    maps = [name for name, state in top_level_states.items() if state["Type"] == "Map"]
+    assert maps == ["RunFolders"]
+    run_folders = top_level_states["RunFolders"]
+    assert run_folders["ItemsPath"] == "$.map_items"
+    assert run_folders["ResultPath"] == "$.outcomes"
+    assert run_folders["MaxConcurrency"] == 40
+    assert run_folders["Next"] == "RenderPR"
     iterator = run_folders["Iterator"]
     states = iterator["States"]
-    assert set(states) == {"RunStepFolder", "NormalizeStepFolderOutcome"}
-    assert states["RunStepFolder"]["Next"] == "NormalizeStepFolderOutcome"
-    assert states["RunStepFolder"]["Catch"][0]["Next"] == "NormalizeStepFolderOutcome"
-    assert states["NormalizeStepFolderOutcome"]["Type"] == "Task"
-    assert states["NormalizeStepFolderOutcome"]["Parameters"] == {
+    assert set(states) == {"RunFolder", "NormalizeFolderOutcome"}
+    assert states["RunFolder"]["Next"] == "NormalizeFolderOutcome"
+    assert states["RunFolder"]["Catch"][0]["Next"] == "NormalizeFolderOutcome"
+    assert states["NormalizeFolderOutcome"]["Type"] == "Task"
+    assert states["NormalizeFolderOutcome"]["Parameters"] == {
         "normalize_folder_outcome": True,
         "state.$": "$",
     }
-    assert states["RunStepFolder"]["Parameters"]["StateMachineArn"].endswith(
+    assert states["RunFolder"]["Parameters"]["StateMachineArn"].endswith(
         ":stateMachine:mock-read"
     )
 

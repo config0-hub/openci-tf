@@ -297,7 +297,6 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                         "folders": [],
                         "steps": [],
                         "map_items": [],
-                        "current_step_items": [],
                         "step_index": 0,
                         "step_count": 0,
                         "outcomes": [],

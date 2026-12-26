@@ -34,7 +34,6 @@ from src.domain.formatters.console_urls import step_functions_execution_url
 from src.domain.intent.models import intent_record_matches_current_request
 from src.domain.locks import run_lock
 from src.domain.run.outcome import normalize_map_outcome as _outcome
-from src.domain.engine.outer_map_state import _items_for_step
 from src.domain.engine.summary import (
     build_outer_map_outcome,
     validate_outer_map_outcome,
@@ -80,7 +79,6 @@ from src.services.render.registry_update import (
     _update_run_registry,
 )
 
-_FAILED_OUTCOME_STATUSES = frozenset({"failed", "infrastructure_error"})
 _TERMINAL_CLEANUP_ATTEMPTS = 3
 _TERMINAL_CLEANUP_RETRY_SECONDS = 0.25
 
@@ -972,71 +970,6 @@ def _normalize_folder_execution(event: dict[str, Any]) -> dict[str, object]:
     return outcome
 
 
-def _collect_step_outcomes(event: dict[str, Any]) -> dict[str, Any]:
-    state = _normalization_state(event, "step outcome collection")
-    raw_step_outcomes = event.get("step_outcomes")
-    if not isinstance(raw_step_outcomes, list):
-        raise TypeError("step_outcomes must be a list")
-    raw_step_index = state.get("step_index")
-    if not isinstance(raw_step_index, int) or isinstance(raw_step_index, bool):
-        raise ValueError("state.step_index must be an integer")
-    raw_step_count = state.get("step_count")
-    if not isinstance(raw_step_count, int) or isinstance(raw_step_count, bool):
-        raise ValueError("state.step_count must be an integer")
-    prior_outcomes = state.get("outcomes")
-    if not isinstance(prior_outcomes, list):
-        raise TypeError("state.outcomes must be a list")
-    collected: list[dict[str, Any]] = []
-    step_failed = False
-    for item in raw_step_outcomes:
-        if not isinstance(item, dict):
-            raise TypeError("step outcome must be an object")
-        outcome = {**item, "step_index": raw_step_index}
-        validate_outer_map_outcome(outcome)
-        collected.append(outcome)
-        normalized = _outcome(outcome)
-        status = str(normalized.get("status") or "")
-        if status in _FAILED_OUTCOME_STATUSES or normalized.get("succeeded") is False:
-            step_failed = True
-    next_step_index = raw_step_index + 1
-    map_items = state.get("map_items")
-    if not isinstance(map_items, list):
-        raise TypeError("state.map_items must be a list")
-    raw_steps = state.get("steps")
-    steps = raw_steps if isinstance(raw_steps, list) else None
-    next_items = _items_for_step(
-        [item for item in map_items if isinstance(item, dict)],
-        next_step_index,
-        steps=steps,
-    )
-    skipped = list(state.get("skipped") or [])
-    if step_failed:
-        for item in map_items:
-            if not isinstance(item, dict):
-                raise TypeError("state.map_items must contain objects")
-            item_step_index = item.get("step_index")
-            if isinstance(item_step_index, int) and item_step_index > raw_step_index:
-                skipped.append(
-                    {
-                        "folder": item["folder"],
-                        "account_id": item["account_id"],
-                        "execution_id": item["e"],
-                        "status": "skipped",
-                        "reply": "not run",
-                        "step_index": item_step_index,
-                    }
-                )
-    return {
-        **state,
-        "outcomes": prior_outcomes + collected,
-        "step_outcomes": [],
-        "step_index": next_step_index,
-        "current_step_items": next_items,
-        "step_failed": step_failed,
-        "skipped": skipped,
-    }
-
-
 def _normalize_config_resolution_error(event: dict[str, Any]) -> dict[str, Any]:
     """Build the bounded render input for a caught configuration error."""
     state = _normalization_state(event, "configuration error normalization")
@@ -1080,8 +1013,6 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         return _normalize_config_resolution_error(event)
     if event.get("normalize_folder_outcome") is True:
         return _normalize_folder_execution(event)
-    if event.get("collect_step_outcomes") is True:
-        return _collect_step_outcomes(event)
     if event.get("pipeline_failure"):
         return _render_pipeline_failure(event)
     if event.get("placeholder"):

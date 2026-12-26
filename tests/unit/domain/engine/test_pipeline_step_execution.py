@@ -8,80 +8,10 @@ import pytest
 from src.domain.config.folder_config import compact_folder_config_for_outer_state, parse_folder_config
 from src.domain.engine.execution_id import compose_execution_id
 from src.domain.engine.outer_map_state import build_compact_resolve_result, merge_map_item
-from src.domain.engine.summary import build_outer_map_outcome
 from src.platform.aws.run_registry.step_index import registry_step_index_from_state
 from src.domain.formatters.artifacts import summary
 from src.services.render import handler as render_handler
 from tests.helpers.rendered_run_folder_asl import load_rendered_run_folder_definition
-
-
-def _outcome(folder: str, *, succeeded: bool, step_index: int | None = None) -> dict[str, object]:
-    return build_outer_map_outcome(
-        folder=folder,
-        account_id="123456789012",
-        execution_id=f"exec-{folder.replace('/', '-')}",
-        output={"exec_id": f"exec-{folder.replace('/', '-')}", "succeeded": succeeded},
-        step_index=step_index,
-    )
-
-
-def _state() -> dict[str, object]:
-    return {
-        "step_index": 0,
-        "step_count": 3,
-        "steps": [["infra/vpc"], ["infra/rds", "infra/ec2"], ["infra/app"]],
-        "outcomes": [],
-        "skipped": [],
-        "map_items": [
-            {"folder": "infra/vpc", "account_id": "123456789012", "e": "exec-vpc", "step_index": 0},
-            {"folder": "infra/rds", "account_id": "123456789012", "e": "exec-rds", "step_index": 1},
-            {"folder": "infra/ec2", "account_id": "123456789012", "e": "exec-ec2", "step_index": 1},
-            {"folder": "infra/app", "account_id": "123456789012", "e": "exec-app", "step_index": 2},
-        ],
-        "current_step_items": [
-            {"folder": "infra/vpc", "account_id": "123456789012", "e": "exec-vpc", "step_index": 0}
-        ],
-    }
-
-
-def test_collect_step_outcomes_advances_to_next_step_after_success() -> None:
-    result = render_handler.handler(
-        {
-            "collect_step_outcomes": True,
-            "state": _state(),
-            "step_outcomes": [_outcome("infra/vpc", succeeded=True)],
-        },
-        object(),
-    )
-
-    assert result["step_failed"] is False
-    assert result["step_index"] == 1
-    assert [item["folder"] for item in result["current_step_items"]] == ["infra/rds", "infra/ec2"]
-    assert result["outcomes"][0]["step_index"] == 0
-
-
-def test_collect_step_outcomes_stops_after_mid_pipeline_failure_and_marks_later_steps_not_run() -> None:
-    state = _state()
-    state["step_index"] = 1
-    state["outcomes"] = [_outcome("infra/vpc", succeeded=True, step_index=0)]
-
-    result = render_handler.handler(
-        {
-            "collect_step_outcomes": True,
-            "state": state,
-            "step_outcomes": [
-                _outcome("infra/rds", succeeded=True),
-                _outcome("infra/ec2", succeeded=False),
-            ],
-        },
-        object(),
-    )
-
-    assert result["step_failed"] is True
-    assert result["step_index"] == 2
-    assert [item["folder"] for item in result["skipped"]] == ["infra/app"]
-    assert result["skipped"][0]["status"] == "skipped"
-    assert result["skipped"][0]["reply"] == "not run"
 
 
 def _full_item(folder: str, step_index: int) -> dict[str, object]:
@@ -109,7 +39,7 @@ def _full_item(folder: str, step_index: int) -> dict[str, object]:
     }
 
 
-def test_twenty_folder_pipeline_split_keeps_outer_state_budget() -> None:
+def test_twenty_folder_pipeline_keeps_outer_state_budget() -> None:
     step_one = [f"infra/a-{index}" for index in range(10)]
     step_two = [f"infra/b-{index}" for index in range(10)]
     items = [_full_item(folder, 0) for folder in step_one] + [_full_item(folder, 1) for folder in step_two]
@@ -131,7 +61,11 @@ def test_twenty_folder_pipeline_split_keeps_outer_state_budget() -> None:
     )
 
     assert result["step_count"] == 2
-    assert len(result["current_step_items"]) == 10
+    assert "current_step_items" not in result
+    assert [(item["folder"], item["step_index"]) for item in result["map_items"]] == [
+        *((folder, 0) for folder in step_one),
+        *((folder, 1) for folder in step_two),
+    ]
 
 
 def test_pipeline_summary_renders_per_step_status_table() -> None:
@@ -172,42 +106,25 @@ def test_pipeline_step_index_matches_between_inner_collect_and_final_replay() ->
         full_items=full_items,
         skipped=[],
     )
-    # Simulate a stale map item step_index on step 2 while steps remain authoritative.
-    resolved["map_items"][1]["step_index"] = 0
-
     stored: list[int] = []
-    for step_cursor in (0, 1):
-        current_items = resolved["current_step_items"]
-        assert [item["folder"] for item in current_items] == [steps[step_cursor][0]]
-        for item in current_items:
-            inner_event = merge_map_item(resolved["map_shared"], item)
-            stored.append(registry_step_index_from_state(inner_event.get("step_index")))
-        step_outcomes = [
-            build_outer_map_outcome(
-                folder=item["folder"],
-                account_id="123456789012",
-                execution_id=str(item["e"]),
-                output={"exec_id": str(item["e"]), "succeeded": True},
-                step_index=item.get("step_index") if isinstance(item.get("step_index"), int) else None,
-            )
-            for item in current_items
-        ]
-        resolved = render_handler.handler(
+    replayed: list[int] = []
+    for item in resolved["map_items"]:
+        inner_event = merge_map_item(resolved["map_shared"], item)
+        stored.append(registry_step_index_from_state(inner_event.get("step_index")))
+        outcome = render_handler.handler(
             {
-                "collect_step_outcomes": True,
-                "state": resolved,
-                "step_outcomes": step_outcomes,
+                "normalize_folder_outcome": True,
+                "state": {
+                    **inner_event,
+                    "child_execution": {"Output": {"exec_id": str(item["e"]), "succeeded": True}},
+                },
             },
             object(),
         )
-
-    replayed: list[int] = []
-    for outcome in resolved["outcomes"]:
         replayed.append(registry_step_index_from_state(outcome.get("step_index")))
 
     assert stored == [1, 2]
     assert replayed == [1, 2]
-    assert stored == replayed
 
 
 def test_readonly_pipeline_collect_attempts_match_render_pr_replay(

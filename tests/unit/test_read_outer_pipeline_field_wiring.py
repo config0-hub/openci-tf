@@ -196,11 +196,6 @@ def _resolve_item_selector(item_selector: dict, *, state: dict, map_item: dict) 
             resolved[key] = value
             continue
         output_key = key.removesuffix(".$")
-        if value == "$.step_index":
-            if "step_index" not in state:
-                raise KeyError("step_index")
-            resolved[output_key] = state["step_index"]
-            continue
         if value.startswith("$$.Map.Item.Value."):
             item_key = value.split("$$.Map.Item.Value.", 1)[1]
             if item_key not in map_item:
@@ -229,12 +224,6 @@ def _assert_read_outer_paths_resolve(state: dict, definition: dict) -> None:
         state=state,
         map_item=map_item,
     )
-    if state.get("current_step_items"):
-        _resolve_item_selector(
-            definition["States"]["RunStepFolders"]["ItemSelector"],
-            state=state,
-            map_item=state["current_step_items"][0],
-        )
 
 
 @pytest.fixture
@@ -284,16 +273,15 @@ def test_pipeline_preview_resolve_emits_pipeline_fields(
     assert all(item["pipeline_plan_focus"] is True for item in resolved["map_items"])
     assert set(resolved["map_shared"]["upstream_urls"]) == {"tofu:1.10.6", "opa:1.23.2"}
     _assert_read_outer_paths_resolve(resolved, read_outer_definition)
-    for name in ("RunFolders", "RunStepFolders"):
-        selector = read_outer_definition["States"][name]["ItemSelector"]
-        for field in ("rules_commit", "rules_tree"):
-            shared = resolved["map_shared"].copy()
-            missing = shared.pop(field)
-            for item in resolved["map_items"]:
-                assert field not in item
-                assert _resolve_item_selector(selector, state=resolved, map_item=item)[field] == missing
-                with pytest.raises(KeyError):
-                    _resolve_item_selector(selector, state={**resolved, "map_shared": shared}, map_item=item)
+    selector = read_outer_definition["States"]["RunFolders"]["ItemSelector"]
+    for field in ("rules_commit", "rules_tree"):
+        shared = resolved["map_shared"].copy()
+        missing = shared.pop(field)
+        for item in resolved["map_items"]:
+            assert field not in item
+            assert _resolve_item_selector(selector, state=resolved, map_item=item)[field] == missing
+            with pytest.raises(KeyError):
+                _resolve_item_selector(selector, state={**resolved, "map_shared": shared}, map_item=item)
 
 
 def test_compact_map_item_always_carries_pipeline_plan_focus():

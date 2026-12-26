@@ -49,7 +49,7 @@ resource "aws_sfn_state_machine" "openci_tf" {
         ]
         Next = "RenderPlaceholder"
       }
-      # Post-resolve placeholder render failures are best-effort; execution continues to RunFolders.
+      # Post-resolve placeholder render failures are best-effort; execution continues to NextStep.
       RenderPlaceholder = {
         Type     = "Task"
         Resource = local.lambda_arns["render-pr"]
@@ -85,12 +85,11 @@ resource "aws_sfn_state_machine" "openci_tf" {
         Retry = [{ ErrorEquals = ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"], IntervalSeconds = 1, MaxAttempts = 3, BackoffRate = 2.0 }]
         Next  = "RenderPR"
       }
+      # A run with no folder to plan goes straight to the result. IsPresent is false,
+      # and not an error, when the list has no first item.
       NextStep = {
-        Type = "Choice"
-        Choices = [
-          { And = [{ Variable = "$.step_index", NumericLessThanPath = "$.step_count" }, { Variable = "$.current_step_items", IsPresent = true }], Next = "RunStepFolders" },
-          { Variable = "$.current_step_items", IsPresent = false, Next = "RunFolders" },
-        ]
+        Type    = "Choice"
+        Choices = [{ Variable = "$.map_items[0]", IsPresent = true, Next = "RunFolders" }]
         Default = "RenderPR"
       }
       RunFolders = {
@@ -145,79 +144,6 @@ resource "aws_sfn_state_machine" "openci_tf" {
           }
         }
         Next = "RenderPR"
-      }
-      RunStepFolders = {
-        Type           = "Map"
-        ItemsPath      = "$.current_step_items"
-        MaxConcurrency = var.run_folder_max_concurrency
-        ResultPath     = "$.step_outcomes"
-        ItemSelector = {
-          "run_id.$"                     = "$$.Map.Item.Value.run_id"
-          "folder.$"                     = "$$.Map.Item.Value.folder"
-          "account_id.$"                 = "$$.Map.Item.Value.account_id"
-          "account_binding.$"            = "$$.Map.Item.Value.b"
-          "action.$"                     = "$$.Map.Item.Value.action"
-          "attempt.$"                    = "$$.Map.Item.Value.attempt"
-          "budget.$"                     = "$$.Map.Item.Value.budget"
-          "deadline_at.$"                = "$$.Map.Item.Value.deadline_at"
-          "step_index.$"                 = "$.step_index"
-          "rules_commit.$"               = "$.map_shared.rules_commit"
-          "rules_tree.$"                 = "$.map_shared.rules_tree"
-          "pipeline_plan_focus.$"        = "$$.Map.Item.Value.pipeline_plan_focus"
-          "folder_config.$"              = "$$.Map.Item.Value.c"
-          "execution_id.$"               = "$$.Map.Item.Value.e"
-          "upstream_urls.$"              = "$.map_shared.upstream_urls"
-          "repo_name.$"                  = "$.map_shared.repo_name"
-          "git_url.$"                    = "$.map_shared.git_url"
-          "commit_hash.$"                = "$.map_shared.commit_hash"
-          "ssm_openci_tf_github_token.$" = "$.map_shared.ssm_openci_tf_github_token"
-          "ssm_infracost_api_key.$"      = "$.map_shared.ssm_infracost_api_key"
-        }
-        Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FailRunStepFolders" }]
-        Iterator = {
-          StartAt = "RunStepFolder"
-          States = {
-            RunStepFolder = {
-              Type       = "Task"
-              Resource   = "arn:aws:states:::states:startExecution.sync:2"
-              Parameters = { "StateMachineArn" = var.run_folder_state_machine_arn, "Input.$" = "$" }
-              ResultPath = "$.child_execution"
-              Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "NormalizeStepFolderOutcome" }]
-              Next       = "NormalizeStepFolderOutcome"
-            }
-            # This Task is the required target for both the nested-execution success
-            # and Catch paths. The consumer Lambda owns bounded success, malformed,
-            # and nested-failure shaping so the iterator needs no routing Pass family.
-            NormalizeStepFolderOutcome = {
-              Type     = "Task"
-              Resource = local.lambda_arns["render-pr"]
-              Parameters = {
-                normalize_folder_outcome = true
-                "state.$"                = "$"
-              }
-              Retry = [{ ErrorEquals = ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"], IntervalSeconds = 1, MaxAttempts = 3, BackoffRate = 2.0 }]
-              End   = true
-            }
-          }
-        }
-        Next = "CollectStepOutcomes"
-      }
-      CollectStepOutcomes = {
-        Type     = "Task"
-        Resource = local.lambda_arns["render-pr"]
-        Parameters = {
-          collect_step_outcomes = true
-          "state.$"             = "$"
-          "step_outcomes.$"     = "$.step_outcomes"
-        }
-        ResultPath = "$"
-        Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FailCollectStepOutcomes" }]
-        Next       = "AdvanceOrStop"
-      }
-      AdvanceOrStop = {
-        Type    = "Choice"
-        Choices = [{ And = [{ Variable = "$.step_failed", IsPresent = true }, { Variable = "$.step_failed", BooleanEquals = true }], Next = "RenderPR" }]
-        Default = "NextStep"
       }
       RenderPR = {
         Type     = "Task"
@@ -309,22 +235,6 @@ resource "aws_sfn_state_machine" "openci_tf" {
         # webhook_info) must survive so FinalizeRun can release locks.
         Type       = "Pass"
         Result     = { failed_step = "RunFolders" }
-        ResultPath = "$.pipeline_failure"
-        Next       = "RenderPipelineFailure"
-      }
-      FailRunStepFolders = {
-        # Inject only the failure marker; the full state (map_items, outcomes,
-        # webhook_info) must survive so FinalizeRun can release locks.
-        Type       = "Pass"
-        Result     = { failed_step = "RunStepFolders" }
-        ResultPath = "$.pipeline_failure"
-        Next       = "RenderPipelineFailure"
-      }
-      FailCollectStepOutcomes = {
-        # Inject only the failure marker; the full state (map_items, outcomes,
-        # webhook_info) must survive so FinalizeRun can release locks.
-        Type       = "Pass"
-        Result     = { failed_step = "CollectStepOutcomes" }
         ResultPath = "$.pipeline_failure"
         Next       = "RenderPipelineFailure"
       }
