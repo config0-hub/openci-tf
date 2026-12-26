@@ -7,8 +7,10 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import cache
 from typing import Any
 
 from src.domain.engine.manifest import (
@@ -30,7 +32,7 @@ from src.domain.engine.artifact_paths import (
 from src.domain.engine.checks import MAX_CHECKS_JSON_BYTES, blocks_mutation, parse_plan_checks
 from src.domain.engine.outer_execution_id import parse_outer_run_epoch
 from src.domain.engine.plan_artifacts import validate_plan_artifact_metadata
-from src.platform.aws.s3 import get_bounded_json, get_object_bytes, head_object, list_execution_prefixes
+from src.platform.aws.s3 import get_bounded_json, get_object_bytes, list_execution_prefixes
 from src.platform.aws.run_registry import get_folder_record, get_run, list_runs_for_repo
 
 
@@ -226,6 +228,7 @@ def _folder_plan_sha256(
     repo_name: str,
     pr_number: int | None = None,
     checked_plans: CheckedPlans | None = None,
+    read_run: Callable[[str], dict[str, Any] | None] | None = None,
 ) -> str | None:
     record = get_folder_record(run_id, folder)
     if not record or record.get("status") != "succeeded":
@@ -236,7 +239,7 @@ def _folder_plan_sha256(
     tmp_bucket = os.environ.get("TMP_BUCKET_NAME", "")
     if not tmp_bucket:
         return None
-    run = get_run(run_id)
+    run = (read_run or get_run)(run_id)
     if not run:
         return None
     resolved_repo = repo_name or str(run.get("repo_name") or "")
@@ -283,18 +286,15 @@ def _folder_plan_sha256(
     if not isinstance(metadata_uri, str) or not metadata_uri.startswith("s3://"):
         return None
     metadata_bucket, metadata_key = metadata_uri[5:].split("/", 1)
-    metadata_head = head_object(metadata_bucket, metadata_key)
-    if metadata_head is None:
+    try:
+        metadata_body = get_object_bytes(
+            metadata_bucket, metadata_key, MAX_PLAN_METADATA_BYTES
+        )
+    except ValueError:
         return None
-    metadata_size = int(metadata_head.get("content_length") or 0)
-    if metadata_size != int(metadata_entry.get("size") or -1):
-        return None
-    if metadata_size > MAX_PLAN_METADATA_BYTES:
-        return None
-    metadata_body = get_object_bytes(
-        metadata_bucket, metadata_key, MAX_PLAN_METADATA_BYTES
-    )
     if metadata_body is None:
+        return None
+    if len(metadata_body) != int(metadata_entry.get("size") or -1):
         return None
     metadata_checksum = hashlib.sha256(metadata_body).hexdigest()
     committed_metadata_checksum = metadata_entry.get("checksum")
@@ -342,14 +342,11 @@ def _folder_plan_sha256(
         if not isinstance(uri, str) or not uri.startswith("s3://"):
             return None
         bucket, key = uri[5:].split("/", 1)
-        meta = head_object(bucket, key)
-        if meta is None:
+        try:
+            body = get_object_bytes(bucket, key, MAX_BINARY_PLAN_BYTES)
+        except ValueError:
             return None
-        size = int(meta.get("content_length") or 0)
-        if size > MAX_BINARY_PLAN_BYTES or size != entry["size"]:
-            return None
-        body = get_object_bytes(bucket, key, MAX_BINARY_PLAN_BYTES)
-        if body is None:
+        if body is None or len(body) != entry["size"]:
             return None
         if hashlib.sha256(body).hexdigest() != checksum:
             return None
@@ -367,6 +364,7 @@ def _plan_run_from_pointer(
     account_id: str,
     expected_tf_runtime: str,
     checked_plans: CheckedPlans | None,
+    read_run: Callable[[str], dict[str, Any] | None] | None = None,
 ) -> dict[str, Any] | None:
     tmp_bucket = os.environ.get("TMP_BUCKET_NAME", "")
     if not tmp_bucket:
@@ -397,6 +395,7 @@ def _plan_run_from_pointer(
         repo_name=repo_name,
         pr_number=pr_number,
         checked_plans=checked_plans,
+        read_run=read_run,
     )
     if not sha256:
         return None
@@ -454,15 +453,24 @@ def _plan_superseded(
                 return True
         if not cursor:
             break
+        # Runs come newest first, so no later page holds a run newer than the plan. The
+        # epoch in a run id is taken up to one second after its created_at.
+        last_created_at = runs[-1].get("created_at") if runs else None
+        if not checked and type(last_created_at) is int and last_created_at + 1 < plan_epoch // 1000:
+            return False
     if checked and cursor:
         oldest = parse_outer_run_epoch(runs[-1].get("run_id")) if runs else None
         return oldest is None or oldest >= plan_epoch
     return False
 
 
-def _with_plan_created_at(match: dict[str, Any]) -> dict[str, Any]:
+def _with_plan_created_at(
+    match: dict[str, Any],
+    *,
+    read_run: Callable[[str], dict[str, Any] | None] | None = None,
+) -> dict[str, Any]:
     run_id = str(match.get("run_id") or "")
-    run = get_run(run_id) if run_id else None
+    run = (read_run or get_run)(run_id) if run_id else None
     created_at = run.get("created_at") if isinstance(run, dict) else None
     if type(created_at) is not int or created_at <= 0:
         return match
@@ -485,6 +493,7 @@ def find_newest_fresh_plan_run(
     """Return the newest successful plan run for a PR folder, or None."""
     required_plan_action = _plan_action_for_mutation(mutation_action)
     artifact_name = _plan_artifact_name(mutation_action)
+    read_run = cache(get_run)
     pointer_match = _plan_run_from_pointer(
         repo_name=repo_name,
         pr_number=pr_number,
@@ -494,6 +503,7 @@ def find_newest_fresh_plan_run(
         account_id=account_id,
         expected_tf_runtime=expected_tf_runtime,
         checked_plans=checked_plans,
+        read_run=read_run,
     )
     if pointer_match is not None:
         if _plan_superseded(
@@ -507,7 +517,7 @@ def find_newest_fresh_plan_run(
             max_scan=max_scan,
         ):
             return PlanLookupResult(match=None, stale=True)
-        pointer_match = _with_plan_created_at(pointer_match)
+        pointer_match = _with_plan_created_at(pointer_match, read_run=read_run)
         return PlanLookupResult(match=pointer_match)
     cursor: str | None = None
     scanned = 0
@@ -530,6 +540,8 @@ def find_newest_fresh_plan_run(
             folder_record = get_folder_record(run_id, folder)
             if not folder_record or folder_record.get("status") != "succeeded":
                 continue
+            # The run may have finished since the pointer route read it, so read it again.
+            read_run = cache(get_run)
             sha256 = _folder_plan_sha256(
                 run_id,
                 folder,
@@ -541,6 +553,7 @@ def find_newest_fresh_plan_run(
                 repo_name=repo_name,
                 pr_number=pr_number,
                 checked_plans=checked_plans,
+                read_run=read_run,
             )
             if not sha256:
                 continue
@@ -551,7 +564,7 @@ def find_newest_fresh_plan_run(
                 "plan_artifact_name": artifact_name,
                 "tf_runtime": expected_tf_runtime,
             }
-            match = _with_plan_created_at(match)
+            match = _with_plan_created_at(match, read_run=read_run)
             if _plan_superseded(
                 required_plan_action=required_plan_action,
                 checked=checked_plans is not None,

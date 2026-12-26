@@ -121,6 +121,26 @@ def test_rules_follow_remote_head_once_and_read_pinned_blobs_after_branch_moves(
     assert not list(root.parent.glob("openci-tf-clone-*"))
 
 
+def test_pinned_shallow_clone_returns_the_pr_files(default_branch: Path) -> None:
+    root = default_branch
+    (root / "main.tf").write_text("# base")
+    _commit(root)
+    _git(root, "checkout", "-b", "pull-request")
+    (root / "main.tf").write_text("# changed by the PR")
+    (root / "added.tf").write_text("# added by the PR")
+    commit = _commit(root)
+    _git(root, "checkout", "production")
+    (root / "later.tf").write_text("# merged after the PR branched")
+    _commit(root)
+
+    directory = clone.shallow_clone(canonical_github_https_url(_REPO), repo_name=_REPO, commit_hash=commit, token="")
+
+    files = {item.name: item.read_text() for item in Path(directory).iterdir() if item.name != ".git"}
+    assert files == {"main.tf": "# changed by the PR", "added.tf": "# added by the PR"}
+    assert _git(Path(directory), "rev-parse", "HEAD") == commit
+    assert _git(Path(directory), "rev-list", "--count", "HEAD") == "1"
+
+
 def test_resolve_rules_skips_checkout(default_branch: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rules = default_branch / ".openci_tf/rules"
     rules.mkdir(parents=True)

@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Lambda handler: openci-tf-parse-command
 
-First Step Function state. Parses the command from the webhook event and
-returns routing data for the Choice state.
+Parses the command from the webhook event and returns routing data for the
+Choice state. New executions start at RouteAction and do not call it. It stays
+for executions that started on a definition whose first state is ParseCommand.
 """
 
 from __future__ import annotations

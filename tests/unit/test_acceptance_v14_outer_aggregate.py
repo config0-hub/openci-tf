@@ -278,7 +278,6 @@ def test_collect_bounds_engine_failure_before_manifest_commit(monkeypatch, engin
         call_order.append("registry")
         persisted.append(kwargs)
 
-    monkeypatch.setattr(collect, "copy_object", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "publish_execution_pointer", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "put_json_create_only", fake_put)
     monkeypatch.setattr(collect, "put_folder_attempt", fake_registry)
@@ -451,7 +450,12 @@ def test_attempt_one_named_credential_expiry_is_terminal_not_retried():
         and item.get("IsPresent") is True
         for item in terminal_predicates
     )
-    assert choices[4]["Next"] == "Collect"
+    complete_rule = next(
+        rule
+        for rule in choices
+        if any(item.get("StringEquals") == "complete" for item in rule.get("And", []))
+    )
+    assert complete_rule["Next"] == "Collect"
     assert states["PrepareAndSubmit"]["Catch"][0]["Next"] == "RouteProbeOutcome"
     assert states["ProbeDone"]["Catch"][0]["Next"] == "RouteProbeOutcome"
 

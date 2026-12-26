@@ -7,16 +7,22 @@ from __future__ import annotations
 import os
 
 from src.core.models import FolderConfig
-from src.domain.engine.artifact_paths import build_folder_artifact_keys_for_run
-from src.domain.engine.run_artifact_layout import resolve_run_artifact_layout
+from src.domain.cmd_builder.installers import cache_key, env_suffix, upstream_url
+from src.domain.engine.artifact_paths import (
+    FolderArtifactKeys,
+    artifact_env_suffix,
+    build_folder_artifact_keys_for_run,
+    text_artifact_keys,
+)
 from src.domain.engine.plan_artifacts import plan_retention_days
 from src.platform.aws import s3
 from src.platform.aws.ssm import get_infracost_api_key
 
 
-def _plan_artifact_secrets(
-    *,
+def plan_artifact_secrets(
     action: str,
+    folder_keys: FolderArtifactKeys | None,
+    *,
     bucket: str,
     repo_name: str,
     run_id: str,
@@ -26,24 +32,30 @@ def _plan_artifact_secrets(
     expiry: int,
     config: FolderConfig,
 ) -> tuple[dict[str, str], str]:
-    if action not in {"plan", "report"}:
+    """Return the saved-plan secrets and the metadata URI, or nothing for other actions.
+
+    ``folder_keys`` may be None only for an action that saves no plan.
+    """
+    if action in {"plan", "report"}:
+        prefix = ""
+        plan_key = folder_keys.plan_tfplan
+        sha256_key = folder_keys.plan_sha256
+        metadata_key = folder_keys.plan_metadata
+    elif action == "plan_destroy":
+        prefix = "DESTROY_"
+        plan_key = folder_keys.destroy_plan_tfplan
+        sha256_key = folder_keys.destroy_plan_sha256
+        metadata_key = folder_keys.destroy_plan_metadata
+    else:
         return {}, ""
-    layout = resolve_run_artifact_layout(
-        repo_name=repo_name,
-        run_id=run_id,
-        folder_path=folder,
-        action=action,
-    )
-    keys = layout.folder_keys
-    plan_uri = f"s3://{bucket}/{keys.plan_tfplan}"
-    metadata_uri = f"s3://{bucket}/{keys.plan_metadata}"
+    metadata_uri = f"s3://{bucket}/{metadata_key}"
     return {
-        "PLAN_BINARY_PUT_URL": s3.presign_put(bucket, keys.plan_tfplan, expiry),
-        "PLAN_SHA256_PUT_URL": s3.presign_put(bucket, keys.plan_sha256, expiry),
-        "PLAN_METADATA_PUT_URL": s3.presign_put(bucket, keys.plan_metadata, expiry),
-        "OPENCI_TF_PLAN_S3_URI": plan_uri,
-        "OPENCI_TF_PLAN_SHA256_S3_URI": f"s3://{bucket}/{keys.plan_sha256}",
-        "OPENCI_TF_PLAN_METADATA_S3_URI": metadata_uri,
+        f"{prefix}PLAN_BINARY_PUT_URL": s3.presign_put(bucket, plan_key, expiry),
+        f"{prefix}PLAN_SHA256_PUT_URL": s3.presign_put(bucket, sha256_key, expiry),
+        f"{prefix}PLAN_METADATA_PUT_URL": s3.presign_put(bucket, metadata_key, expiry),
+        f"OPENCI_TF_{prefix}PLAN_S3_URI": f"s3://{bucket}/{plan_key}",
+        f"OPENCI_TF_{prefix}PLAN_SHA256_S3_URI": f"s3://{bucket}/{sha256_key}",
+        f"OPENCI_TF_{prefix}PLAN_METADATA_S3_URI": metadata_uri,
         "OPENCI_TF_PLAN_EXPIRES_AFTER_DAYS": str(plan_retention_days()),
         "OPENCI_TF_REPO_NAME": repo_name,
         "OPENCI_TF_RUN_ID": run_id,
@@ -55,45 +67,49 @@ def _plan_artifact_secrets(
     }, metadata_uri
 
 
-def _destroy_plan_artifact_secrets(
+def artifact_upload_secrets(
+    artifacts: tuple[str, ...],
+    folder_keys: FolderArtifactKeys,
     *,
-    action: str,
     bucket: str,
-    repo_name: str,
-    run_id: str,
-    commit_hash: str,
-    account_id: str,
-    folder: str,
     expiry: int,
-    config: FolderConfig,
-) -> tuple[dict[str, str], str]:
-    if action != "plan_destroy":
-        return {}, ""
-    layout = resolve_run_artifact_layout(
-        repo_name=repo_name,
-        run_id=run_id,
-        folder_path=folder,
-        action=action,
-    )
-    keys = layout.folder_keys
-    plan_uri = f"s3://{bucket}/{keys.destroy_plan_tfplan}"
-    metadata_uri = f"s3://{bucket}/{keys.destroy_plan_metadata}"
+) -> dict[str, str]:
+    """Return one upload URL for each named artifact of the folder."""
+    keys = text_artifact_keys(folder_keys)
     return {
-        "DESTROY_PLAN_BINARY_PUT_URL": s3.presign_put(bucket, keys.destroy_plan_tfplan, expiry),
-        "DESTROY_PLAN_SHA256_PUT_URL": s3.presign_put(bucket, keys.destroy_plan_sha256, expiry),
-        "DESTROY_PLAN_METADATA_PUT_URL": s3.presign_put(bucket, keys.destroy_plan_metadata, expiry),
-        "OPENCI_TF_DESTROY_PLAN_S3_URI": plan_uri,
-        "OPENCI_TF_DESTROY_PLAN_SHA256_S3_URI": f"s3://{bucket}/{keys.destroy_plan_sha256}",
-        "OPENCI_TF_DESTROY_PLAN_METADATA_S3_URI": metadata_uri,
-        "OPENCI_TF_PLAN_EXPIRES_AFTER_DAYS": str(plan_retention_days()),
-        "OPENCI_TF_REPO_NAME": repo_name,
-        "OPENCI_TF_RUN_ID": run_id,
-        "OPENCI_TF_PINNED_SHA": commit_hash.lower(),
-        "OPENCI_TF_ACCOUNT_ID": account_id,
-        "OPENCI_TF_FOLDER": folder,
-        "OPENCI_TF_ACTION": action,
-        "OPENCI_TF_TF_RUNTIME": f"{config.binary}:{config.runtime_version}",
-    }, metadata_uri
+        f"ARTIFACT_PUT_URL_{artifact_env_suffix(artifact)}": s3.presign_put(
+            bucket, keys[artifact], expiry
+        )
+        for artifact in artifacts
+    }
+
+
+def installer_secrets(
+    installers: tuple[tuple[str, str], ...],
+    *,
+    bucket: str,
+    expiry: int,
+    upstream_urls: dict,
+) -> dict[str, str]:
+    """Return the cache URLs and the upstream URL of each installer."""
+    secrets: dict[str, str] = {}
+    for binary, version in installers:
+        name = env_suffix(binary, version)
+        installer_cache_key = cache_key(binary, version)
+        secrets[f"CACHE_GET_URL_{name}"] = s3.presign_get(
+            bucket, installer_cache_key, expiry
+        )
+        secrets[f"CACHE_PUT_URL_{name}"] = s3.presign_put(
+            bucket,
+            installer_cache_key,
+            expiry,
+            content_type="application/octet-stream",
+        )
+        # A folder runs one version of each binary, so a bare binary key applies.
+        secrets[f"UPSTREAM_URL_{name}"] = upstream_url(
+            binary, version, upstream_urls, bare_key=True
+        )
+    return secrets
 
 
 def _pr_number_for_source_run(source_run_id: str) -> int | None:

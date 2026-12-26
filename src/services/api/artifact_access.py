@@ -84,8 +84,6 @@ def _authorized_entry_uri(
             "plan-metadata.json": expected.metadata,
         }
         return uri == allowed[name]
-    if name == "package":
-        return False
     return False
 
 
@@ -96,26 +94,3 @@ def _s3_parts(uri: str) -> tuple[str, str]:
     if not bucket or not key:
         raise ValueError("invalid s3 uri")
     return bucket, key
-
-
-def _confined_uri(
-    uri: str,
-    *,
-    name: str,
-    tmp_bucket: str,
-    done_bucket: str,
-    execution_id: str,
-    run_id: str,
-    run_record: dict[str, Any],
-    folder_record: dict[str, Any],
-) -> bool:
-    return _authorized_entry_uri(
-        name=name,
-        uri=uri,
-        tmp_bucket=tmp_bucket,
-        done_bucket=done_bucket,
-        execution_id=execution_id,
-        run_id=run_id,
-        run_record=run_record,
-        folder_record=folder_record,
-    )

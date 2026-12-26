@@ -3,6 +3,7 @@
 """Typed DynamoDB table access for registry and lock helpers."""
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Any, Protocol, cast
 
 import boto3
@@ -18,11 +19,17 @@ class DynamoTable(Protocol):
     def query(self, **kwargs: Any) -> dict[str, Any]: ...
 
 
+@lru_cache(maxsize=1)
+def dynamodb_resource() -> Any:
+    """Return the DynamoDB resource this process keeps. Build table objects per call."""
+    return boto3.resource("dynamodb")
+
+
 def dynamo_table(name: str) -> DynamoTable:
-    resource = cast(Any, boto3.resource("dynamodb"))
-    return cast(DynamoTable, resource.Table(name))
+    return cast(DynamoTable, dynamodb_resource().Table(name))
 
 
+@lru_cache(maxsize=1)
 def dynamo_client() -> Any:
     """Return an unmodified low-level client for pre-serialized transactions."""
     return boto3.client("dynamodb")

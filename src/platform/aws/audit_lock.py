@@ -6,12 +6,12 @@ from __future__ import annotations
 
 import os
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any
 
-import boto3
 from botocore.exceptions import ClientError
 
 from src.core.errors import LockHeldError
+from src.platform.aws.dynamo_resource import dynamodb_resource
 
 AUDIT_LOCK_TTL_SECONDS = 60
 
@@ -25,7 +25,7 @@ def locks_table() -> Any:
     name = os.environ.get("LOCKS_TABLE_NAME")
     if not name:
         raise RuntimeError("LOCKS_TABLE_NAME is not configured")
-    return cast(Any, boto3.resource("dynamodb")).Table(name)
+    return dynamodb_resource().Table(name)
 
 
 def _key(repo: str, pr_number: int) -> dict[str, str]:

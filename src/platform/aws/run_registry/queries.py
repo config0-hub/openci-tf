@@ -13,7 +13,6 @@ from .keys import (
     folder_gate_pk,
     folder_gate_sk,
     pipeline_checkpoint_gsi_pk,
-    pipeline_apply_gsi_pk,
     repo_gsi_pk,
     run_meta_sk,
     run_pk,
@@ -256,29 +255,6 @@ def find_latest_successful_pipeline_checkpoint(
         if not isinstance(last_key, dict):
             return None
         query_kwargs["ExclusiveStartKey"] = last_key
-
-
-def find_latest_successful_pipeline_apply(
-    *,
-    trigger_id: str,
-    repo_name: str,
-    pipeline: str,
-    step_index: int,
-    pr_number: int,
-    commit_hash: str,
-    pipeline_sha256: str,
-) -> dict[str, Any] | None:
-    """Return the newest successful apply run for one pipeline checkpoint."""
-    return find_latest_successful_pipeline_checkpoint(
-        trigger_id=trigger_id,
-        repo_name=repo_name,
-        pipeline=pipeline,
-        action="apply",
-        step_index=step_index,
-        pr_number=pr_number,
-        commit_hash=commit_hash,
-        pipeline_sha256=pipeline_sha256,
-    )
 
 
 def put_folder_gate_observations(

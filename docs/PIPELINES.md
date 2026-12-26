@@ -18,10 +18,10 @@ steps:
       - folder: infra/ec2
 ```
 
-A step is either one `folder` or a `parallel` list of folders. The next step waits
-for all folders in the current step during read-only runs. `parallel` means
-concurrent plan/drift in the read lane. Mutation checkpoints flatten parallel
-groups into one deterministic folder order (listed order within each parallel group).
+A step is one `folder` or a `parallel` group. The plan preview keeps the listed
+folder order. A destroy preview reverses the steps and keeps the listed order
+within each group. The registry stores the step number for each folder.
+In the example above, the plan records steps 1, 2, 2.
 
 Limits and rejects:
 
@@ -37,9 +37,9 @@ Limits and rejects:
 Pipelines can affect many folders and accounts. The safeguards below are mandatory:
 
 - preview the whole pipeline before mutation (`tf plan pipeline` / `tf plan --destroy pipeline`)
-- one fresh pinned plan and one single-use confirmation token per folder checkpoint
-- stop fail-closed on any plan, gate, confirmation, mutation, or registry failure
-- destroy runs in deterministic reverse flattened order
+- pin one plan and use one confirmation token per folder checkpoint
+- stop if a required plan is missing or a gate, confirmation, mutation or registry write fails
+- destroy folders in reverse apply order
 
 ## PR comment syntax
 
@@ -53,11 +53,9 @@ Pipelines can affect many folders and accounts. The safeguards below are mandato
 
 `tf report pipeline <name>` is not supported.
 
-`tf plan pipeline <name>` and `tf plan --destroy pipeline <name>` run Terraform plan
-only for every pipeline folder. They skip tfsec and Infracost, render one PR comment
-with an ordered plan summary table and collapsible detailed plans per folder (apply
-order for plan, reverse order for destroy-plan). Security and cost analysis remain
-available on a regular single-folder `tf plan`.
+Both pipeline previews run Terraform plan for every folder. They skip tfsec and
+Infracost. One PR comment shows the ordered summary and a collapsible plan for
+each folder. A regular single-folder `tf plan` includes security and cost analysis.
 
 Multi-folder `plan`, `report`, and pipeline read-only runs post a summary table on the
 pull request. The third column is **Plan** and shows each folder's plan delta as
@@ -65,33 +63,46 @@ pull request. The third column is **Plan** and shows each folder's plan delta as
 `drift` and pipeline drift runs use **Drift Check** instead, with `clean` or `changes`
 from the authoritative drift result. Security and Cost columns are unchanged.
 
-Read-only runs (`plan`, `plan --destroy`) validate the whole pipeline,
-lock every folder up front, then run step by step. `tf plan --destroy pipeline X`
-runs the steps in reverse order. A failed step stops later steps and the summary
-marks them `not run`.
+Read-only runs (`plan`, `plan --destroy`, `drift`) validate the whole pipeline,
+lock every folder up front, then start all folders together, each in its own
+execution, up to `run_folder_max_concurrency` at a time (default 40).
+Two pipeline folders that share a state file can now compete for its lock.
+If one folder fails, the run fails even when the other folders succeed.
+The other folders finish and show their own results.
 
 ## Mutation checkpoints (apply and destroy)
 
-Mutation uses flattened per-folder checkpoints, not YAML step groups. A pipeline
-with one folder step followed by a parallel pair has three checkpoints in listed
-order.
+Apply visits one folder per checkpoint in listed order. A parallel pair takes
+two checkpoints. Destroy visits the folders in reverse order.
+
+Each checkpoint needs fresh plans for its own folder and every folder after it
+in that order. All must come from one plan run. From checkpoint 2 onward, the
+previous checkpoint must have succeeded with the same pipeline definition.
+The current folder's plan must have been created after that checkpoint finished.
+
+Without policy rules, a failed run can still supply these plans. For example,
+after applying A, plan A, B, C and D again. If only A fails, you can confirm
+checkpoint 2 for B.
+
+A plain apply checks only the folders it names. You can name one folder or a
+list. If B, C and D have fresh plans from one run, you can confirm `tf apply B`
+or `tf apply B,C,D` without applying A first.
 
 Apply order:
 
-1. `tf apply pipeline X` starts checkpoint 1 (first folder in apply order).
-2. openci-tf resolves a fresh pinned plan for that folder only, publishes it in
-   the stable aggregate pipeline PR comment, and posts `tf apply confirm <token>`.
+1. Plan first, with `tf plan pipeline X`. The apply command does not plan.
+2. `tf apply pipeline X` starts checkpoint 1 (first folder in apply order).
+   openci-tf checks all the plans. If the checks pass, it pins the first
+   folder's plan and posts `tf apply confirm <token>`.
 3. After `tf apply confirm <token>` succeeds, the aggregate comment shows the
    result and the next required command before Metadata:
    `tf apply pipeline X step 2` (or completion on the last checkpoint).
-4. Each later checkpoint requires a successful apply of the prior checkpoint for the
-   same pipeline definition hash, plus a fresh plan created after that prior apply.
-5. A plan from the original pipeline preview cannot be reused for a later checkpoint.
+4. Plan again before requesting the next checkpoint.
 
 Destroy uses the same checkpoint model in reverse flattened order:
 
 1. Preview with `tf plan --destroy pipeline X`.
-2. `tf destroy pipeline X` starts at the last folder in destroy order.
+2. `tf destroy pipeline X` starts at the last folder in apply order.
 3. Each checkpoint gets its own fresh destroy plan and `tf destroy confirm <token>`.
 4. Ad hoc multi-folder `tf destroy a,b` is rejected; use `tf destroy pipeline <name>`.
 
@@ -141,6 +152,7 @@ Common messages are:
 - `pipeline <name> step <n> requires a completed destroy of step <n-1> first`
 - `pipeline <name> changed since step <n-1> was applied; restart from step 1`
 - `pipeline <name> changed since step <n-1> was destroyed; restart from step 1`
+- `no fresh plan — run tf plan first`
 - `plan predates prior pipeline checkpoint — create a fresh plan for this folder`
 - `folder '<folder>' is locked during pipeline resolution`
 

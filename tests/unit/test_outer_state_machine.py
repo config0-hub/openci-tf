@@ -9,6 +9,10 @@ import pytest
 from src.core.models import FolderConfig
 from src.domain.cmd_builder.cmd_resolver import resolve_commands
 from src.services.render import handler as render_handler
+from tests.helpers.asl_reachability import (
+    render_mutation_outer_definition,
+    render_read_outer_definition,
+)
 
 SOURCE = Path("infra/deploy/modules/openci_tf/step_function.tf").read_text()
 RUN_FOLDER_SOURCE = Path("infra/deploy/modules/run_folder/step_function.tf").read_text()
@@ -22,8 +26,8 @@ def _state_block(source: str, name: str) -> str:
 def test_outer_definition_has_safe_and_intent_lanes():
     for verb in ("plan", "plan_destroy", "drift", "report"):
         assert f'StringEquals = "{verb}", Next = "ValidateAndResolve"' in SOURCE
-    assert "PreparePipelineIntent" in SOURCE
-    assert "pipeline_mutation_plan_first" in SOURCE
+    assert "PreparePipelineIntent" not in SOURCE
+    assert "pipeline_mutation_plan_first" not in SOURCE
     assert "CreateApplyIntent" not in SOURCE
     assert "CreateDestroyIntent" not in SOURCE
     assert "IntentFailed" in SOURCE
@@ -32,7 +36,6 @@ def test_outer_definition_has_safe_and_intent_lanes():
     assert "MaxConcurrency = 1" in MUTATION_OUTER
     assert "states:startExecution.sync:2" in SOURCE
     assert "NormalizeFolderOutcome" in SOURCE
-    assert "NormalizeStepFolderOutcome" in SOURCE
     assert 'ErrorEquals = ["States.ALL"]' in SOURCE
     assert 'normalize_folder_outcome = true' in SOURCE
     assert "RouteChildOutcome" not in SOURCE
@@ -72,8 +75,8 @@ def test_no_op_uses_the_normal_empty_map_and_final_render_path():
     assert "RenderNoOp" not in SOURCE
     assert "FailRenderNoOp" not in SOURCE
     assert 'Next = "RenderPlaceholder"' in _state_block(SOURCE, "ValidateAndResolve")
-    assert 'ItemsPath      = "$.current_step_items"' in _state_block(SOURCE, "RunStepFolders")
-    assert '"no_op_reason.$"                 = "$.no_op_reason"' in _state_block(
+    assert 'ItemsPath      = "$.map_items"' in _state_block(SOURCE, "RunFolders")
+    assert '"no_op_reason.$"        = "$.no_op_reason"' in _state_block(
         SOURCE, "RenderPR"
     )
 
@@ -115,15 +118,12 @@ def test_render_pr_failure_finalizes_then_fails_instead_of_done():
 
 def test_pipeline_failure_catch_chains_end_in_fail():
     for state in (
-        "ParseCommand",
         "CreateIntent",
         "ValidateAndResolve",
-        "RunStepFolders",
-        "CollectStepOutcomes",
+        "RunFolders",
     ):
         block = _state_block(SOURCE, state)
         assert "RenderPipelineFailure" in block or "Fail" in block
-    assert "FailParseCommand" in SOURCE
     assert "PipelineFailed" in SOURCE
 
 
@@ -148,6 +148,64 @@ def test_validate_and_resolve_config_errors_are_normalized_for_pr_feedback():
     assert 'Next       = "PipelineFailed"' in finalize_run
     assert "ConfigResolutionFailed" not in SOURCE
     assert "NormalizeMapFailure" not in SOURCE
+
+
+def test_normalize_states_retry_lambda_service_errors():
+    """One Lambda service error must not fail the whole Map or lose the config error."""
+    states = render_read_outer_definition()["States"]
+    iterator = states["RunFolders"]["Iterator"]["States"]
+    for state in (states["NormalizeConfigError"], iterator["NormalizeFolderOutcome"]):
+        assert state["Retry"] == [
+            {
+                "ErrorEquals": [
+                    "Lambda.ServiceException",
+                    "Lambda.AWSLambdaException",
+                    "Lambda.SdkClientException",
+                    "Lambda.TooManyRequestsException",
+                ],
+                "IntervalSeconds": 1,
+                "MaxAttempts": 3,
+                "BackoffRate": 2,
+            }
+        ]
+
+
+@pytest.mark.parametrize(
+    ("definition_loader", "map_state", "normalize_state"),
+    [
+        (render_read_outer_definition, "RunFolders", "NormalizeFolderOutcome"),
+        (
+            lambda: render_mutation_outer_definition("openci_tf_apply"),
+            "RunFoldersSequential",
+            "SequentialNormalizeFolderOutcome",
+        ),
+        (
+            lambda: render_mutation_outer_definition("openci_tf_destroy"),
+            "RunFoldersSequential",
+            "SequentialNormalizeFolderOutcome",
+        ),
+    ],
+    ids=["pipeline-plan", "apply", "destroy"],
+)
+def test_pipeline_and_mutation_normalize_states_retry_lambda_service_errors(
+    definition_loader, map_state, normalize_state
+):
+    """One Lambda service error must not fail the whole Map after the folder already ran."""
+    states = definition_loader()["States"]
+    state = states[map_state]["Iterator"]["States"][normalize_state]
+    assert state["Retry"] == [
+        {
+            "ErrorEquals": [
+                "Lambda.ServiceException",
+                "Lambda.AWSLambdaException",
+                "Lambda.SdkClientException",
+                "Lambda.TooManyRequestsException",
+            ],
+            "IntervalSeconds": 1,
+            "MaxAttempts": 3,
+            "BackoffRate": 2,
+        }
+    ]
 
 
 @pytest.mark.parametrize("action", ["apply", "destroy", "plan_destroy"])

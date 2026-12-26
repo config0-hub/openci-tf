@@ -10,13 +10,13 @@ from types import SimpleNamespace
 import pytest
 import requests
 
+from src.domain.cmd_builder.installers import installers_for_run
 from src.domain.cmd_builder.script_generator import ScriptParams, render
 from src.domain.config.outer_state import resolve_outer_state
+from src.domain.engine.artifact_paths import artifact_names
 from src.domain.engine.execution_id import compose_execution_id
 from src.domain.engine.outer_map_state import compact_map_item
-from src.services.resolve import handler as parse_handler
 from src.services.resolve import validate_and_resolve
-from src.services.run_folder.prepare_and_submit import _artifact_names, _installers
 from tests.helpers.asl_reachability import render_read_outer_definition
 
 _UPSTREAMS = {
@@ -196,11 +196,6 @@ def _resolve_item_selector(item_selector: dict, *, state: dict, map_item: dict) 
             resolved[key] = value
             continue
         output_key = key.removesuffix(".$")
-        if value == "$.step_index":
-            if "step_index" not in state:
-                raise KeyError("step_index")
-            resolved[output_key] = state["step_index"]
-            continue
         if value.startswith("$$.Map.Item.Value."):
             item_key = value.split("$$.Map.Item.Value.", 1)[1]
             if item_key not in map_item:
@@ -229,12 +224,6 @@ def _assert_read_outer_paths_resolve(state: dict, definition: dict) -> None:
         state=state,
         map_item=map_item,
     )
-    if state.get("current_step_items"):
-        _resolve_item_selector(
-            definition["States"]["RunStepFolders"]["ItemSelector"],
-            state=state,
-            map_item=state["current_step_items"][0],
-        )
 
 
 @pytest.fixture
@@ -284,57 +273,15 @@ def test_pipeline_preview_resolve_emits_pipeline_fields(
     assert all(item["pipeline_plan_focus"] is True for item in resolved["map_items"])
     assert set(resolved["map_shared"]["upstream_urls"]) == {"tofu:1.10.6", "opa:1.23.2"}
     _assert_read_outer_paths_resolve(resolved, read_outer_definition)
-    for name in ("RunFolders", "RunStepFolders"):
-        selector = read_outer_definition["States"][name]["ItemSelector"]
-        for field in ("rules_commit", "rules_tree"):
-            shared = resolved["map_shared"].copy()
-            missing = shared.pop(field)
-            for item in resolved["map_items"]:
-                assert field not in item
-                assert _resolve_item_selector(selector, state=resolved, map_item=item)[field] == missing
-                with pytest.raises(KeyError):
-                    _resolve_item_selector(selector, state={**resolved, "map_shared": shared}, map_item=item)
-
-
-@pytest.mark.parametrize(
-    ("pending_action", "resolved_action"),
-    [("apply", "plan"), ("destroy", "plan_destroy")],
-)
-def test_plan_first_mutation_resolve_emits_pipeline_fields(
-    monkeypatch,
-    tmp_path: Path,
-    read_outer_definition,
-    pending_action: str,
-    resolved_action: str,
-):
-    _folder(tmp_path, "infra/vpc")
-    _folder(tmp_path, "infra/rds")
-    _pipeline(
-        tmp_path,
-        "data/primary",
-        "steps:\n  - folder: infra/vpc\n  - folder: infra/rds\n",
-    )
-    monkeypatch.chdir(tmp_path)
-    _wire_validate_handler(monkeypatch, folders=[], clone_dir=tmp_path, use_real_outer_state=True)
-    from src.services.resolve import handler as parse_handler
-
-    event = _handler_event()
-    del event["action"]
-    event["webhook_info"]["comment_body"] = f"tf {pending_action} pipeline data/primary step 1"
-    event = parse_handler.handler(event, None)
-    monkeypatch.setattr(validate_and_resolve, "resolve_rules", lambda *_, **__: ("b" * 40, "c" * 40))
-    event["settings"]["upstream_urls"] = {**_UPSTREAMS, "opa:1.23.2": "https://example/opa"}
-    resolved = validate_and_resolve.handler(event, object())
-
-    assert resolved["map_shared"]["rules_tree"] == "c" * 40
-    assert "opa:1.23.2" in resolved["map_shared"]["upstream_urls"]
-    assert resolved["action"] == resolved_action
-    assert resolved["pipeline_plan_focus"] is True
-    assert resolved["pipeline_mutation_plan_first"] is True
-    assert resolved["pending_mutation_action"] == pending_action
-    assert resolved["map_items"][0]["folder"] == ("infra/rds" if pending_action == "destroy" else "infra/vpc")
-    assert resolved["map_items"][0]["pipeline_plan_focus"] is True
-    _assert_read_outer_paths_resolve(resolved, read_outer_definition)
+    selector = read_outer_definition["States"]["RunFolders"]["ItemSelector"]
+    for field in ("rules_commit", "rules_tree"):
+        shared = resolved["map_shared"].copy()
+        missing = shared.pop(field)
+        for item in resolved["map_items"]:
+            assert field not in item
+            assert _resolve_item_selector(selector, state=resolved, map_item=item)[field] == missing
+            with pytest.raises(KeyError):
+                _resolve_item_selector(selector, state={**resolved, "map_shared": shared}, map_item=item)
 
 
 def test_compact_map_item_always_carries_pipeline_plan_focus():
@@ -343,33 +290,16 @@ def test_compact_map_item_always_carries_pipeline_plan_focus():
     assert item["pipeline_plan_focus"] is False
 
 
-def test_parse_command_initializes_plan_first_defaults():
-    result = parse_handler.handler(
-        {
-            "webhook_info": {
-                "repo_name": "org/repo",
-                "comment_body": "tf plan infra/a",
-            },
-            "settings": {},
-        },
-        None,
-    )
-    assert result["pipeline_mutation_plan_first"] is False
-    assert result["pending_mutation_action"] is None
-
-
 def test_regular_plan_keeps_tfsec_and_infracost_while_pipeline_preview_is_plan_only():
-    from src.core.models import FolderConfig
-
-    regular_installers = _installers("plan", FolderConfig(account_alias="target"), pipeline_plan_focus=False)
-    focus_installers = _installers("plan", FolderConfig(account_alias="target"), pipeline_plan_focus=True)
+    regular_installers = installers_for_run(("tofu", "1.10.6"), "plan", pipeline_plan_focus=False)
+    focus_installers = installers_for_run(("tofu", "1.10.6"), "plan", pipeline_plan_focus=True)
     assert ("tfsec", "1.28.10") in regular_installers
     assert ("infracost", "0.10.39") in regular_installers
     assert ("tfsec", "1.28.10") not in focus_installers
     assert ("infracost", "0.10.39") not in focus_installers
 
-    regular_artifacts = _artifact_names("plan", pipeline_plan_focus=False)
-    focus_artifacts = _artifact_names("plan", pipeline_plan_focus=True)
+    regular_artifacts = artifact_names("plan", pipeline_plan_focus=False)
+    focus_artifacts = artifact_names("plan", pipeline_plan_focus=True)
     assert "tfsec.json" in regular_artifacts
     assert "infracost.json" in regular_artifacts
     assert "tfsec.json" not in focus_artifacts

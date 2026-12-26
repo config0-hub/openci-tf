@@ -10,14 +10,17 @@ from types import SimpleNamespace
 
 import pytest
 import requests
+from botocore.exceptions import ClientError
 
 from src.core.models import RepoSettings
 from src.domain.engine.outer_map_state import merge_map_item
 from src.domain.formatters.command_audit import append_audit_row, parse_audit_rows
+from src.platform.github.client import GITHUB_API, GitHubClient
+from src.services.orchestration.start_run import OrchestrationError
 from src.services.resolve import validate_and_resolve
-from src.services.resolve.handler import handler as parse_command
 from src.services.run_folder import prepare_and_submit
 from src.services.webhook import handler as webhook
+from src.services.webhook.parse_event import parse_github_event
 from tests.helpers.fake_locks_table import FakeLocksTable
 
 _FULL_SHA = "a" * 40
@@ -128,15 +131,6 @@ def _wire_webhook(
         def token_login(self):
             return "openci-bot"
 
-        def find_comment_by_tag(self, repo, pr, tag):
-            for cid, body in audit_bodies.items():
-                if tag in body:
-                    return cid
-            return None
-
-        def find_comments_by_tag(self, repo, pr, tag):
-            return [cid for cid, body in audit_bodies.items() if tag in body]
-
         def find_comments_by_body_substring(self, repo, pr, needle):
             return [
                 (comment["id"], comment["author_login"])
@@ -190,7 +184,6 @@ def test_webhook_starts_thin_safe_lane_and_validate_resolves_it(tmp_path, monkey
     assert outer_input["webhook_info"]["delivery_id"] == _GUID_A.lower()
     assert outer_input["webhook_info"]["comment_id"] == 42
 
-    parsed = parse_command(outer_input, None)
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setattr(validate_and_resolve.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _: object()))
     monkeypatch.setattr(validate_and_resolve, "get_github_token", lambda _: "token")
@@ -199,14 +192,14 @@ def test_webhook_starts_thin_safe_lane_and_validate_resolves_it(tmp_path, monkey
     monkeypatch.setattr(validate_and_resolve.run_lock, "acquire", lambda *_: None)
     _mock_account_alias(monkeypatch)
     monkeypatch.setattr(validate_and_resolve, "resolve_rules", lambda *_, **__: ("b" * 40, "c" * 40))
-    resolved = validate_and_resolve.handler(parsed, None)
+    resolved = validate_and_resolve.handler(outer_input, None)
     assert resolved["map_shared"]["rules_commit"] == "b" * 40
     assert resolved["map_shared"]["rules_tree"] == "c" * 40
     assert resolved["map_shared"]["commit_hash"] == _FULL_SHA
     assert "opa:1.23.2" in resolved["map_shared"]["upstream_urls"]
     assert resolved["map_items"][0]["folder"] == "infra/vpc"
-    parsed["action"] = "apply"
-    parsed["folder_pins"] = {
+    outer_input["action"] = "apply"
+    outer_input["folder_pins"] = {
         "infra/vpc": {
             "source_run_id": "plan-run",
             "plan_sha256": "b" * 64,
@@ -222,8 +215,8 @@ def test_webhook_starts_thin_safe_lane_and_validate_resolves_it(tmp_path, monkey
             },
         }
     }
-    parsed["source_plan_run_id"] = "plan-run"
-    resolved_apply = validate_and_resolve.handler(parsed, None)
+    outer_input["source_plan_run_id"] = "plan-run"
+    resolved_apply = validate_and_resolve.handler(outer_input, None)
     assert resolved_apply["map_items"][0]["action"] == "apply"
     assert resolved_apply["map_items"][0]["folder_pin"]["source_run_id"] == "plan-run"
     assert resolved_apply["map_items"][0]["source_plan_run_id"] == "plan-run"
@@ -278,7 +271,6 @@ def test_map_item_execution_id_matches_prepare_for_its_attempt(tmp_path, monkeyp
     )
     monkeypatch.setattr(prepare_and_submit.s3, "presign_get", lambda *args: f"get://{args[1]}")
     monkeypatch.setattr(prepare_and_submit.s3, "presign_put", lambda *args, **_kwargs: f"put://{args[1]}")
-    monkeypatch.setattr(prepare_and_submit.s3, "presign_create_put", lambda *args: f"create-put://{args[1]}")
     monkeypatch.setattr(prepare_and_submit, "get_github_token", lambda _: "token")
     monkeypatch.setattr(prepare_and_submit, "shallow_clone", lambda *_args, **_kwargs: clone_dir)
     monkeypatch.setattr(prepare_and_submit, "cleanup_clone", lambda _: None)
@@ -330,14 +322,11 @@ def test_pull_request_events_are_ignored_without_starting_run(monkeypatch, actio
     assert deleted == []
 
 
-def test_pull_request_parse_command_returns_noop():
-    parsed = parse_command({
-        "webhook_info": {"event_type": "pull_request", "comment_body": ""},
-        "settings": {},
-    }, None)
-    assert parsed["action"] == "noop"
-    assert "affected_flag" not in parsed
-    assert "auto_plan" not in parsed
+def test_pull_request_event_carries_no_command():
+    payload = json.loads(_pull_request_event()["body"])
+    info = parse_github_event("pull_request", payload, "trigger")
+    assert info.event_type == "pull_request"
+    assert not webhook._has_actionable_command(info)
 
 
 def test_two_deliveries_do_not_cross_accept_done_markers(monkeypatch):
@@ -468,6 +457,58 @@ def test_webhook_open_pull_request_still_starts_run(monkeypatch):
         body for body, _ in posted if "## openci-tf commands" in body
     )
     assert deleted == [42]
+
+
+def test_accepted_command_builds_one_client_and_reads_user_once(monkeypatch):
+    started, _posted, _deleted, _audit = _wire_webhook(monkeypatch, "", pr_state="open")
+    audit_body = append_audit_row(
+        None,
+        command_text="tf report",
+        status="accepted",
+        repo_name="org/repo",
+        pr_number=7,
+        delivery_id=_GUID_B,
+    )
+    audit_comment = {
+        "id": 9001,
+        "user": {"login": "openci-bot"},
+        "body": audit_body,
+        "created_at": "2026-08-18T10:03:00Z",
+    }
+    built: list[str] = []
+    calls: list[tuple[str, str]] = []
+
+    class CountedClient(GitHubClient):
+        def __init__(self, token):
+            super().__init__(token)
+            built.append(token)
+
+    def fake_request(_session, method, url, params=None, **_kwargs):
+        path = url.removeprefix(GITHUB_API)
+        calls.append((method, path))
+        payload: object = {}
+        if path == "/user":
+            payload = {"login": "openci-bot"}
+        elif path == "/repos/org/repo/issues/7/comments":
+            payload = [audit_comment] if params["page"] == 1 else []
+        elif (method, path) == ("GET", "/repos/org/repo/issues/comments/9001"):
+            payload = audit_comment
+        response = requests.Response()
+        response.status_code = 200
+        response._content = json.dumps(payload).encode()
+        return response
+
+    monkeypatch.setattr(webhook, "GitHubClient", CountedClient)
+    monkeypatch.setattr(requests.Session, "request", fake_request)
+
+    response = webhook.handler(_event("tf plan infra/vpc"), None)
+
+    assert json.loads(response["body"])["message"] == "Accepted"
+    assert len(started) == 1
+    assert ("PATCH", "/repos/org/repo/issues/comments/9001") in calls
+    assert ("DELETE", "/repos/org/repo/issues/comments/42") in calls
+    assert built == ["token"]
+    assert calls.count(("GET", "/user")) == 1
 
 
 def test_webhook_revalidates_pr_state_after_audit_before_starting_run(monkeypatch):
@@ -741,6 +782,33 @@ def test_webhook_other_pr_read_errors_return_502(monkeypatch, error):
     assert posted == []
 
 
+@pytest.mark.parametrize(
+    ("cause", "logged"),
+    [
+        (
+            ClientError(
+                {"Error": {"Code": "StateMachineDoesNotExist", "Message": "no such machine"}},
+                "StartExecution",
+            ),
+            "StateMachineDoesNotExist",
+        ),
+        (None, "orchestration text"),
+    ],
+    ids=["with-cause", "without-cause"],
+)
+def test_orchestration_failure_logs_its_cause(monkeypatch, caplog, cause, logged):
+    _wire_webhook(monkeypatch, "", pr_state="open")
+
+    def failing_start(_request):
+        raise OrchestrationError("orchestration text") from cause
+
+    monkeypatch.setattr(webhook, "start_run_from_request", failing_start)
+    response = webhook.handler(_event("tf plan infra/vpc"), None)
+    assert response["statusCode"] == 502
+    assert json.loads(response["body"]) == {"error": "Unable to start run"}
+    assert logged in caplog.text
+
+
 def test_webhook_report_still_starts_run(monkeypatch):
     started, posted, deleted, _audit = _wire_webhook(monkeypatch, "", pr_state="open")
     response = webhook.handler(_event("tf report"), None)
@@ -814,9 +882,6 @@ def test_webhook_closed_pr_rejection_failure_returns_502(monkeypatch):
 
         def token_login(self):
             return "openci-bot"
-
-        def find_comment_by_tag(self, *_args, **_kwargs):
-            return None
 
         def find_comments_by_body_substring(self, *_args, **_kwargs):
             return []

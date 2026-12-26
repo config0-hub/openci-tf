@@ -207,9 +207,8 @@ resource "aws_sfn_state_machine" "openci_tf_apply" {
   name     = "${var.project_name}-apply"
   role_arn = aws_iam_role.stepfunction_apply.arn
   definition = jsonencode({
-    StartAt = "ParseCommand"
+    StartAt = "RouteAction"
     States = merge(local.mutation_outer_shared_terminal_states, {
-      ParseCommand = { Type = "Task", Resource = local.lambda_arns["parse-command"], Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FailParseCommand" }], Next = "RouteAction" }
       RouteAction = {
         Type = "Choice"
         Choices = [{
@@ -355,14 +354,14 @@ resource "aws_sfn_state_machine" "openci_tf_apply" {
                 normalize_folder_outcome = true
                 "state.$"                = "$"
               }
-              End = true
+              Retry = [{ ErrorEquals = ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"], IntervalSeconds = 1, MaxAttempts = 3, BackoffRate = 2.0 }]
+              End   = true
             }
-            SequentialFailFolderIteration = { Type = "Fail", Error = "FolderExecutionFailed", Cause = "sequential folder execution failed" }
+            SequentialFailFolderIteration = { Type = "Fail", Error = "FolderExecutionFailed", CausePath = "States.Format('sequential folder execution failed: {}', $.folder)" }
           }
         }
         Next = "RenderPR"
       }
-      FailParseCommand       = { Type = "Pass", Result = { failed_step = "ParseCommand" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }
       FailRouteAction        = { Type = "Pass", Result = { failed_step = "RouteAction" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }
       FailConfirmApplyIntent = { Type = "Pass", Result = { failed_step = "ConfirmApplyIntent" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }
       FailValidateAndResolve = { Type = "Pass", Result = { failed_step = "ValidateAndResolve" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }
@@ -381,9 +380,8 @@ resource "aws_sfn_state_machine" "openci_tf_destroy" {
   name     = "${var.project_name}-destroy"
   role_arn = aws_iam_role.stepfunction_destroy.arn
   definition = jsonencode({
-    StartAt = "ParseCommand"
+    StartAt = "RouteAction"
     States = merge(local.mutation_outer_shared_terminal_states, {
-      ParseCommand = { Type = "Task", Resource = local.lambda_arns["parse-command"], Catch = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FailParseCommand" }], Next = "RouteAction" }
       RouteAction = {
         Type = "Choice"
         Choices = [{
@@ -529,14 +527,14 @@ resource "aws_sfn_state_machine" "openci_tf_destroy" {
                 normalize_folder_outcome = true
                 "state.$"                = "$"
               }
-              End = true
+              Retry = [{ ErrorEquals = ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"], IntervalSeconds = 1, MaxAttempts = 3, BackoffRate = 2.0 }]
+              End   = true
             }
-            SequentialFailFolderIteration = { Type = "Fail", Error = "FolderExecutionFailed", Cause = "sequential folder execution failed" }
+            SequentialFailFolderIteration = { Type = "Fail", Error = "FolderExecutionFailed", CausePath = "States.Format('sequential folder execution failed: {}', $.folder)" }
           }
         }
         Next = "RenderPR"
       }
-      FailParseCommand         = { Type = "Pass", Result = { failed_step = "ParseCommand" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }
       FailRouteAction          = { Type = "Pass", Result = { failed_step = "RouteAction" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }
       FailConfirmDestroyIntent = { Type = "Pass", Result = { failed_step = "ConfirmDestroyIntent" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }
       FailValidateAndResolve   = { Type = "Pass", Result = { failed_step = "ValidateAndResolve" }, ResultPath = "$.pipeline_failure", Next = "RenderPipelineFailure" }

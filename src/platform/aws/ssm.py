@@ -4,16 +4,22 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 import boto3
 
 from src.platform.aws.clone_token import validate_clone_token_path
 from src.platform.aws.infracost_key import validate_infracost_key_path
 
 
+@lru_cache(maxsize=1)
+def _ssm_client():
+    return boto3.client("ssm")
+
+
 def get_parameter(path: str, with_decryption: bool = True) -> str:
     """Fetch a single SSM parameter value."""
-    client = boto3.client("ssm")
-    resp = client.get_parameter(Name=path, WithDecryption=with_decryption)
+    resp = _ssm_client().get_parameter(Name=path, WithDecryption=with_decryption)
     return resp["Parameter"]["Value"]
 
 

@@ -335,8 +335,6 @@ def test_placeholder_handler_returns_tiny_ack_without_duplicating_input(monkeypa
         "GitHubClient",
         lambda *_: SimpleNamespace(
             create_comment=lambda *_args, **_kwargs: 1,
-            delete_and_repost=lambda *_args, **_kwargs: 1,
-            find_comments_by_tag=lambda *_args, **_kwargs: [],
             delete_comment=lambda *_args, **_kwargs: None,
         ),
     )
@@ -569,9 +567,9 @@ def test_rendered_outer_map_item_selector_merges_shared_fields():
     assert '"execution_id.$"               = "$$.Map.Item.Value.e"' in block
     assert '"pipeline_plan_focus.$"        = "$$.Map.Item.Value.pipeline_plan_focus"' in block
     render_pr = source.split("RenderPR = {", 1)[1].split("\n      }", 1)[0]
-    assert '"pipeline_plan_focus.$"          = "$.pipeline_plan_focus"' in render_pr
+    assert '"pipeline_plan_focus.$" = "$.pipeline_plan_focus"' in render_pr
     placeholder = source.split("RenderPlaceholder = {", 1)[1].split("\n      }", 1)[0]
-    assert '"pipeline_plan_focus.$"          = "$.pipeline_plan_focus"' in placeholder
+    assert '"pipeline_plan_focus.$" = "$.pipeline_plan_focus"' in placeholder
 
 
 def test_credential_retry_merge_preserves_required_fields():

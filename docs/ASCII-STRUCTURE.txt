@@ -117,6 +117,7 @@ PER-FOLDER CONFIG (.openci_tf/config.yaml)
 
   account_alias: prod
   execution_target: lambda      # read verbs only
+  poll_seconds: 30              # optional; default 30, 15 to 45
 
   apply:
     allow: true                 # default false

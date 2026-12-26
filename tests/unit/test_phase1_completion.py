@@ -106,7 +106,6 @@ def test_prepare_handler_presigns_before_minting_credentials_and_submission(monk
     monkeypatch.setattr(prepare_and_submit.sts, "assume_role", lambda *args, **kwargs: calls.append(("assume", kwargs)) or target_credentials)
     monkeypatch.setattr(prepare_and_submit.s3, "presign_get", lambda *args: calls.append(("get", args)) or "get-url")
     monkeypatch.setattr(prepare_and_submit.s3, "presign_put", lambda *args, **kwargs: calls.append(("put", args)) or "put-url")
-    monkeypatch.setattr(prepare_and_submit.s3, "presign_create_put", lambda *args: calls.append(("put", args)) or "create-put-url")
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "lambda-identity")
     monkeypatch.setenv("AWS_SESSION_TOKEN", "lambda-session-token")
     captured = {}
@@ -158,7 +157,6 @@ def test_prepare_presigns_cache_put_with_octet_stream(monkeypatch, tmp_path):
     monkeypatch.setattr(prepare_and_submit.sts, "assume_role", lambda *_args, **_kwargs: {"AWS_ACCESS_KEY_ID": "target"})
     monkeypatch.setattr(prepare_and_submit.s3, "presign_get", lambda *_: "get-url")
     monkeypatch.setattr(prepare_and_submit.s3, "presign_put", capture_presign_put)
-    monkeypatch.setattr(prepare_and_submit.s3, "presign_create_put", lambda *_: "create-put-url")
     monkeypatch.setattr(
         prepare_and_submit.sops,
         "encrypt_file",
@@ -241,7 +239,6 @@ def test_prepare_drift_requires_only_runtime_upstream_and_omits_shared_tool_secr
     monkeypatch.setattr(prepare_and_submit.sts, "assume_role", lambda *_args, **_kwargs: {"AWS_ACCESS_KEY_ID": "target"})
     monkeypatch.setattr(prepare_and_submit.s3, "presign_get", lambda *_: "get-url")
     monkeypatch.setattr(prepare_and_submit.s3, "presign_put", lambda *_args, **_kwargs: "put-url")
-    monkeypatch.setattr(prepare_and_submit.s3, "presign_create_put", lambda *_: "create-put-url")
     monkeypatch.setattr(prepare_and_submit, "shallow_clone", lambda *_args, **_kwargs: str(tmp_path))
     monkeypatch.setattr(prepare_and_submit, "cleanup_clone", lambda _: None)
     monkeypatch.setattr(prepare_and_submit, "get_github_token", lambda _: "github-token")
@@ -300,7 +297,6 @@ def test_prepare_submitted_at_is_captured_after_upload_before_submit(monkeypatch
     monkeypatch.setattr(prepare_and_submit.sts, "assume_role", lambda *_args, **_kwargs: {"AWS_ACCESS_KEY_ID": "target"})
     monkeypatch.setattr(prepare_and_submit.s3, "presign_get", lambda *_: "get-url")
     monkeypatch.setattr(prepare_and_submit.s3, "presign_put", lambda *_args, **_kwargs: "put-url")
-    monkeypatch.setattr(prepare_and_submit.s3, "presign_create_put", lambda *_: "create-put-url")
     monkeypatch.setattr(prepare_and_submit.sops, "encrypt_file", lambda path, _: path)
     monkeypatch.setattr(prepare_and_submit, "build_package", lambda *_: str(tmp_path / "package.zip"))
     monkeypatch.setattr(prepare_and_submit, "shallow_clone", lambda *_args, **_kwargs: str(tmp_path))
@@ -361,7 +357,6 @@ def test_prepare_handler_classifies_expiry_from_each_preparation_adapter(monkeyp
     monkeypatch.setattr(prepare_and_submit.sts, "assume_role", lambda *_args, **_kwargs: {"AWS_ACCESS_KEY_ID": "target"})
     monkeypatch.setattr(prepare_and_submit.s3, "presign_get", lambda *_: "get-url")
     monkeypatch.setattr(prepare_and_submit.s3, "presign_put", lambda *_args, **_kwargs: "put-url")
-    monkeypatch.setattr(prepare_and_submit.s3, "presign_create_put", lambda *_: "create-put-url")
     monkeypatch.setattr(prepare_and_submit.sops, "encrypt_file", lambda path, _: (_ for _ in ()).throw(error) if failing_adapter == "sops" else path)
     monkeypatch.setattr(prepare_and_submit, "build_package", lambda *_: str(tmp_path / "package.zip"))
     monkeypatch.setattr(prepare_and_submit, "shallow_clone", lambda *_args, **_kwargs: str(tmp_path))

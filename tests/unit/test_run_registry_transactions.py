@@ -10,7 +10,7 @@ from botocore.exceptions import ClientError
 
 from src.platform.aws.run_registry.keys import (
     folder_attempt_sk,
-    pipeline_apply_gsi_pk,
+    pipeline_checkpoint_gsi_pk,
     run_meta_sk,
     run_pk,
 )
@@ -18,8 +18,8 @@ from src.platform.aws.run_registry import (
     IdempotencyConflictError,
     claim_idempotent_run,
     expire_ttl,
-    find_latest_successful_pipeline_apply,
-    mark_pipeline_apply_succeeded,
+    find_latest_successful_pipeline_checkpoint,
+    mark_pipeline_checkpoint_succeeded,
     put_folder_attempt,
     set_run_pipeline_metadata,
 )
@@ -184,11 +184,12 @@ def test_mark_pipeline_apply_succeeded_writes_queryable_step_index(mock_table):
     table = MagicMock()
     mock_table.return_value = table
 
-    mark_pipeline_apply_succeeded(
+    mark_pipeline_checkpoint_succeeded(
         "run-1",
         trigger_id="trigger-1",
         repo_name="org/repo",
         pipeline="data/primary",
+        action="apply",
         step_index=2,
         step_count=3,
         pipeline_sha256="c" * 64,
@@ -211,11 +212,12 @@ def test_mark_pipeline_apply_succeeded_writes_queryable_step_index(mock_table):
 )
 def test_mark_pipeline_apply_succeeded_rejects_out_of_bounds_steps(step_index, step_count):
     with pytest.raises(ValueError, match="step_(?:index|count)|step_count"):
-        mark_pipeline_apply_succeeded(
+        mark_pipeline_checkpoint_succeeded(
             "run-1",
             trigger_id="trigger-1",
             repo_name="org/repo",
             pipeline="data/primary",
+            action="apply",
             step_index=step_index,
             step_count=step_count,
             pipeline_sha256="c" * 64,
@@ -242,10 +244,11 @@ def test_find_latest_successful_pipeline_apply_uses_indexed_query(mock_table):
     table.query.return_value = {"Items": [item]}
     mock_table.return_value = table
 
-    result = find_latest_successful_pipeline_apply(
+    result = find_latest_successful_pipeline_checkpoint(
         trigger_id="trigger-1",
         repo_name="org/repo",
         pipeline="data/primary",
+        action="apply",
         step_index=1,
         pr_number=42,
         commit_hash="a" * 40,
@@ -256,10 +259,11 @@ def test_find_latest_successful_pipeline_apply_uses_indexed_query(mock_table):
     query = table.query.call_args.kwargs
     assert query["IndexName"] == "pipeline_apply_step"
     assert query["ExpressionAttributeValues"] == {
-        ":pk": pipeline_apply_gsi_pk(
+        ":pk": pipeline_checkpoint_gsi_pk(
             trigger_id="trigger-1",
             repo_name="org/repo",
             pipeline="data/primary",
+            action="apply",
             step_index=1,
             pr_number=42,
             commit_hash="a" * 40,

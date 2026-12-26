@@ -138,7 +138,7 @@ def test_each_graph_embeds_only_its_lane_actions() -> None:
 def test_polling_retry_and_failure_routing_are_collapsed() -> None:
     for lane in ("read", "apply", "destroy"):
         states = load_rendered_run_folder_definition(lane)["States"]
-        assert len(states) == 10
+        assert len(states) == 11
         assert states["ProbeDone"]["Next"] == "RouteProbeOutcome"
         assert states["WaitBeforeProbe"] == {
             "Type": "Wait",

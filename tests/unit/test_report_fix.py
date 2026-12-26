@@ -5,19 +5,22 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import tarfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from urllib.parse import unquote
 
 import pytest
 
 from src.domain.cmd_builder.script_generator import ScriptParams, render
 from src.domain.engine.result import derive_error_from_steps
 from src.domain.formatters.artifacts import (
+    _report_artifact_key,
     folder_comment,
-    status_comment_in_progress,
+    mutation_terminal_comment,
     summary,
 )
 from src.platform.aws.infracost_key import validate_infracost_key_path
@@ -220,17 +223,6 @@ def test_derive_error_prefers_actionable_not_set_over_noise():
     assert derived == "API key not set"
 
 
-def test_status_comment_in_progress_matches_original_shape():
-    execution_arn = "arn:aws:states:us-east-1:123456789012:execution:openci-tf:abc"
-    console_url = f"https://console.aws.amazon.com/states/home?region=us-east-1#/executions/details/{execution_arn}"
-    body = status_comment_in_progress(_FULL_SHA, console_url, "trigger-7-c42", now=1_700_000_000)
-    assert body.startswith("\n## CI Details ")
-    assert f"+ {_FULL_SHA}" in body
-    assert f"+ [ci pipeline]({console_url})" in body
-    assert "+ status: in_progress" in body
-    assert body.endswith("#openci-tf:::status_comment\ttrigger-7-c42\t1700003600")
-
-
 def test_summary_uses_icon_cells_without_legend():
     rendered = summary(
         [{"folder": "vpc", "succeeded": True, "account_id": "123456789012"}, {"folder": "eks", "succeeded": True, "account_id": "210987654321"}],
@@ -366,9 +358,6 @@ def test_render_delete_and_repost_retains_marker_when_body_exceeds_github_limit(
             self.bodies: list[str] = []
             self.ids = 5202721251
 
-        def find_comments_by_tag(self, repo, pr, tag):
-            return []
-
         def create_comment(self, repo, pr, body):
             self.bodies.append(body)
             return self.ids
@@ -424,7 +413,7 @@ def test_render_repeated_delete_and_repost_replaces_comment_with_new_id():
                     {"id": cid, "body": body, "user": {"login": "openci-bot"}}
                     for cid, body in self.store.items()
                 ]
-            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: comments)
+            return SimpleNamespace(raise_for_status=lambda: None, json=lambda: comments, links={})
 
     session = Session()
     client = GitHubClient("token")
@@ -464,7 +453,6 @@ def _prepare_env(monkeypatch, tmp_path):
     monkeypatch.setattr(prepare_handler.sts, "assume_role", lambda *_args, **_kwargs: {"AWS_ACCESS_KEY_ID": "target"})
     monkeypatch.setattr(prepare_handler.s3, "presign_get", lambda *_: "get-url")
     monkeypatch.setattr(prepare_handler.s3, "presign_put", lambda *_args, **_kwargs: "put-url")
-    monkeypatch.setattr(prepare_handler.s3, "presign_create_put", lambda *_: "create-put-url")
     monkeypatch.setattr(prepare_handler, "shallow_clone", lambda *_args, **_kwargs: str(tmp_path))
     monkeypatch.setattr(prepare_handler, "cleanup_clone", lambda _: None)
     monkeypatch.setattr(prepare_handler, "get_github_token", lambda _: "github-token")
@@ -544,6 +532,58 @@ def test_prepare_report_without_infracost_setting_omits_api_key(monkeypatch, tmp
     }, object())
     fetch.assert_not_called()
     assert "INFRACOST_API_KEY" not in captured["secrets"]
+
+
+def _uploaded_keys(monkeypatch, tmp_path, action: str) -> list[str]:
+    """Run the prepare step of one apply or destroy folder. Return the keys it signs for upload."""
+    _prepare_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("LANE_MODE", action)
+    monkeypatch.setenv("ENGINE_CODEBUILD_STATE_MACHINE_ARN", "arn:codebuild")
+    keys: list[str] = []
+
+    def presign_put(_bucket, key, *_args, **_kwargs):
+        keys.append(key)
+        return "put-url"
+
+    monkeypatch.setattr(prepare_handler.s3, "presign_put", presign_put)
+    monkeypatch.setattr(prepare_handler.sops, "encrypt_file", lambda plain, _kms: plain)
+    monkeypatch.setattr(prepare_handler, "build_package", lambda *_: str(tmp_path / "package.zip"))
+    monkeypatch.setattr(prepare_handler.engine, "start_codebuild_execution", lambda *_: None)
+    monkeypatch.setattr(prepare_handler, "put_folder_submission", lambda **_: None)
+    monkeypatch.setattr(prepare_handler, "_notify_after_acceptance", lambda **_: {})
+    prepare_handler.handler({
+        "action": action, "run_id": "run", "folder": "infra/app", "budget": 900, "deadline_at": "2999-01-01T00:00:00Z", "attempt": 0,
+        "upstream_urls": {"tofu": "https://tofu", "tfsec": "https://tfsec", "infracost": "https://infracost"},
+        "folder_config": {"account_alias": "target", "tf_runtime": "tofu:1.10.6"}, "git_url": "https://github.com/org/repo.git",
+        "commit_hash": _FULL_SHA, "ssm_openci_tf_github_token": _CLONE_TOKEN, "repo_name": "org/repo",
+        "ssm_infracost_api_key": "",
+        "folder_pin": {
+            "account_id": "123456789012", "tf_runtime": "tofu:1.10.6", "source_run_id": "plan-run", "plan_sha256": "b" * 64,
+            "plan_artifact_name": "plan.tfplan" if action == "apply" else "destroy.plan.tfplan",
+        },
+        **_PREPARE_BINDING, **frozen_account_fields(poweruser_role_name="target-poweruser"),
+    }, object())
+    return keys
+
+
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+def test_apply_destroy_and_plan_show_links_match_the_uploaded_key(monkeypatch, tmp_path, action):
+    uploaded = _uploaded_keys(monkeypatch, tmp_path, action)
+    output = f"{action}.out"
+    body = mutation_terminal_comment(
+        action=action, folder="infra/app", account_id="123456789012", commit_hash=_FULL_SHA, succeeded=True,
+        pinned_plan_artifact="plan.tfplan", console_url=None, codebuild_url=None, codebuild_account_id=None,
+        plan_show_text=None, plan_show_pointer=None, run_id="run", repo_name="org/repo",
+        existing_names=frozenset({output}), tmp_bucket="tmp", region="us-east-1",
+    )
+    link = re.search(rf"\[{re.escape(output)}\]\(\S+&prefix=([^)\s]+)\)", body)
+    assert link is not None
+    # No comment links to plan-show.out today, so take the key such a link would use.
+    plan_show = _report_artifact_key(
+        repo_name="org/repo", run_id="run", folder="infra/app", storage_name="plan-show.out", action=action
+    )
+
+    assert [key for key in (unquote(link[1]), plan_show) if key not in uploaded] == []
 
 
 def _run_report_script(tmp_path: Path, *, tfsec_body: str | None = None, infracost: bool = False) -> subprocess.CompletedProcess[str]:
@@ -910,11 +950,11 @@ def test_drift_script_fails_when_an_artifact_upload_fails(tmp_path):
     completed = _run_drift_script(tmp_path, tofu_body=_TOFU_NO_DRIFT, failing_upload="https://upload/init")
     assert completed.returncode == 22, completed.stderr
     assert "Error: upload failed for init.out (exit 22)" in completed.stderr
-    assert completed.uploads == [
-        "https://upload/init",
-        "https://upload/validate",
-        "https://upload/plan",
+    assert sorted(completed.uploads) == [
         "https://upload/drift",
+        "https://upload/init",
+        "https://upload/plan",
+        "https://upload/validate",
     ]
 
 

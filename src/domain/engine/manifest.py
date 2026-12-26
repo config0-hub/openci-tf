@@ -28,11 +28,13 @@ from src.domain.engine.artifact_paths import (
     expected_plan_artifact_uris,
     manifest_key,
     pointer_type_for_action,
+    text_artifact_keys,
 )
 from src.domain.engine.checks import rules_pin
 from src.domain.engine.lifecycle import (
     conservative_api_expiry_iso,
     done_retention_days,
+    iso_z,
     package_retention_days,
     tmp_retention_days,
 )
@@ -78,15 +80,11 @@ def _strict_non_negative_int(value: object, *, label: str) -> int:
     return value
 
 
-def _iso_z(dt: datetime) -> str:
-    return dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
 def _generated_at_from_metadata(*timestamps: datetime | None) -> str:
     candidates = [ts for ts in timestamps if isinstance(ts, datetime)]
     if not candidates:
         raise ValueError("generated_at requires object metadata timestamps")
-    return _iso_z(max(candidates))
+    return iso_z(max(candidates))
 
 
 def _expiry_from_modified(last_modified: datetime, days: int) -> str:
@@ -268,18 +266,12 @@ def _folder_keys(
         resolved_pr_number = int(manifest["pr_number"])
     if resolved_pointer_type is None and isinstance(manifest.get("pointer_type"), str):
         resolved_pointer_type = str(manifest["pointer_type"])
-    if resolved_pr_number is not None and resolved_pointer_type is not None:
-        return build_folder_artifact_keys_for_run(
-            repo_name=str(manifest["repo_name"]),
-            run_id=str(manifest["run_id"]),
-            folder_path=str(manifest["folder"]),
-            pr_number=resolved_pr_number,
-            pointer_type=resolved_pointer_type,
-        )
-    return build_folder_artifact_keys(
+    return build_folder_artifact_keys_for_run(
         repo_name=str(manifest["repo_name"]),
         run_id=str(manifest["run_id"]),
         folder_path=str(manifest["folder"]),
+        pr_number=resolved_pr_number,
+        pointer_type=resolved_pointer_type,
     )
 
 
@@ -318,21 +310,7 @@ def _expected_entry_uri(
     done_bucket = str(manifest["done_bucket"])
     package_bucket = str(manifest["package_bucket"])
     keys = _folder_keys(manifest, pr_number=pr_number, pointer_type=pointer_type)
-    key_by_name = {
-        "checks.json": keys.checks_json,
-        "init.out": keys.init_out,
-        "validate.out": keys.validate_out,
-        "tf/plan.out": keys.plan_out,
-        "drift.json": keys.drift_json,
-        "tfsec.json": keys.tfsec_json,
-        "tfsec.output": keys.tfsec_output,
-        "infracost.json": keys.infracost_json,
-        "infracost.output": keys.infracost_output,
-        "destroy.plan.out": keys.destroy_plan_out,
-        "apply.out": f"{keys.prefix}apply.out",
-        "plan-show.out": f"{keys.prefix}plan-show.out",
-        "destroy.out": f"{keys.prefix}destroy.out",
-    }
+    key_by_name = text_artifact_keys(keys)
     if name in key_by_name:
         return f"s3://{tmp_bucket}/{key_by_name[name]}"
     if name == "done":
@@ -625,20 +603,7 @@ def _build_artifact_entries(
     pipeline_plan_focus: bool = False,
 ) -> None:
     """Append one validated manifest entry per expected per-action tmp artifact."""
-    key_by_name = {
-        "init.out": keys.init_out,
-        "validate.out": keys.validate_out,
-        "tf/plan.out": keys.plan_out,
-        "drift.json": keys.drift_json,
-        "tfsec.json": keys.tfsec_json,
-        "tfsec.output": keys.tfsec_output,
-        "infracost.json": keys.infracost_json,
-        "infracost.output": keys.infracost_output,
-        "destroy.plan.out": keys.destroy_plan_out,
-        "apply.out": f"{keys.prefix}apply.out",
-        "plan-show.out": f"{keys.prefix}plan-show.out",
-        "destroy.out": f"{keys.prefix}destroy.out",
-    }
+    key_by_name = text_artifact_keys(keys)
     for name in _artifact_names_for_action(action, pipeline_plan_focus=pipeline_plan_focus):
         key = key_by_name[name]
         uri = f"s3://{tmp_bucket}/{key}"
@@ -664,6 +629,36 @@ def _build_artifact_entries(
                 expires_at=_tmp_entry_expiry(meta, key),
             )
         )
+
+
+def _finish_manifest(
+    manifest: dict[str, Any],
+    *,
+    execution_id: str,
+    source_plan_run_id: str | None,
+    pr_number: int | None,
+    pointer_type: str | None,
+    pin: tuple[str, str] | None,
+    check_entry: dict[str, Any] | None,
+) -> None:
+    """Add the optional fields, then the digest over every field, and validate."""
+    if source_plan_run_id is not None:
+        manifest["source_plan_run_id"] = source_plan_run_id
+    if pr_number is not None:
+        manifest["pr_number"] = pr_number
+    if pointer_type is not None:
+        manifest["pointer_type"] = pointer_type
+    if pin is not None:
+        manifest["rules_commit"], manifest["rules_tree"] = pin
+    if check_entry is not None:
+        manifest["entries"].append(check_entry)
+    manifest["manifest_sha256"] = _canonical_manifest_digest(manifest)
+    validate_manifest_schema(
+        manifest,
+        execution_id=execution_id,
+        pr_number=pr_number,
+        pointer_type=pointer_type,
+    )
 
 
 def build_manifest(
@@ -898,9 +893,9 @@ def build_manifest(
     if generated_timestamps:
         generated_at = _generated_at_from_metadata(*generated_timestamps)
     elif isinstance(generated_at_source, datetime):
-        generated_at = _iso_z(generated_at_source)
+        generated_at = iso_z(generated_at_source)
     else:
-        generated_at = _iso_z(datetime.now(timezone.utc))
+        generated_at = iso_z(datetime.now(timezone.utc))
     manifest: dict[str, Any] = {
         "version": 1,
         "execution_id": execution_id,
@@ -929,27 +924,19 @@ def build_manifest(
         manifest["folder"] = folder
     if attempt is not None:
         manifest["attempt"] = attempt
-    if source_plan_run_id is not None:
-        manifest["source_plan_run_id"] = source_plan_run_id
-    if pr_number is not None:
-        manifest["pr_number"] = pr_number
-    if pointer_type is not None:
-        manifest["pointer_type"] = pointer_type
     if pipeline_plan_focus:
         manifest["pipeline_plan_focus"] = True
-    if pin is not None:
-        manifest["rules_commit"], manifest["rules_tree"] = pin
-    if check_entry is not None:
-        manifest["entries"].append(check_entry)
     bounded_failure = _bound_failure_reason(failure_reason)
     if bounded_failure:
         manifest["failure_reason"] = bounded_failure
-    manifest["manifest_sha256"] = _canonical_manifest_digest(manifest)
-    validate_manifest_schema(
+    _finish_manifest(
         manifest,
         execution_id=execution_id,
+        source_plan_run_id=source_plan_run_id,
         pr_number=pr_number,
         pointer_type=pointer_type,
+        pin=pin,
+        check_entry=check_entry,
     )
     encoded = json.dumps(manifest, separators=(",", ":"), sort_keys=True).encode("utf-8")
     if len(encoded) > MAX_MANIFEST_BYTES:
@@ -1008,22 +995,14 @@ def build_failure_manifest(
         "attempt": attempt,
         "failure_reason": _bound_failure_reason(failure_reason) or "execution failed",
     }
-    if source_plan_run_id is not None:
-        manifest["source_plan_run_id"] = source_plan_run_id
-    if pr_number is not None:
-        manifest["pr_number"] = pr_number
-    if pointer_type is not None:
-        manifest["pointer_type"] = pointer_type
-    if pin is not None:
-        manifest["rules_commit"], manifest["rules_tree"] = pin
-    if check_entry is not None:
-        manifest["entries"].append(check_entry)
-    manifest["manifest_sha256"] = _canonical_manifest_digest(manifest)
-    validate_manifest_schema(
+    _finish_manifest(
         manifest,
         execution_id=execution_id,
+        source_plan_run_id=source_plan_run_id,
         pr_number=pr_number,
         pointer_type=pointer_type,
+        pin=pin,
+        check_entry=check_entry,
     )
     return manifest
 

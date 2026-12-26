@@ -207,7 +207,11 @@ def test_deploy_and_target_recipes_read_enable_apply_from_ssm():
     justfile = _JUSTFILE.read_text(encoding="utf-8")
     deploy_section = justfile.split("deploy:", 1)[1].split("deploy-destroy:", 1)[0]
     assert "provision_legacy_executor_local" not in deploy_section
-    assert "enable_apply" in deploy_section
+    assert "./scripts/deploy_tfvars.sh" in deploy_section
+    deploy_script = (_REPO_ROOT / "scripts/deploy_tfvars.sh").read_text(encoding="utf-8")
+    assert "provision_legacy_executor_local" not in deploy_script
+    assert "get-or enable_apply false" in deploy_script
+    assert "enable_apply=${ENABLE_APPLY}" in deploy_script
     target_script = (_REPO_ROOT / "scripts/target_aws_role.sh").read_text(
         encoding="utf-8"
     )

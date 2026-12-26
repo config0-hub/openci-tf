@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 _RUNTIME_BINARIES = frozenset({"terraform", "tofu"})
 OPA_INSTALLER = ("opa", "1.23.2")
+SCAN_INSTALLERS = (("tfsec", "1.28.10"), ("infracost", "0.10.39"))
 _TOOL_BINARIES = frozenset({"tfsec", "infracost", "opa"})
 _SUPPORTED_BINARIES = _RUNTIME_BINARIES | _TOOL_BINARIES
 
@@ -32,11 +33,11 @@ PINNED_INSTALLERS: dict[tuple[str, str], PinnedInstaller] = {
         url="https://github.com/open-policy-agent/opa/releases/download/v1.23.2/opa_linux_amd64_static",
         sha256="287fd4055e516c612d6beaf04d29413cdea2c3bcbac57d8e0b385f83ec025c5b",
     ),
-    ("tfsec", "1.28.10"): PinnedInstaller(
+    SCAN_INSTALLERS[0]: PinnedInstaller(
         url="https://github.com/aquasecurity/tfsec/releases/download/v1.28.10/tfsec_1.28.10_linux_amd64.tar.gz",
         sha256="16601d830bf13590cf2e9537e48d1a9c33f87b2f715f46e359f93fc4457320bc",
     ),
-    ("infracost", "0.10.39"): PinnedInstaller(
+    SCAN_INSTALLERS[1]: PinnedInstaller(
         url="https://github.com/infracost/infracost/releases/download/v0.10.39/infracost-linux-amd64.tar.gz",
         sha256="4c23dc9de85bd16832a3ab9b2f5b48d24255af3df410ad8aab2609f4b2c47fc6",
     ),
@@ -51,8 +52,19 @@ def installer_key(binary: str, version: str) -> str:
     return f"{binary}:{version}"
 
 
-PINNED_SHA256 = {key: installer.sha256 for key, installer in PINNED_INSTALLERS.items()}
 PINNED_UPSTREAM_URLS = {installer_key(*key): installer.url for key, installer in PINNED_INSTALLERS.items()}
+
+
+def installers_for_run(
+    runtime: tuple[str, str], action: str, *, pipeline_plan_focus: bool = False, checked: bool = False
+) -> tuple[tuple[str, str], ...]:
+    """The installers of one folder run, in the order the script runs them."""
+    installers = (runtime,)
+    if checked:
+        installers += (OPA_INSTALLER,)
+    if action in {"plan", "report"} and not pipeline_plan_focus:
+        return (*installers, *SCAN_INSTALLERS)
+    return installers
 
 
 @dataclass(frozen=True)

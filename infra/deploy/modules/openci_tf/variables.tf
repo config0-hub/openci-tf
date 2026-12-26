@@ -11,12 +11,6 @@ variable "ecr_image_uri" {
   type        = string
 }
 
-variable "engine_init_lambda_name" {
-  description = "Function name of the engine init_job Lambda"
-  type        = string
-  default     = ""
-}
-
 variable "engine_init_lambda_arn" {
   description = "ARN of the engine init_job Lambda (for invoke permission)"
   type        = string

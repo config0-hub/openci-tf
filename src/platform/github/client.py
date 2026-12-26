@@ -4,8 +4,9 @@
 
 from __future__ import annotations
 
-import hashlib
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from typing import Any
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -63,6 +64,24 @@ class GitHubClient:
             self._token_login = login
         return self._token_login
 
+    def _pages(self, url: str) -> Iterator[list[dict]]:
+        """Yield the pages of a listing.
+
+        GitHub's ``Link`` header names a next page on every page but the last. The
+        length of a page proves nothing: a page can be short and not be the last.
+        """
+        page = 1
+        while True:
+            resp = self.session.get(url, params={"page": page, "per_page": 100})
+            resp.raise_for_status()
+            items = resp.json()
+            if not items:
+                return
+            yield items
+            if not resp.links.get("next"):
+                return
+            page += 1
+
     def create_comment(self, repo: str, pr_number: int, body: str) -> int:
         """Create a PR comment. Returns comment_id."""
         url = f"{GITHUB_API}/repos/{repo}/issues/{pr_number}/comments"
@@ -92,39 +111,6 @@ class GitHubClient:
         resp = self.session.delete(url)
         resp.raise_for_status()
 
-    def find_comment_by_tag(
-        self, repo: str, pr_number: int, tag: str
-    ) -> int | None:
-        """Search PR comments for one containing the search tag. Returns comment_id or None."""
-        url = f"{GITHUB_API}/repos/{repo}/issues/{pr_number}/comments"
-        page = 1
-        while True:
-            resp = self.session.get(url, params={"page": page, "per_page": 100})
-            resp.raise_for_status()
-            comments = resp.json()
-            if not comments:
-                break
-            for comment in comments:
-                if tag in comment.get("body", ""):
-                    return comment["id"]
-            page += 1
-        return None
-
-    def find_comments_by_tag(
-        self, repo: str, pr_number: int, tag: str
-    ) -> list[int]:
-        """Find all PR comments containing the search tag."""
-        return self.find_comment_ids_by_body_substring(repo, pr_number, tag)
-
-    def find_comment_ids_by_body_substring(
-        self, repo: str, pr_number: int, needle: str
-    ) -> list[int]:
-        """Find all PR comment ids whose body contains ``needle``."""
-        return [
-            comment_id
-            for comment_id, _login in self.find_comments_by_body_substring(repo, pr_number, needle)
-        ]
-
     def find_comments_by_body_substring(
         self, repo: str, pr_number: int, needle: str
     ) -> list[tuple[int, str]]:
@@ -142,61 +128,36 @@ class GitHubClient:
         """Find PR comment details for comments whose body contains ``needle``."""
         if not needle:
             return []
+        return [
+            comment
+            for comment in self._issue_comments(repo, pr_number)
+            if needle in comment["body"]
+        ]
+
+    def bot_comments(
+        self, repo: str, pr_number: int, matches: Callable[[str], bool]
+    ) -> list[dict[str, Any]]:
+        """Return the PR comments of the token owner whose body ``matches``, from one listing."""
+        bot_login = self.token_login()
+        return [
+            comment
+            for comment in self._issue_comments(repo, pr_number)
+            if comment["author_login"] == bot_login and matches(comment["body"])
+        ]
+
+    def _issue_comments(self, repo: str, pr_number: int) -> Iterator[dict[str, Any]]:
+        """Yield ``id``, ``author_login``, ``body`` and ``created_at`` of every PR comment."""
         url = f"{GITHUB_API}/repos/{repo}/issues/{pr_number}/comments"
-        matches: list[dict[str, str | int]] = []
-        page = 1
-        while True:
-            resp = self.session.get(url, params={"page": page, "per_page": 100})
-            resp.raise_for_status()
-            comments = resp.json()
-            if not comments:
-                break
+        for comments in self._pages(url):
             for comment in comments:
-                if needle in comment.get("body", ""):
-                    login = (comment.get("user") or {}).get("login")
-                    created_at = comment.get("created_at")
-                    matches.append(
-                        {
-                            "id": comment["id"],
-                            "author_login": login if isinstance(login, str) else "",
-                            "body": comment.get("body", ""),
-                            "created_at": created_at if isinstance(created_at, str) else "",
-                        }
-                    )
-            page += 1
-        return matches
-
-    def upsert_comment(
-        self, repo: str, pr_number: int, body: str, tag: str
-    ) -> int:
-        """Find existing comments by tag, collapse duplicates, update or create."""
-        matches = self.find_comments_by_tag(repo, pr_number, tag)
-        for comment_id in matches[1:]:
-            self.delete_comment(repo, comment_id)
-        if matches:
-            self.update_comment(repo, matches[0], body)
-            return matches[0]
-        return self.create_comment(repo, pr_number, body)
-
-    def delete_and_repost(
-        self, repo: str, pr_number: int, body: str, tag: str
-    ) -> int:
-        """Delete all existing comments matching tag, then post one new comment at bottom."""
-        for comment_id in self.find_comments_by_tag(repo, pr_number, tag):
-            self.delete_comment(repo, comment_id)
-        return self.create_comment(repo, pr_number, body)
-
-    def cleanup_comments(
-        self, repo: str, pr_number: int, tags: list[str]
-    ) -> int:
-        """Delete all comments matching any of the given tags. Returns count deleted."""
-        deleted = 0
-        for tag in tags:
-            comment_ids = self.find_comments_by_tag(repo, pr_number, tag)
-            for cid in comment_ids:
-                self.delete_comment(repo, cid)
-                deleted += 1
-        return deleted
+                login = (comment.get("user") or {}).get("login")
+                created_at = comment.get("created_at")
+                yield {
+                    "id": comment["id"],
+                    "author_login": login if isinstance(login, str) else "",
+                    "body": comment.get("body", ""),
+                    "created_at": created_at if isinstance(created_at, str) else "",
+                }
 
     def get_pr_changed_files(
         self,
@@ -212,20 +173,12 @@ class GitHubClient:
         """
         url = f"{GITHUB_API}/repos/{repo}/pulls/{pr_number}/files"
         files: list[dict] = []
-        page = 1
-        per_page = 100
-        while True:
-            resp = self.session.get(url, params={"page": page, "per_page": per_page})
-            resp.raise_for_status()
-            batch = resp.json()
-            if not batch:
-                break
+        for batch in self._pages(url):
             if max_files is not None and len(files) + len(batch) > max_files:
                 raise GitHubChangedFilesLimitExceeded(
                     f"pull request changed more than {max_files} files"
                 )
             files.extend(batch)
-            page += 1
         return files
 
     def get_pr_state(self, repo: str, pr_number: int) -> PullRequestState:
@@ -253,13 +206,7 @@ class GitHubClient:
         """Return True when at least one reviewer has APPROVED as their latest review."""
         url = f"{GITHUB_API}/repos/{repo}/pulls/{pr_number}/reviews"
         latest_by_user: dict[int, tuple[str, str]] = {}
-        page = 1
-        while True:
-            resp = self.session.get(url, params={"per_page": 100, "page": page})
-            resp.raise_for_status()
-            reviews = resp.json()
-            if not reviews:
-                break
+        for reviews in self._pages(url):
             for review in reviews:
                 user = review.get("user") or {}
                 user_id = user.get("id")
@@ -270,39 +217,76 @@ class GitHubClient:
                 previous = latest_by_user.get(user_id)
                 if previous is None or submitted_at >= previous[0]:
                     latest_by_user[user_id] = (submitted_at, state)
-            if len(reviews) < 100:
-                break
-            page += 1
         return any(state == "APPROVED" for _, state in latest_by_user.values())
 
 
-def get_pr_head_sha(pr_api_url: str, token: str) -> str:
-    """Fetch the head SHA for a pull request via GitHub API.
+def find_bot_comments(
+    client: GitHubClient,
+    repo: str,
+    pr_number: int,
+    *rules: tuple[str, Callable[[str], bool]],
+) -> list[dict[str, Any]]:
+    """Return the PR comments of the token owner that fit a rule, each comment once.
 
-    Args:
-        pr_api_url: Full GitHub API URL (e.g. https://api.github.com/repos/org/repo/pulls/123)
-        token: GitHub token for authentication
+    A rule is a text that the body must hold and a check that the body must pass. An
+    empty text finds nothing. The result has the matches of the first rule first, and
+    the matches of one rule in list order.
     """
-    resp = requests.get(
-        pr_api_url,
-        headers={
-            "Authorization": f"token {token}",
-            "Accept": "application/vnd.github.v3+json",
-        },
-        timeout=10,
-    )
-    resp.raise_for_status()
-    return resp.json()["head"]["sha"]
+
+    def fits(rule: tuple[str, Callable[[str], bool]], body: str) -> bool:
+        needle, check = rule
+        return bool(needle) and needle in body and check(body)
+
+    lookup = getattr(client, "bot_comments", None)
+    if callable(lookup):
+        candidates = lookup(
+            repo, pr_number, lambda body: any(fits(rule, body) for rule in rules)
+        )
+    else:
+        bot_login = client.token_login()
+        candidates = [
+            comment
+            for needle, _check in rules
+            for comment in _search_comments(client, repo, pr_number, needle)
+            if comment["author_login"] == bot_login
+        ]
+    found: dict[int, dict[str, Any]] = {}
+    for rule in rules:
+        for comment in candidates:
+            if not fits(rule, comment["body"]):
+                continue
+            if type(comment["id"]) is not int:
+                raise ValueError("GitHub comment search returned no integer id")
+            found.setdefault(comment["id"], comment)
+    return list(found.values())
+
+
+def _search_comments(
+    client: GitHubClient, repo: str, pr_number: int, needle: str
+) -> list[dict[str, Any]]:
+    """Search one text with a client that has no ``bot_comments``: only test fakes do this."""
+    detail_search = getattr(client, "find_comment_details_by_body_substring", None)
+    if callable(detail_search):
+        return list(detail_search(repo, pr_number, needle))
+    body_search = getattr(client, "find_comments_by_body_substring", None)
+    get_body = getattr(client, "get_comment_body", None)
+    if not callable(body_search) or not callable(get_body):
+        return []
+    return [
+        {"id": comment_id, "author_login": author_login, "body": get_body(repo, comment_id) or ""}
+        for comment_id, author_login in body_search(repo, pr_number, needle)
+    ]
+
 
 def get_pull_request(pr_api_url: str, token: str) -> dict:
     """Fetch one PR document for immutable SHA and fork checks."""
-    response = requests.get(pr_api_url, headers={"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}, timeout=10)
+    response = GitHubClient(token).session.get(pr_api_url, timeout=10)
     response.raise_for_status()
     return response.json()
 
 def get_collaborator_permission(repo: str, username: str, token: str) -> str:
     """Return GitHub's raw permission level; callers own the policy."""
-    response = requests.get(f"{GITHUB_API}/repos/{repo}/collaborators/{username}/permission", headers={"Authorization": f"token {token}", "Accept": "application/vnd.github.v3+json"}, timeout=10)
+    response = GitHubClient(token).session.get(f"{GITHUB_API}/repos/{repo}/collaborators/{username}/permission", timeout=10)
     if response.status_code == 404: return "none"
     response.raise_for_status()
     return str(response.json().get("permission", "none"))
@@ -311,10 +295,3 @@ def get_collaborator_permission(repo: str, username: str, token: str) -> str:
 def comment_url(repo: str, pr_number: int, comment_id: int) -> str:
     """Return a stable browser URL for a PR issue comment."""
     return f"https://github.com/{repo}/pull/{pr_number}#issuecomment-{comment_id}"
-
-
-def generate_search_tag(repo_name: str, pr_number: int, suffix: str = "") -> str:
-    """Generate a deterministic legacy search tag for PR comment migration."""
-    raw = f"{repo_name}{pr_number}{suffix}"
-    md5 = hashlib.md5(raw.encode()).hexdigest()
-    return f"openci-tf:::tag::{md5}"

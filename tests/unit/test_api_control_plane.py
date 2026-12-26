@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from botocore.exceptions import ClientError
 
 from src.domain.engine.manifest import BucketSet, ManifestBinding, build_manifest, validate_manifest_schema
 from src.domain.formatters.artifacts import folder_comment
@@ -21,8 +22,9 @@ from src.domain.run.folder_id import decode_folder_id, encode_folder_id
 from src.domain.run.request import RunRequestValidationError, parse_run_request
 from src.platform.aws import admin_registry
 from src.platform.aws.dynamo_codec import normalize_dynamo_item
-from src.platform.aws.run_registry import expire_ttl, is_expired
+from src.platform.aws.run_registry import RunRegistryQueryError, expire_ttl, is_expired
 from src.services.api import handler as api_handler
+from src.services.orchestration.start_run import OrchestrationError
 
 _FULL_SHA = "a" * 40
 _API_EVENT = {
@@ -611,6 +613,35 @@ def test_api_admin_routes_require_admin_read_class_before_io(route: str, monkeyp
 
 
 @pytest.mark.parametrize(
+    ("route", "reader", "cursor_error"),
+    [
+        ("GET /repos", "list_repo_registrations", admin_registry.AdminCursorError),
+        ("GET /accounts", "list_account_targets", admin_registry.AdminCursorError),
+        ("GET /locks", "list_active_locks", admin_registry.AdminCursorError),
+        ("GET /gates", "list_folder_gate_projections", RunRegistryQueryError),
+    ],
+)
+def test_api_admin_routes_refuse_a_bad_limit_and_a_bad_cursor(route, reader, cursor_error):
+    event = _admin_event(route)
+    with patch(f"src.services.api.handler.{reader}") as listing:
+        response = api_handler.handler({**event, "queryStringParameters": {"limit": "x"}}, None)
+        assert response["statusCode"] == 400
+        assert json.loads(response["body"]) == {"error": "limit must be an integer"}
+        listing.assert_not_called()
+
+        listing.side_effect = cursor_error("bad cursor")
+        response = api_handler.handler({**event, "queryStringParameters": {"cursor": "c"}}, None)
+        assert response["statusCode"] == 400
+        assert json.loads(response["body"]) == {"error": "bad cursor"}
+        listing.assert_called_once_with(limit=25, cursor="c")
+
+        # Any other error of the reader is not the caller's fault.
+        listing.side_effect = ValueError("bad row")
+        with pytest.raises(ValueError, match="bad row"):
+            api_handler.handler(event, None)
+
+
+@pytest.mark.parametrize(
     "route",
     [
         "HEAD /repos",
@@ -769,6 +800,42 @@ def test_api_create_run_accepts_pipeline_without_folder_mode():
     assert request.pipeline == "data/primary"
 
 
+@pytest.mark.parametrize(
+    ("cause", "logged"),
+    [
+        (
+            ClientError(
+                {"Error": {"Code": "StateMachineDoesNotExist", "Message": "no such machine"}},
+                "StartExecution",
+            ),
+            "StateMachineDoesNotExist",
+        ),
+        (None, "orchestration text"),
+    ],
+    ids=["with-cause", "without-cause"],
+)
+def test_api_start_failure_logs_its_cause(monkeypatch, caplog, cause, logged):
+    def failing_start(_request):
+        raise OrchestrationError("orchestration text") from cause
+
+    monkeypatch.setattr(api_handler, "start_run_from_request", failing_start)
+    body = {
+        "trigger_id": "trigger-1",
+        "commit_hash": _FULL_SHA,
+        "action": "plan",
+        "pipeline": "data/primary",
+        "idempotency_key": "idem-key-12345678",
+    }
+    response = api_handler.handler({**_API_EVENT, "body": json.dumps(body)}, None)
+    assert response["statusCode"] == 502
+    answer = json.loads(response["body"])
+    assert answer == {"error": "orchestration failed", "request_id": answer["request_id"]}
+    [warning] = [record for record in caplog.records if record.levelname == "WARNING"]
+    # In the message, because the log formatter drops a field it does not know.
+    assert answer["request_id"] in warning.getMessage()
+    assert logged in warning.getMessage()
+
+
 def test_api_create_run_rejects_pipeline_with_non_pipeline_folder_mode():
     body = {
         "trigger_id": "trigger-1",
@@ -822,7 +889,7 @@ def test_outer_state_machine_propagates_run_id():
 
 def test_outer_state_machine_concurrency_is_configurable():
     source = Path("infra/deploy/modules/openci_tf/step_function.tf").read_text(encoding="utf-8")
-    assert source.count("MaxConcurrency = var.run_folder_max_concurrency") == 2
+    assert source.count("MaxConcurrency = var.run_folder_max_concurrency") == 1
 
 
 def test_api_gateway_routes_use_aws_iam_authorizer():

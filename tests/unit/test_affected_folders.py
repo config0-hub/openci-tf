@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for changed-folder resolution."""
 
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -97,9 +98,15 @@ def test_changed_files_limit_fails_loud():
 
 
 class _Response:
-    def __init__(self, payload: list[dict[str, str]], error: Exception | None = None):
+    def __init__(
+        self,
+        payload: list[dict[str, str]],
+        error: Exception | None = None,
+        links: dict[str, dict[str, str]] | None = None,
+    ):
         self.payload = payload
         self.error = error
+        self.links = links or {}
 
     def raise_for_status(self) -> None:
         if self.error:
@@ -130,7 +137,10 @@ def _client_with_session(session: _Session) -> GitHubClient:
 def test_changed_files_pagination_fails_boundedly_at_cap():
     session = _Session(
         [
-            _Response([{"filename": "a.tf"}, {"filename": "b.tf"}]),
+            _Response(
+                [{"filename": "a.tf"}, {"filename": "b.tf"}],
+                links={"next": {"url": "https://api.github.test/files?page=2"}},
+            ),
             _Response([{"filename": "c.tf"}]),
         ]
     )
@@ -149,25 +159,23 @@ def test_changed_files_pagination_preserves_http_failures():
         client.get_pr_changed_files("org/repo", 7, max_files=2)
 
 
-def test_all_flag_discovers_all_configured_folders(monkeypatch):
+def _configured(*folders: str) -> Any:
+    """Stand in for ConfiguredFolders, in the order in which the walk found the folders."""
+    return SimpleNamespace(paths={folder: folder for folder in folders})
+
+
+def test_all_flag_discovers_all_configured_folders():
     from src.services.resolve.validate_and_resolve import _selected_folders
 
-    discovered = ["infra/a", "infra/b", "infra/c"]
-    monkeypatch.setattr(
-        "src.services.resolve.validate_and_resolve.discover_folders",
-        lambda _root: discovered,
-    )
+    configured = _configured("infra/c", "infra/a", "infra/b")
     event = {"all_flag": True, "webhook_info": {}}
-    assert _selected_folders(event, "/clone", "token", "a" * 40) == discovered
+    assert _selected_folders(event, configured, "token", "a" * 40) == ["infra/a", "infra/b", "infra/c"]
 
 
 def test_affected_flag_resolves_only_changed_folders(monkeypatch):
     from src.services.resolve.validate_and_resolve import _selected_folders
 
-    monkeypatch.setattr(
-        "src.services.resolve.validate_and_resolve.discover_folders",
-        lambda _root: ["infra/a", "infra/b", "infra/c"],
-    )
+    configured = _configured("infra/a", "infra/b", "infra/c")
     monkeypatch.setattr(
         "src.services.resolve.validate_and_resolve._changed_files_for_pinned_pr",
         lambda *_: [{"filename": "infra/b/main.tf", "status": "modified"}],
@@ -176,4 +184,4 @@ def test_affected_flag_resolves_only_changed_folders(monkeypatch):
         "affected_flag": True,
         "webhook_info": {"repo_name": "org/repo", "pr_number": 7},
     }
-    assert _selected_folders(event, "/clone", "token", "a" * 40) == ["infra/b"]
+    assert _selected_folders(event, configured, "token", "a" * 40) == ["infra/b"]

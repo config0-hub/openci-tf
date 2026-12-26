@@ -5,7 +5,10 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from typing import Any
 
 import boto3
@@ -46,6 +49,10 @@ _ARTIFACT_CONTENT_TYPES: dict[str, str] = {
 }
 
 
+class ObjectTooLargeError(ValueError):
+    """The object is longer than the reader allows."""
+
+
 def _content_type_for_key(key: str) -> str:
     name = key.rsplit("/", 1)[-1]
     if name in _ARTIFACT_CONTENT_TYPES:
@@ -69,6 +76,7 @@ def _decode_checksum_sha256(value: Any) -> str | None:
     return None
 
 
+@lru_cache(maxsize=1)
 def s3_client():
     """Return an S3 client that retries throttling with the shared policy."""
     return boto3.client("s3", config=_S3_RETRY_CONFIG)
@@ -102,6 +110,7 @@ _PRESIGN_CONFIG = Config(
 )
 
 
+@lru_cache(maxsize=1)
 def _presign_client():
     return boto3.client("s3", config=_PRESIGN_CONFIG)
 
@@ -119,41 +128,94 @@ def presign_put(bucket: str, key: str, expires_in: int, *, content_type: str | N
     )
 
 
-def presign_create_put(bucket: str, key: str, expires_in: int, *, content_type: str | None = None) -> str:
-    """Presign a create-only S3 PUT; callers must send ``If-None-Match: *``."""
-    ctype = content_type or _content_type_for_key(key)
-    return _presign_client().generate_presigned_url(
-        "put_object",
-        Params={"Bucket": bucket, "Key": key, "ContentType": ctype, "IfNoneMatch": "*"},
-        ExpiresIn=expires_in,
-    )
-
-
 def upload_file(path: str, bucket: str, key: str, *, content_type: str | None = None) -> None:
-    """Upload a local file to S3, optionally setting an explicit ContentType."""
+    """Upload a local file. With ``content_type``, in one PUT that stores the file's SHA-256.
+
+    ``client.upload_file`` cannot store it: it sends a large file in parts, and S3
+    then keeps a checksum of the part checksums, not of the file.
+    """
     client = s3_client()
     if content_type:
-        client.upload_file(path, bucket, key, ExtraArgs={"ContentType": content_type})
+        with open(path, "rb") as body:
+            digest = hashlib.file_digest(body, "sha256").digest()
+            body.seek(0)
+            client.put_object(
+                Bucket=bucket,
+                Key=key,
+                Body=body,
+                ContentType=content_type,
+                ChecksumSHA256=base64.b64encode(digest).decode("ascii"),
+            )
     else:
         client.upload_file(path, bucket, key)
 
 
-def get_object_bytes(bucket: str, key: str, max_bytes: int) -> bytes | None:
-    """Read bounded object bytes. Returns None when the object is absent."""
+def put_text(*, bucket: str, key: str, body: bytes, if_match: str | None = None) -> None:
+    """Write a text object. With ``if_match``, only over the version with that ETag."""
+    params: dict[str, Any] = {
+        "Bucket": bucket,
+        "Key": key,
+        "Body": body,
+        "ContentType": "text/plain",
+    }
+    if if_match is not None:
+        params["IfMatch"] = if_match
+    s3_client().put_object(**params)
+
+
+def _media_type(content_type: str | None) -> str:
+    return (content_type or "application/octet-stream").split(";", 1)[0]
+
+
+def read_bounded(
+    bucket: str,
+    key: str,
+    max_bytes: int,
+    *,
+    label: str,
+    allowed_content_types: frozenset[str] | None = None,
+) -> tuple[bytes, dict[str, Any]] | None:
+    """Read one object of at most ``max_bytes``. Returns (body, meta) or None if absent.
+
+    The size and the content type are checked before the body is read. ``label``
+    names the kind of object in the size error.
+    """
+    too_large = f"{label} exceeds {max_bytes} bytes"
+    if label != "artifact":  # that error has never named its object
+        too_large += f": s3://{bucket}/{key}"
     client = s3_client()
     try:
-        head = client.head_object(Bucket=bucket, Key=key, ChecksumMode="ENABLED")
-        if head["ContentLength"] > max_bytes:
-            raise ValueError(f"object exceeds {max_bytes} bytes: s3://{bucket}/{key}")
         response = client.get_object(Bucket=bucket, Key=key)
-        body = response["Body"].read(max_bytes + 1)
-        if len(body) > max_bytes:
-            raise ValueError(f"object exceeds {max_bytes} bytes: s3://{bucket}/{key}")
-        return body
+        content_length = int(response["ContentLength"])
+        content_type = response.get("ContentType")
+        stream = response["Body"]
+        try:
+            if content_length > max_bytes:
+                raise ObjectTooLargeError(too_large)
+            if allowed_content_types is not None and _media_type(content_type) not in allowed_content_types:
+                raise ValueError(f"{label} content type is not allowed")
+            body = stream.read(max_bytes + 1)
+            if len(body) > max_bytes:
+                raise ObjectTooLargeError(too_large)
+        except ValueError:
+            stream.close()
+            raise
     except ClientError as error:
         if error.response["Error"]["Code"] in {"404", "NoSuchKey"}:
             return None
         raise
+    return body, {
+        "version_id": response.get("VersionId"),
+        "last_modified": response.get("LastModified"),
+        "content_type": content_type,
+        "content_length": content_length,
+    }
+
+
+def get_object_bytes(bucket: str, key: str, max_bytes: int) -> bytes | None:
+    """Read bounded object bytes. Returns None when the object is absent."""
+    stored = read_bounded(bucket, key, max_bytes, label="object")
+    return None if stored is None else stored[0]
 
 
 def put_json_create_only(bucket: str, key: str, payload: dict[str, Any]) -> str:
@@ -184,7 +246,12 @@ def get_bounded_json_with_meta(
     key: str,
     max_bytes: int,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """Download bounded JSON from S3 with object metadata. Returns (payload, meta)."""
+    """Download bounded JSON from S3 with object metadata. Returns (payload, meta).
+
+    The done-marker probe reads through here and looks for expired credentials in
+    the error text. A failed HEAD has no error body and a failed GET has one, so
+    without the HEAD the probe would take another route.
+    """
     client = s3_client()
     try:
         head = client.head_object(Bucket=bucket, Key=key, ChecksumMode="ENABLED")
@@ -194,16 +261,11 @@ def get_bounded_json_with_meta(
         raise
     content_length = int(head["ContentLength"])
     if content_length > max_bytes:
-        raise ValueError(f"JSON object exceeds {max_bytes} bytes: s3://{bucket}/{key}")
-    try:
-        response = client.get_object(Bucket=bucket, Key=key)
-        body = response["Body"].read(max_bytes + 1)
-    except ClientError as error:
-        if error.response["Error"]["Code"] in {"404", "NoSuchKey"}:
-            return None, None
-        raise
-    if len(body) > max_bytes:
-        raise ValueError(f"JSON object exceeds {max_bytes} bytes: s3://{bucket}/{key}")
+        raise ObjectTooLargeError(f"JSON object exceeds {max_bytes} bytes: s3://{bucket}/{key}")
+    stored = read_bounded(bucket, key, max_bytes, label="JSON object")
+    if stored is None:
+        return None, None
+    body, meta = stored
     if len(body) > content_length:
         raise ValueError(f"JSON object exceeds declared content length: s3://{bucket}/{key}")
     try:
@@ -212,83 +274,33 @@ def get_bounded_json_with_meta(
         raise ValueError(f"malformed JSON object: s3://{bucket}/{key}") from error
     if not isinstance(payload, dict):
         raise TypeError("JSON object must be an object")
-    meta = {
-        "version_id": response.get("VersionId"),
-        "last_modified": response["LastModified"],
-        "content_type": response.get("ContentType", "application/json"),
+    return payload, {
+        **meta,
+        "content_type": meta["content_type"] or "application/json",
         "content_length": content_length,
     }
-    return payload, meta
-
-
-def get_json_with_meta(bucket: str, key: str) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """Download JSON from S3 with object metadata. Returns (payload, meta)."""
-    client = s3_client()
-    try:
-        resp = client.get_object(Bucket=bucket, Key=key)
-        payload = json.loads(resp["Body"].read().decode("utf-8"))
-        meta = {
-            "version_id": resp.get("VersionId"),
-            "last_modified": resp["LastModified"],
-            "content_type": resp.get("ContentType", "application/json"),
-        }
-        return payload, meta
-    except ClientError as e:
-        if e.response["Error"]["Code"] == "NoSuchKey":
-            return None, None
-        raise
 
 
 def get_bounded_json(bucket: str, key: str, max_bytes: int) -> dict[str, Any] | None:
     """Download a bounded JSON sidecar. Returns None if absent."""
-    client = s3_client()
-    try:
-        head = client.head_object(Bucket=bucket, Key=key, ChecksumMode="ENABLED")
-        if head["ContentLength"] > max_bytes:
-            raise ValueError(f"JSON sidecar exceeds {max_bytes} bytes: s3://{bucket}/{key}")
-        response = client.get_object(Bucket=bucket, Key=key)
-        body = response["Body"].read(max_bytes + 1)
-        if len(body) > max_bytes:
-            raise ValueError(f"JSON sidecar exceeds {max_bytes} bytes: s3://{bucket}/{key}")
-        payload = json.loads(body.decode("utf-8"))
-        if not isinstance(payload, dict):
-            raise TypeError("JSON sidecar must be an object")
-        return payload
-    except ClientError as e:
-        if e.response["Error"]["Code"] in {"404", "NoSuchKey"}:
-            return None
-        raise
-
-
-def copy_object(*, bucket: str, source_key: str, dest_key: str) -> None:
-    """Copy one object within the same bucket."""
-    client = s3_client()
-    client.copy_object(
-        Bucket=bucket,
-        Key=dest_key,
-        CopySource={"Bucket": bucket, "Key": source_key},
-    )
+    stored = read_bounded(bucket, key, max_bytes, label="JSON sidecar")
+    if stored is None:
+        return None
+    payload = json.loads(stored[0].decode("utf-8"))
+    if not isinstance(payload, dict):
+        raise TypeError("JSON sidecar must be an object")
+    return payload
 
 
 def get_bounded_text(bucket: str, key: str, max_bytes: int, allowed_content_types: frozenset[str]) -> tuple[str, str] | None:
     """Fetch exactly one bounded text object. Returns (content_type, body) or None."""
-    client = s3_client()
-    try:
-        head = client.head_object(Bucket=bucket, Key=key, ChecksumMode="ENABLED")
-        if head["ContentLength"] > max_bytes:
-            raise ValueError(f"artifact exceeds {max_bytes} bytes")
-        content_type = head.get("ContentType", "application/octet-stream").split(";", 1)[0]
-        if content_type not in allowed_content_types:
-            raise ValueError("artifact content type is not allowed")
-        response = client.get_object(Bucket=bucket, Key=key)
-        body = response["Body"].read(max_bytes + 1)
-        if len(body) > max_bytes:
-            raise ValueError(f"artifact exceeds {max_bytes} bytes")
-        return content_type, body.decode("utf-8", errors="replace")
-    except ClientError as error:
-        if error.response["Error"]["Code"] in {"404", "NoSuchKey"}:
-            return None
-        raise
+    stored = read_bounded(
+        bucket, key, max_bytes, label="artifact", allowed_content_types=allowed_content_types
+    )
+    if stored is None:
+        return None
+    body, meta = stored
+    return _media_type(meta["content_type"]), body.decode("utf-8", errors="replace")
 
 
 def list_execution_prefixes(bucket: str, prefix: str, *, max_scan: int) -> tuple[str, ...]:
@@ -311,28 +323,37 @@ def list_execution_prefixes(bucket: str, prefix: str, *, max_scan: int) -> tuple
     raise ValueError("PR execution history exceeds plan lookup budget")
 
 
-def list_text_prefix(bucket: str, prefix: str, max_bytes: int, allowed_content_types: frozenset[str]) -> dict[str, str]:
+def list_text_prefix(
+    bucket: str,
+    prefix: str,
+    max_bytes: int,
+    allowed_content_types: frozenset[str],
+    read_names: frozenset[str] | None = None,
+) -> dict[str, str]:
     """Read approved, bounded text artifacts beneath one execution prefix.
 
     The caller receives a bounded rejection marker rather than an untrusted body.
+    With ``read_names``, any other object is listed with "" and is not downloaded.
     """
     client = s3_client()
-    response = client.list_objects_v2(Bucket=bucket, Prefix=prefix)
-    artifacts: dict[str, str] = {}
-    for item in response.get("Contents", []):
+
+    def read_text(item: dict[str, Any]) -> str:
         key, size = item["Key"], item["Size"]
-        name = key.removeprefix(prefix)
         if size > max_bytes:
-            artifacts[name] = "[artifact rejected: exceeds size limit]"
-            continue
+            return "[artifact rejected: exceeds size limit]"
+        if read_names is not None and key.removeprefix(prefix) not in read_names:
+            return ""
         response = client.get_object(Bucket=bucket, Key=key)
         content_type = response.get("ContentType", "application/octet-stream").split(";", 1)[0]
         if content_type not in allowed_content_types:
-            artifacts[name] = "[artifact rejected: unsupported content type]"
-            continue
+            return "[artifact rejected: unsupported content type]"
         body = response["Body"].read(max_bytes + 1)
         if len(body) > max_bytes:
-            artifacts[name] = "[artifact rejected: exceeds size limit]"
-            continue
-        artifacts[name] = body.decode("utf-8", errors="replace")
-    return artifacts
+            return "[artifact rejected: exceeds size limit]"
+        return body.decode("utf-8", errors="replace")
+
+    items = client.list_objects_v2(Bucket=bucket, Prefix=prefix).get("Contents", [])
+    names = [item["Key"].removeprefix(prefix) for item in items]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        # map gives the texts in listing order, and raises the first error in that order.
+        return dict(zip(names, pool.map(read_text, items)))

@@ -3,6 +3,8 @@
 """Create apply/destroy intent tokens from webhook or API ingress."""
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from subprocess import TimeoutExpired
@@ -10,7 +12,8 @@ from typing import Any
 
 from src.core.errors import ConfigResolutionError, ConfigValidationError
 from src.core.models import FolderConfig, RepoSettings
-from src.domain.config.outer_state import discover_folders, resolve_outer_state
+from src.domain.config.folder_discovery import ConfiguredFolders
+from src.domain.config.outer_state import resolve_outer_state
 from src.domain.config.pipeline import (
     Pipeline,
     canonical_pipeline_sha256,
@@ -22,7 +25,6 @@ from src.domain.intent.gates import evaluate_intent_gates, folders_for_pipeline_
 from src.domain.intent.models import IntentGateFailure
 from src.domain.intent.plan_lookup import CheckedPlans, load_checked_plans
 from src.platform.aws.dynamo import get_repo_settings
-from src.platform.aws.ssm import get_github_token
 from src.platform.git.clone import cleanup_clone, resolve_rules, shallow_clone
 from src.platform.git.origin import validate_clone_source
 from src.platform.github.client import GitHubClient
@@ -37,27 +39,31 @@ class IntentCreationError(RuntimeError):
     pass
 
 
-class _GitHubApprovalClient:
-    def __init__(self, token: str) -> None:
-        self._client = GitHubClient(token)
-
-    def pr_has_approved_review(self, repo: str, pr_number: int) -> bool:
-        return self._client.pr_has_approved_review(repo, pr_number)
+@contextmanager
+def _intent_clone(settings: RepoSettings, commit_hash: str, token: str) -> Iterator[str]:
+    """Clone the repository at one commit and remove the clone afterwards."""
+    validated_url = validate_clone_source(settings.git_url, settings.repo_name)
+    clone_dir = shallow_clone(validated_url, repo_name=settings.repo_name, commit_hash=commit_hash, token=token)
+    try:
+        yield clone_dir
+    finally:
+        cleanup_clone(clone_dir)
 
 
 def _folder_configs_for_intent(
     *,
     settings: RepoSettings,
     commit_hash: str,
+    token: str,
     folders: list[str],
 ) -> dict[str, FolderConfig]:
-    token = get_github_token(settings.ssm_openci_tf_github_token)
-    validated_url = validate_clone_source(settings.git_url, settings.repo_name)
-    clone_dir = shallow_clone(validated_url, repo_name=settings.repo_name, commit_hash=commit_hash, token=token)
-    try:
-        return _folder_configs_from_clone(clone_dir, settings=settings, folders=folders)
-    finally:
-        cleanup_clone(clone_dir)
+    with _intent_clone(settings, commit_hash, token) as clone_dir:
+        return _folder_configs_from_clone(
+            clone_dir,
+            settings=settings,
+            folders=folders,
+            configured=ConfiguredFolders(Path(clone_dir)),
+        )
 
 
 def _folder_configs_from_clone(
@@ -65,12 +71,15 @@ def _folder_configs_from_clone(
     *,
     settings: RepoSettings,
     folders: list[str],
+    configured: ConfiguredFolders,
 ) -> dict[str, FolderConfig]:
-    configured = discover_folders(Path(clone_dir))
-    missing = [folder for folder in folders if folder not in configured]
+    paths = configured.paths
+    missing = [folder for folder in folders if folder not in paths]
     if missing:
         raise IntentCreationError(f"unknown folder: {', '.join(missing)}")
-    resolved = resolve_outer_state(clone_dir, folders, settings.upstream_urls, "plan")
+    resolved = resolve_outer_state(
+        clone_dir, folders, settings.upstream_urls, "plan", configured=configured
+    )
     raw_configs = resolved["folder_configs"]
     return {folder: FolderConfig(**raw) for folder, raw in raw_configs.items()}
 
@@ -79,14 +88,13 @@ def _pipeline_for_intent(
     *,
     settings: RepoSettings,
     commit_hash: str,
+    token: str,
     pipeline_name: str,
 ) -> tuple[Pipeline, dict[str, FolderConfig], str]:
-    token = get_github_token(settings.ssm_openci_tf_github_token)
-    validated_url = validate_clone_source(settings.git_url, settings.repo_name)
-    clone_dir = shallow_clone(validated_url, repo_name=settings.repo_name, commit_hash=commit_hash, token=token)
-    try:
+    with _intent_clone(settings, commit_hash, token) as clone_dir:
+        configured = ConfiguredFolders(Path(clone_dir))
         try:
-            pipeline = load_pipeline(Path(clone_dir), pipeline_name)
+            pipeline = load_pipeline(Path(clone_dir), pipeline_name, configured=configured)
         except (ConfigResolutionError, ConfigValidationError) as error:
             raise IntentCreationError(str(error)) from error
         folders = [folder for step in pipeline.steps for folder in step.folders]
@@ -94,17 +102,17 @@ def _pipeline_for_intent(
             clone_dir,
             settings=settings,
             folders=folders,
+            configured=configured,
         )
         return pipeline, folder_configs, canonical_pipeline_sha256(pipeline)
-    finally:
-        cleanup_clone(clone_dir)
 
 
 def _create_pipeline_mutation_intent(
     *,
     action: str,
     settings: RepoSettings,
-    approval_token: str,
+    token: str,
+    approval_client: GitHubClient,
     checked_plans: CheckedPlans | None,
     pipeline_name: str,
     checkpoint_index: int,
@@ -112,7 +120,6 @@ def _create_pipeline_mutation_intent(
     commit_hash: str,
     requested_comment_id: int | None = None,
     requested_comment_body: str | None = None,
-    source_plan_run_id: str | None = None,
 ) -> tuple[IntentGateFailure | None, dict[str, Any] | None]:
     if action not in {"apply", "destroy"}:
         return IntentGateFailure(f"unsupported pipeline mutation action: {action}"), None
@@ -122,6 +129,7 @@ def _create_pipeline_mutation_intent(
     pipeline, folder_configs, pipeline_hash = _pipeline_for_intent(
         settings=settings,
         commit_hash=commit_hash,
+        token=token,
         pipeline_name=pipeline_name,
     )
     total_checkpoints = checkpoint_count(pipeline)
@@ -194,7 +202,7 @@ def _create_pipeline_mutation_intent(
         settings=settings,
         pr_number=pr_number,
         commit_hash=commit_hash,
-        approval_client=_GitHubApprovalClient(approval_token),
+        approval_client=approval_client,
     )
     if not all_gates.ok:
         return all_gates.failures[0] if all_gates.failures else IntentGateFailure("intent gate failed"), None
@@ -209,9 +217,8 @@ def _create_pipeline_mutation_intent(
         settings=settings,
         pr_number=pr_number,
         commit_hash=commit_hash,
-        approval_client=_GitHubApprovalClient(approval_token),
+        approval_client=approval_client,
         prior_checkpoint_completed_at=prior_checkpoint_completed_at,
-        source_plan_run_id=source_plan_run_id,
     )
     if not checkpoint_gates.ok or checkpoint_gates.record is None:
         return (
@@ -246,10 +253,11 @@ def create_intent(
     pipeline_step: int | None = None,
     requested_comment_id: int | None = None,
     requested_comment_body: str | None = None,
-    source_plan_run_id: str | None = None,
+    github: Callable[[str], tuple[str, GitHubClient]],
 ) -> tuple[IntentGateFailure | None, dict[str, Any] | None]:
+    """Check the gates and store an intent. ``github`` maps a token path to the token and its client."""
     settings = get_repo_settings(trigger_id, with_webhook_secret=False)
-    token = get_github_token(settings.ssm_openci_tf_github_token)
+    token, approval_client = github(settings.ssm_openci_tf_github_token)
     try:
         _, tree = resolve_rules(settings.git_url, repo_name=settings.repo_name, token=token)
         checked_plans = load_checked_plans(
@@ -261,7 +269,8 @@ def create_intent(
         return _create_pipeline_mutation_intent(
             action=action,
             settings=settings,
-            approval_token=token,
+            token=token,
+            approval_client=approval_client,
             checked_plans=checked_plans,
             pipeline_name=pipeline,
             checkpoint_index=1 if pipeline_step is None else pipeline_step,
@@ -269,9 +278,10 @@ def create_intent(
             commit_hash=commit_hash,
             requested_comment_id=requested_comment_id,
             requested_comment_body=requested_comment_body,
-            source_plan_run_id=source_plan_run_id,
         )
-    folder_configs = _folder_configs_for_intent(settings=settings, commit_hash=commit_hash, folders=folders)
+    folder_configs = _folder_configs_for_intent(
+        settings=settings, commit_hash=commit_hash, token=token, folders=folders
+    )
     result = evaluate_intent_gates(
         checked_plans=checked_plans,
         action=action,
@@ -280,7 +290,7 @@ def create_intent(
         settings=settings,
         pr_number=pr_number,
         commit_hash=commit_hash,
-        approval_client=_GitHubApprovalClient(token),
+        approval_client=approval_client,
     )
     if not result.ok or result.record is None:
         return result.failures[0] if result.failures else IntentGateFailure("intent gate failed"), None

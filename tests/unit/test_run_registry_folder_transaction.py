@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src.core.terminal_evidence import MAX_TERMINAL_EVIDENCE_TEXT_CHARS
 from src.platform.aws.dynamo_transactions import transact_write_items
 from src.platform.aws.run_registry.keys import (
     folder_attempt_sk,
@@ -72,6 +73,70 @@ def test_checks_follow_the_winning_attempt_and_clear_on_replacement(table, trans
         assert update["Update"]["ExpressionAttributeValues"].get(":checks") == result
         assert ":attempt > #attempt" in update["Update"]["ConditionExpression"]
         assert ("REMOVE #checks" in update["Update"]["UpdateExpression"]) == (result is None)
+
+
+@patch("src.platform.aws.run_registry._shared.transact_write_items")
+@patch("src.platform.aws.run_registry._shared._table")
+def test_summary_row_keeps_the_bounded_redacted_error(table, transact):
+    table.return_value.name = "registry"
+    put_folder_attempt(
+        run_id="run",
+        folder="infra/a",
+        account_id="123456789012",
+        execution_id="exec-0",
+        attempt=0,
+        status="failed",
+        outcome={
+            "succeeded": False,
+            "error": "init failed: password=hunter2 " + "x" * 1000,
+            "credential_expired": True,
+        },
+    )
+    put, update = transact.call_args.kwargs["transact_items"]
+    summary = update["Update"]
+    stored = summary["ExpressionAttributeValues"][":outcome"]
+    assert set(stored) == {"error"}
+    assert stored["error"].startswith("init failed: password=*** xxx")
+    assert "hunter2" not in stored["error"]
+    assert len(stored["error"]) <= MAX_TERMINAL_EVIDENCE_TEXT_CHARS
+    assert stored["error"] == put["Put"]["Item"]["outcome"]["error"]
+    assert "#outcome = :outcome" in summary["UpdateExpression"]
+    assert summary["ExpressionAttributeNames"]["#outcome"] == "outcome"
+
+
+@patch("src.platform.aws.run_registry._shared.transact_write_items")
+@patch("src.platform.aws.run_registry._shared._table")
+def test_a_later_attempt_clears_the_old_error(table, transact):
+    table.return_value.name = "registry"
+    checks = [{"kind": "opa", "name": "tags", "status": "pass", "message": "ok", "rules_commit": "d" * 40}]
+    attempts = (
+        ("failed", {"succeeded": False, "error": "token expired"}, None, " REMOVE #checks"),
+        ("succeeded", {"succeeded": True}, None, " REMOVE #checks, #outcome"),
+        ("succeeded", {"succeeded": True}, checks, " REMOVE #outcome"),
+        ("failed", None, checks, " REMOVE #outcome"),
+        ("failed", {"succeeded": False, "error": "denied"}, checks, ""),
+    )
+    for attempt, (status, outcome, result, removed) in enumerate(attempts):
+        put_folder_attempt(
+            run_id="run",
+            folder="infra/a",
+            account_id="123456789012",
+            execution_id=f"exec-{attempt}",
+            attempt=attempt,
+            status=status,
+            outcome=outcome,
+            checks=result,
+        )
+        summary = transact.call_args.kwargs["transact_items"][1]["Update"]
+        expression = summary["UpdateExpression"]
+        _, clause, names = expression.partition(" REMOVE ")
+        assert clause + names == removed
+        error = (outcome or {}).get("error")
+        assert summary["ExpressionAttributeValues"].get(":outcome") == (
+            {"error": error} if error else None
+        )
+        assert ("#outcome = :outcome" in expression) == bool(error)
+        assert ":attempt > #attempt" in summary["ConditionExpression"]
 
 
 def test_put_folder_attempt_rejects_out_of_bounds_step_index():

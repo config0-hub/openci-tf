@@ -118,7 +118,7 @@ Expected behavior:
 - Comments identify the account context needed to open AWS console links.
 - Registry rows, manifest paths, and PR comments agree on execution ID.
 
-## US-07 — Plan a pipeline in ordered steps
+## US-07 — Plan all folders of a pipeline together
 
 | | |
 |---|---|
@@ -129,10 +129,11 @@ Expected behavior:
 
 Expected behavior:
 
-- The outer execution runs pipeline steps in order.
-- A later step does not start until the prior step succeeds.
+- The outer execution starts all pipeline folders together, one execution per folder.
+- The comment and the step numbers keep the pipeline order.
 - Folder registry rows include a 1-based `step_index`.
-- If a step fails, later steps are shown as not run.
+- If a folder fails, the other folders finish and show their own results, and the run
+  ends as failed.
 
 ## US-08 — Apply a pipeline one confirmed step at a time
 

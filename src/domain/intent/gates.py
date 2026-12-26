@@ -45,11 +45,6 @@ def folders_for_pipeline_mutation_gate(
     return all_folders[checkpoint_index - 1 :]
 
 
-def folders_for_pipeline_apply_gate(pipeline: Pipeline, pipeline_step: int) -> list[str]:
-    """Backward-compatible alias for preliminary pipeline gate folder selection."""
-    return folders_for_pipeline_mutation_gate(pipeline, pipeline_step, reverse=False)
-
-
 def _folder_config_allows(action: str, config: FolderConfig) -> bool:
     if action == "apply":
         return config.apply.allow is True
@@ -81,11 +76,11 @@ def evaluate_intent_gates(
     approval_client: _ApprovalClient | None = None,
     now: int | None = None,
     prior_checkpoint_completed_at: int | None = None,
-    source_plan_run_id: str | None = None,
     checked_plans: CheckedPlans | None = None,
 ) -> IntentGateResult:
     """Run the ask-if tree for apply/destroy step 1."""
     failures: list[IntentGateFailure] = []
+    account_by_alias: dict[str, AccountAlias] = {}
     account_by_folder: dict[str, AccountAlias] = {}
 
     for folder in folders:
@@ -93,16 +88,19 @@ def evaluate_intent_gates(
         if config is None:
             failures.append(IntentGateFailure(f"folder {folder!r} has no .openci_tf/config.yaml", folder=folder))
             continue
-        try:
-            account = load_account_alias(config.account_alias)
-        except ConfigValidationError as exc:
-            failures.append(
-                IntentGateFailure(
-                    f"account alias {config.account_alias!r} is invalid or not registered: {exc}",
-                    folder=folder,
+        account = account_by_alias.get(config.account_alias)
+        if account is None:
+            try:
+                account = load_account_alias(config.account_alias)
+            except ConfigValidationError as exc:
+                failures.append(
+                    IntentGateFailure(
+                        f"account alias {config.account_alias!r} is invalid or not registered: {exc}",
+                        folder=folder,
+                    )
                 )
-            )
-            continue
+                continue
+            account_by_alias[config.account_alias] = account
         account_by_folder[folder] = account
         if not account.enable_apply:
             failures.append(
@@ -161,14 +159,6 @@ def evaluate_intent_gates(
             failures.append(
                 IntentGateFailure(
                     "plan record is missing a valid creation timestamp",
-                    folder=folder,
-                )
-            )
-            continue
-        if source_plan_run_id is not None and plan_run_id != source_plan_run_id:
-            failures.append(
-                IntentGateFailure(
-                    "plan does not match the pinned checkpoint plan",
                     folder=folder,
                 )
             )

@@ -8,40 +8,37 @@ from collections.abc import Callable
 
 import requests
 
-from src.platform.github.client import GitHubClient
+from src.platform.github.client import GitHubClient, find_bot_comments
 
 
 def delete_acknowledged_command_comment(
     client: GitHubClient,
     repo: str,
     comment_id: int | None,
-) -> list[str]:
+) -> None:
     """Delete one user command comment after a bot replacement comment is posted."""
     if not isinstance(comment_id, int):
-        return []
+        return
     try:
         client.delete_comment(repo, comment_id)
     except requests.HTTPError as error:
         if error.response is not None and error.response.status_code == 404:
-            return []
+            return
         raise
-    return []
 
 
 def delete_acknowledged_command_comments(
     client: GitHubClient,
     repo: str,
     comment_ids: list[int | None],
-) -> list[str]:
+) -> None:
     """Delete multiple acknowledged command comments; raises on non-404 failures."""
-    warnings: list[str] = []
     seen: set[int] = set()
     for comment_id in comment_ids:
         if not isinstance(comment_id, int) or comment_id in seen:
             continue
         seen.add(comment_id)
-        warnings.extend(delete_acknowledged_command_comment(client, repo, comment_id))
-    return warnings
+        delete_acknowledged_command_comment(client, repo, comment_id)
 
 
 def delete_stale_confirm_token_comments(
@@ -52,7 +49,7 @@ def delete_stale_confirm_token_comments(
     *,
     exclude_comment_ids: set[int] | None = None,
     should_delete_body: Callable[[str], bool] | None = None,
-) -> list[str]:
+) -> None:
     """Delete structurally identified intent comments for a one-time token.
 
     A bot-authored result, audit, or terminal comment is not deleted merely
@@ -60,25 +57,15 @@ def delete_stale_confirm_token_comments(
     failures raise.
     """
     if not isinstance(token, str) or not token.strip():
-        return []
+        return
     if should_delete_body is None:
         raise ValueError("stale confirm token cleanup requires a structural body predicate")
     excluded = exclude_comment_ids or set()
     needle = f"confirm {token.strip()}"
-    bot_login = client.token_login()
-    warnings: list[str] = []
-    for comment in client.find_comment_details_by_body_substring(repo, pr_number, needle):
-        comment_id = comment["id"]
-        author_login = comment["author_login"]
-        body = comment["body"]
-        if not isinstance(comment_id, int) or comment_id in excluded:
+    for comment in find_bot_comments(client, repo, pr_number, (needle, should_delete_body)):
+        if comment["id"] in excluded:
             continue
-        if author_login != bot_login or not isinstance(body, str):
-            continue
-        if not should_delete_body(body):
-            continue
-        warnings.extend(delete_acknowledged_command_comment(client, repo, comment_id))
-    return warnings
+        delete_acknowledged_command_comment(client, repo, comment["id"])
 
 
 def defer_command_comment_cleanup(action: str) -> bool:

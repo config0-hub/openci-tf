@@ -13,12 +13,12 @@ import re
 from dataclasses import dataclass
 
 from src.domain.engine.invocation_id import assert_execution_id_bounds
+from src.domain.engine.outer_execution_id import validate_outer_run_id
 
 OPENCI_TF_PREFIX = "openci-tf"
 MANIFEST_KEY_SUFFIX = "manifest.json"
 _RUN_ID = re.compile(r"^[\w+=,.@-]+$")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
-_S3_URI = re.compile(r"^s3://([^/]+)/(.+)$")
 
 
 @dataclass(frozen=True)
@@ -133,53 +133,8 @@ def manifest_key(
 def build_folder_artifact_keys(
     *, repo_name: str, run_id: str, folder_path: str
 ) -> FolderArtifactKeys:
-    prefix = folder_artifact_prefix(
+    return build_folder_artifact_keys_for_run(
         repo_name=repo_name, run_id=run_id, folder_path=folder_path
-    )
-    return FolderArtifactKeys(
-        prefix=prefix,
-        checks_json=f"{prefix}checks.json",
-        init_out=f"{prefix}init.out",
-        validate_out=f"{prefix}validate.out",
-        plan_out=f"{prefix}tf/plan.out",
-        drift_json=f"{prefix}drift.json",
-        tfsec_json=f"{prefix}tfsec.json",
-        tfsec_output=f"{prefix}tfsec.output",
-        infracost_json=f"{prefix}infracost.json",
-        infracost_output=f"{prefix}infracost.output",
-        manifest_json=f"{prefix}manifest.json",
-        plan_tfplan=f"{prefix}tf/plan.tfplan",
-        plan_sha256=f"{prefix}tf/plan.tfplan.sha256",
-        plan_metadata=f"{prefix}tf/plan-metadata.json",
-        destroy_plan_out=f"{prefix}destroy.plan.out",
-        destroy_plan_tfplan=f"{prefix}tf/destroy.plan.tfplan",
-        destroy_plan_sha256=f"{prefix}tf/destroy.plan.tfplan.sha256",
-        destroy_plan_metadata=f"{prefix}tf/destroy-plan-metadata.json",
-    )
-
-
-def build_plan_artifact_keys(
-    *, repo_name: str, run_id: str, folder_path: str
-) -> PlanArtifactKeys:
-    keys = build_folder_artifact_keys(
-        repo_name=repo_name, run_id=run_id, folder_path=folder_path
-    )
-    return PlanArtifactKeys(
-        plan=keys.plan_tfplan, checksum=keys.plan_sha256, metadata=keys.plan_metadata
-    )
-
-
-def build_destroy_plan_artifact_keys(
-    *, repo_name: str, run_id: str, folder_path: str
-) -> DestroyPlanArtifactKeys:
-    keys = build_folder_artifact_keys(
-        repo_name=repo_name, run_id=run_id, folder_path=folder_path
-    )
-    return DestroyPlanArtifactKeys(
-        plan=keys.destroy_plan_tfplan,
-        checksum=keys.destroy_plan_sha256,
-        metadata=keys.destroy_plan_metadata,
-        plan_out=keys.destroy_plan_out,
     )
 
 
@@ -192,28 +147,18 @@ def expected_destroy_plan_artifact_uris(
     pr_number: int | None = None,
     pointer_type: str | None = None,
 ) -> DestroyPlanArtifactKeys:
-    if pr_number is not None and pointer_type is not None:
-        folder_keys = build_folder_artifact_keys_for_run(
-            repo_name=repo_name,
-            run_id=run_id,
-            folder_path=folder_path,
-            pr_number=pr_number,
-            pointer_type=pointer_type,
-        )
-        return DestroyPlanArtifactKeys(
-            plan=f"s3://{bucket}/{folder_keys.destroy_plan_tfplan}",
-            checksum=f"s3://{bucket}/{folder_keys.destroy_plan_sha256}",
-            metadata=f"s3://{bucket}/{folder_keys.destroy_plan_metadata}",
-            plan_out=f"s3://{bucket}/{folder_keys.destroy_plan_out}",
-        )
-    keys = build_destroy_plan_artifact_keys(
-        repo_name=repo_name, run_id=run_id, folder_path=folder_path
+    keys = build_folder_artifact_keys_for_run(
+        repo_name=repo_name,
+        run_id=run_id,
+        folder_path=folder_path,
+        pr_number=pr_number,
+        pointer_type=pointer_type,
     )
     return DestroyPlanArtifactKeys(
-        plan=f"s3://{bucket}/{keys.plan}",
-        checksum=f"s3://{bucket}/{keys.checksum}",
-        metadata=f"s3://{bucket}/{keys.metadata}",
-        plan_out=f"s3://{bucket}/{keys.plan_out}",
+        plan=f"s3://{bucket}/{keys.destroy_plan_tfplan}",
+        checksum=f"s3://{bucket}/{keys.destroy_plan_sha256}",
+        metadata=f"s3://{bucket}/{keys.destroy_plan_metadata}",
+        plan_out=f"s3://{bucket}/{keys.destroy_plan_out}",
     )
 
 
@@ -226,40 +171,56 @@ def expected_plan_artifact_uris(
     pr_number: int | None = None,
     pointer_type: str | None = None,
 ) -> PlanArtifactKeys:
-    if pr_number is not None and pointer_type is not None:
-        folder_keys = build_folder_artifact_keys_for_run(
-            repo_name=repo_name,
-            run_id=run_id,
-            folder_path=folder_path,
-            pr_number=pr_number,
-            pointer_type=pointer_type,
-        )
-        return PlanArtifactKeys(
-            plan=f"s3://{bucket}/{folder_keys.plan_tfplan}",
-            checksum=f"s3://{bucket}/{folder_keys.plan_sha256}",
-            metadata=f"s3://{bucket}/{folder_keys.plan_metadata}",
-        )
-    keys = build_plan_artifact_keys(
-        repo_name=repo_name, run_id=run_id, folder_path=folder_path
+    keys = build_folder_artifact_keys_for_run(
+        repo_name=repo_name,
+        run_id=run_id,
+        folder_path=folder_path,
+        pr_number=pr_number,
+        pointer_type=pointer_type,
     )
     return PlanArtifactKeys(
-        plan=f"s3://{bucket}/{keys.plan}",
-        checksum=f"s3://{bucket}/{keys.checksum}",
-        metadata=f"s3://{bucket}/{keys.metadata}",
+        plan=f"s3://{bucket}/{keys.plan_tfplan}",
+        checksum=f"s3://{bucket}/{keys.plan_sha256}",
+        metadata=f"s3://{bucket}/{keys.plan_metadata}",
     )
+
+
+def text_artifact_keys(keys: FolderArtifactKeys) -> dict[str, str]:
+    """Return the object key of each text artifact, by artifact name."""
+    return {
+        "checks.json": keys.checks_json,
+        "init.out": keys.init_out,
+        "validate.out": keys.validate_out,
+        "tf/plan.out": keys.plan_out,
+        "destroy.plan.out": keys.destroy_plan_out,
+        "apply.out": f"{keys.prefix}apply.out",
+        "destroy.out": f"{keys.prefix}destroy.out",
+        "plan-show.out": f"{keys.prefix}plan-show.out",
+        "drift.json": keys.drift_json,
+        "tfsec.json": keys.tfsec_json,
+        "tfsec.output": keys.tfsec_output,
+        "infracost.json": keys.infracost_json,
+        "infracost.output": keys.infracost_output,
+    }
+
+
+def artifact_names(action: str, *, pipeline_plan_focus: bool = False, checked: bool = False) -> tuple[str, ...]:
+    """The files ``upload_artifacts`` in the folder script uploads. The handler presigns the same list."""
+    evidence = ("checks.json",) if checked else ()
+    if action == "plan_destroy":
+        return (*evidence, "init.out", "validate.out", "destroy.plan.out")
+    if action == "apply":
+        return ("init.out", "validate.out", "plan-show.out", "apply.out")
+    if action == "destroy":
+        return ("init.out", "validate.out", "plan-show.out", "destroy.out")
+    names = (*evidence, "init.out", "validate.out", "tf/plan.out", "drift.json")
+    if action in {"plan", "report"} and not pipeline_plan_focus:
+        return (*names, "tfsec.json", "tfsec.output", "infracost.json", "infracost.output")
+    return names
 
 
 def artifact_env_suffix(relative_name: str) -> str:
     return re.sub(r"[^A-Z0-9_]", "_", relative_name.upper())
-
-
-def run_scoped_plan_pointer(*, repo_name: str, run_id: str, folder_path: str) -> str:
-    return artifact_key(
-        repo_name=repo_name,
-        run_id=run_id,
-        folder_path=folder_path,
-        relative_name="tf/plan.tfplan",
-    )
 
 
 _MANAGED_POINTER_TYPES = frozenset(
@@ -324,8 +285,6 @@ def execution_artifact_prefix(
     folder_path: str,
 ) -> str:
     """Return immutable execution artifact prefix ending with /."""
-    from src.domain.engine.outer_execution_id import validate_outer_run_id
-
     prefix = pr_executions_prefix(repo_name, pr_number)
     run = validate_outer_run_id(execution_id)
     folder = _validate_literal_segment(folder_path, label="folder_path")
@@ -334,8 +293,6 @@ def execution_artifact_prefix(
 
 
 def serialize_execution_pointer(execution_id: str) -> bytes:
-    from src.domain.engine.outer_execution_id import validate_outer_run_id
-
     run = validate_outer_run_id(execution_id)
     return f"EXECUTION_ID={run}\n".encode("utf-8")
 
@@ -350,8 +307,6 @@ def parse_execution_pointer(body: str) -> str:
     match = _POINTER_LINE.fullmatch(body if body.endswith("\n") else f"{body}\n")
     if match is None:
         raise ValueError("pointer body must be exactly EXECUTION_ID=<id>")
-    from src.domain.engine.outer_execution_id import validate_outer_run_id
-
     return validate_outer_run_id(match.group("execution_id"))
 
 
@@ -411,49 +366,4 @@ def build_folder_artifact_keys_for_run(
         destroy_plan_tfplan=f"{prefix}tf/destroy.plan.tfplan",
         destroy_plan_sha256=f"{prefix}tf/destroy.plan.tfplan.sha256",
         destroy_plan_metadata=f"{prefix}tf/destroy-plan-metadata.json",
-    )
-
-
-def manifest_tmp_copy_keys(
-    manifest: dict,
-    *,
-    tmp_bucket: str,
-    folder_prefix: str,
-) -> tuple[str, ...]:
-    """Return distinct tmp-bucket keys from manifest entries under folder_prefix."""
-    entries = manifest.get("entries")
-    if not isinstance(entries, list):
-        return ()
-    keys: list[str] = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        uri = entry.get("s3_uri")
-        if not isinstance(uri, str):
-            continue
-        match = _S3_URI.fullmatch(uri)
-        if match is None or match.group(1) != tmp_bucket:
-            continue
-        key = match.group(2)
-        if key.startswith(folder_prefix):
-            keys.append(key)
-    return tuple(sorted(set(keys)))
-
-
-def existing_manifest_tmp_copy_keys(
-    manifest: dict,
-    *,
-    tmp_bucket: str,
-    folder_prefix: str,
-    object_exists,
-) -> tuple[str, ...]:
-    """Return manifest tmp keys that are present in the bucket."""
-    return tuple(
-        key
-        for key in manifest_tmp_copy_keys(
-            manifest,
-            tmp_bucket=tmp_bucket,
-            folder_prefix=folder_prefix,
-        )
-        if object_exists(tmp_bucket, key) is not None
     )

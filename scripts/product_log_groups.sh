@@ -4,7 +4,7 @@ product_log_group_names() {
   local p="$1"
   local hub_lambdas=(
     trigger-stepf parse-command validate-and-resolve render-pr api
-    intent-create intent-confirm finalize-run console
+    intent-create intent-confirm finalize-run wake console
   )
   local engine_lambdas=(init-job worker finalizer)
   local run_folder_handlers=(
@@ -29,4 +29,25 @@ product_log_group_names() {
   printf '/aws/vendedlogs/states/%s\n' "$p"
   printf '/aws/vendedlogs/states/%s-apply\n' "$p"
   printf '/aws/vendedlogs/states/%s-destroy\n' "$p"
+}
+
+# Print the names above that exist in the account, one per line. Fails when a
+# list call fails. The prefixes also match other groups, so names must be equal.
+existing_product_log_group_names() {
+  local p="$1" prefix page name listed=$'\n'
+
+  for prefix in "/aws/lambda/${p}-" "/aws/codebuild/${p}-worker" "/aws/vendedlogs/states/${p}"; do
+    if ! page="$(aws logs describe-log-groups --log-group-name-prefix "$prefix" \
+      --query 'logGroups[].logGroupName' --output text)"; then
+      echo "ERROR: could not list log groups under ${prefix}" >&2
+      return 1
+    fi
+    page=${page//$'\t'/$'\n'}
+    listed+="${page}"$'\n'
+  done
+  while IFS= read -r name; do
+    if [[ "$listed" == *$'\n'"$name"$'\n'* ]]; then
+      printf '%s\n' "$name"
+    fi
+  done < <(product_log_group_names "$p")
 }

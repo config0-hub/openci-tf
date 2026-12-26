@@ -65,7 +65,7 @@ def _terraform_eval_locals(locals_hcl: str, expression: str) -> dict[str, Any]:
             text=True,
         )
         proc = subprocess.run(
-            ["tofu", "console"],
+            ["tofu", "console", "-lock=false"],
             cwd=temp_dir,
             input=f"jsonencode({expression})\n",
             check=True,

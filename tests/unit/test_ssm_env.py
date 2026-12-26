@@ -191,7 +191,6 @@ def test_prepare_handler_fetches_hub_ssm_before_target_assumption(monkeypatch, t
     monkeypatch.setattr(prepare_handler.boto3, "Session", lambda: SimpleNamespace(get_credentials=lambda: None))
     monkeypatch.setattr(prepare_handler.s3, "presign_get", lambda *args: f"get://{args[1]}")
     monkeypatch.setattr(prepare_handler.s3, "presign_put", lambda *args, **_kwargs: f"put://{args[1]}")
-    monkeypatch.setattr(prepare_handler.s3, "presign_create_put", lambda *args: f"create-put://{args[1]}")
     monkeypatch.setattr(prepare_handler.sts, "assume_role", lambda *_, **__: order.append("assume") or {"AWS_ACCESS_KEY_ID": "target"})
     monkeypatch.setattr(prepare_handler, "get_github_token", lambda _: "clone-token")
     monkeypatch.setattr(prepare_handler, "shallow_clone", lambda *_args, **_kwargs: str(tmp_path))
@@ -250,7 +249,6 @@ def test_prepare_handler_rejects_target_credentials_overwriting_ssm_env(monkeypa
     monkeypatch.setattr(prepare_handler.boto3, "Session", lambda: SimpleNamespace(get_credentials=lambda: None))
     monkeypatch.setattr(prepare_handler.s3, "presign_get", lambda *args: f"get://{args[1]}")
     monkeypatch.setattr(prepare_handler.s3, "presign_put", lambda *args, **_kwargs: f"put://{args[1]}")
-    monkeypatch.setattr(prepare_handler.s3, "presign_create_put", lambda *args: f"create-put://{args[1]}")
     monkeypatch.setattr(
         prepare_handler.sts,
         "assume_role",
@@ -289,7 +287,6 @@ def test_prepare_handler_rejects_infracost_key_from_ssm_env(monkeypatch, tmp_pat
     monkeypatch.setattr(prepare_handler.boto3, "Session", lambda: SimpleNamespace(get_credentials=lambda: None))
     monkeypatch.setattr(prepare_handler.s3, "presign_get", lambda *args: f"get://{args[1]}")
     monkeypatch.setattr(prepare_handler.s3, "presign_put", lambda *args, **_kwargs: f"put://{args[1]}")
-    monkeypatch.setattr(prepare_handler.s3, "presign_create_put", lambda *args: f"create-put://{args[1]}")
     monkeypatch.setattr(prepare_handler.sts, "assume_role", lambda *_, **__: {"AWS_ACCESS_KEY_ID": "target"})
     monkeypatch.setattr(prepare_handler, "get_github_token", lambda _: "clone-token")
     monkeypatch.setattr(
@@ -376,3 +373,60 @@ def test_prepare_and_submit_still_wipes_plaintext_with_ssm_env(tmp_path):
         submit=lambda payload: calls.append("submit"),
     )
     assert not Path(calls[0]).exists()
+
+
+def _file_writing_adapters(tmp_path):
+    """Return the two files of one package and adapters that really write them."""
+    encrypted = tmp_path / "secrets.json.enc"
+    archive = tmp_path / "archive.zip"
+
+    def encrypt(_plain):
+        encrypted.write_text("encrypted")
+        return str(encrypted)
+
+    def package(_encrypted):
+        archive.write_bytes(b"zip")
+        return str(archive)
+
+    return encrypted, archive, {"encrypt": encrypt, "package": package}
+
+
+def test_prepare_removes_archive_and_encrypted_file_after_success(tmp_path):
+    encrypted, archive, adapters = _file_writing_adapters(tmp_path)
+    present_at_upload = []
+
+    prepare_and_submit(
+        payload={"trigger_id": "run"},
+        secrets={"GITHUB_TOKEN": _SENTINEL},
+        upload=lambda _archive: present_at_upload.append(
+            (encrypted.exists(), archive.exists())
+        ),
+        submit=lambda _payload: None,
+        **adapters,
+    )
+
+    assert present_at_upload == [(True, True)]
+    assert not encrypted.exists()
+    assert not archive.exists()
+
+
+def test_prepare_removes_them_after_a_failed_upload(tmp_path):
+    encrypted, archive, adapters = _file_writing_adapters(tmp_path)
+    present_at_upload = []
+
+    def upload(_archive):
+        present_at_upload.append((encrypted.exists(), archive.exists()))
+        raise RuntimeError("upload")
+
+    with pytest.raises(RuntimeError, match="upload"):
+        prepare_and_submit(
+            payload={"trigger_id": "run"},
+            secrets={"GITHUB_TOKEN": _SENTINEL},
+            upload=upload,
+            submit=lambda _payload: None,
+            **adapters,
+        )
+
+    assert present_at_upload == [(True, True)]
+    assert not encrypted.exists()
+    assert not archive.exists()

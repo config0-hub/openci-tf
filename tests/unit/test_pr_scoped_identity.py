@@ -332,10 +332,6 @@ def test_pr_plan_collect_to_apply_presign_uses_scoped_plan_key(monkeypatch):
             committed_manifest if key.endswith("manifest.json") else None
         ),
     )
-    monkeypatch.setattr(
-        "src.domain.intent.plan_lookup.head_object",
-        head_without_drift,
-    )
 
     def lookup_object_bytes(_bucket: str, key: str, max_bytes: int) -> bytes | None:
         if key.endswith("plan.env"):

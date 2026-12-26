@@ -18,7 +18,6 @@ _PLAN_SECTION_MARKER = "### Plan"
 _ARTIFACT_SECTION_MARKER = "### Download and execution artifacts"
 _REPORT_ARTIFACTS_MARKER = "> <summary>Artifacts</summary>"
 _REPORT_PLAN_MARKER = "> <details>\n> <summary>Plan"
-_CI_DETAILS_MARKER = "\n## CI Details"
 
 
 def _count_code_fences(text: str) -> int:

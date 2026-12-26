@@ -121,13 +121,6 @@ def _successful_pipeline_checkpoint_metadata(event: dict[str, Any]) -> dict[str,
     }
 
 
-def _successful_pipeline_apply_metadata(event: dict[str, Any]) -> dict[str, Any] | None:
-    metadata = _successful_pipeline_checkpoint_metadata(event)
-    if metadata is None or metadata.get("action") != "apply":
-        return None
-    return metadata
-
-
 def _update_run_registry(
     event: dict[str, Any],
     outcomes: list[dict[str, Any]],

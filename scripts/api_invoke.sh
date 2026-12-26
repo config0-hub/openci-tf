@@ -13,6 +13,7 @@ import json, os, sys
 import botocore.session
 from botocore.auth import SigV4Auth
 from botocore.awsrequest import AWSRequest
+import urllib.error
 import urllib.request
 
 method, url, region, body = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
@@ -24,6 +25,10 @@ prepared = request.prepare()
 req = urllib.request.Request(prepared.url, data=prepared.body, method=method)
 for key, value in prepared.headers.items():
     req.add_header(key, value)
-with urllib.request.urlopen(req) as response:
-    sys.stdout.write(response.read().decode())
+try:
+    with urllib.request.urlopen(req) as response:
+        sys.stdout.write(response.read().decode())
+except urllib.error.HTTPError as error:
+    sys.stderr.write(f"HTTP {error.code}: {error.read().decode()}\n")
+    sys.exit(1)
 PY

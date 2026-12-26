@@ -39,23 +39,21 @@ def _state(*, action: str = "plan", attempt: int = 0) -> dict:
 def test_bookkeeping_persists_evidence_before_returning_resubmit(monkeypatch):
     calls: list[str] = []
     captured_manifest: dict = {}
+    build_failure = write_failure_manifest.build_failure
 
-    def write_manifest(event: dict, _context: object) -> dict:
+    def build(
+        event: dict, execution_started_at: object
+    ) -> write_failure_manifest.FailureRecord:
         calls.append("manifest")
         captured_manifest.update(event)
-        return {
-            "exec_id": "run.infra.0",
-            "registry_outcome": {
-                "succeeded": False,
-                "credential_expired": True,
-                "error": "credential expired before retry",
-            },
-        }
+        return build_failure(event, execution_started_at)
 
     def persist(**_kwargs: object) -> None:
         calls.append("registry")
 
-    monkeypatch.setattr(persist_retry_attempt.write_failure_manifest, "handler", write_manifest)
+    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
+    monkeypatch.setenv("DONE_BUCKET_NAME", "done")
+    monkeypatch.setattr(write_failure_manifest, "build_failure", build)
     monkeypatch.setattr(persist_retry_attempt, "put_folder_attempt", persist)
 
     resubmit = persist_retry_attempt.handler(
@@ -67,7 +65,6 @@ def test_bookkeeping_persists_evidence_before_returning_resubmit(monkeypatch):
     )
 
     assert calls == ["manifest", "registry"]
-    assert captured_manifest["registry_only"] is True
     assert captured_manifest["credential_expired"] is True
     assert resubmit["attempt"] == 1
     assert resubmit["submitted_at"] == "2026-01-01T00:00:00Z"

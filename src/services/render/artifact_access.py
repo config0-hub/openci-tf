@@ -155,22 +155,7 @@ def _publish_report_all_pointer(
     bucket = os.environ.get("TMP_BUCKET_NAME", "")
     if not bucket:
         return
-    from src.platform.aws.s3 import get_object_bytes, head_object
-
-    def put_text(
-        *, bucket: str, key: str, body: bytes, if_match: str | None = None
-    ) -> None:
-        import boto3
-
-        params: dict[str, object] = {
-            "Bucket": bucket,
-            "Key": key,
-            "Body": body,
-            "ContentType": "text/plain",
-        }
-        if if_match is not None:
-            params["IfMatch"] = if_match
-        boto3.client("s3").put_object(**params)
+    from src.platform.aws.s3 import get_object_bytes, head_object, put_text
 
     publish_execution_pointer(
         bucket=bucket,
@@ -212,5 +197,7 @@ def _fetch_source_plan_text(
             pr_number=pr_number,
             pointer_type=pointer_type,
         )
-        body = get_object_bytes(bucket, f"{scoped_prefix}{plan_key}", MAX_ARTIFACT_BYTES)
+        scoped_key = f"{scoped_prefix}{plan_key}"
+        if scoped_key != key:
+            body = get_object_bytes(bucket, scoped_key, MAX_ARTIFACT_BYTES)
     return body.decode("utf-8", errors="replace") if body else None

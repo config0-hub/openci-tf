@@ -311,6 +311,20 @@ def test_just_account_set_apply_forwards_positional_arguments_safely(tmp_path):
     assert not marker.exists(), result.stdout + result.stderr
 
 
+def test_just_account_set_apply_uses_install_region(tmp_path, monkeypatch):
+    (tmp_path / "justfile").write_text(_JUSTFILE.read_text())
+    (tmp_path / "scripts").mkdir()
+    setter = tmp_path / "scripts/account_set_apply.sh"
+    setter.write_text('#!/bin/bash\necho "$@"\n')
+    setter.chmod(0o755)
+    monkeypatch.setenv("AWS_REGION", "eu-west-2")
+    result = subprocess.run(
+        ["just", "account-set-apply", "hub", "true"], cwd=tmp_path,
+        text=True, capture_output=True, check=True,
+    )
+    assert result.stdout.strip() == "--alias hub --enable-apply true --region eu-west-2"
+
+
 def test_justfile_lists_account_set_apply_recipe():
     text = _JUSTFILE.read_text()
     assert "account-set-apply" in text

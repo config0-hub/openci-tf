@@ -19,7 +19,6 @@ from src.domain.formatters.command_audit import (
     format_command_audit_comment,
     format_commands_run_marker,
     parse_audit_rows,
-    parse_command_timestamp,
     unsupported_command_help_comment,
 )
 from src.platform.aws import audit_lock
@@ -157,10 +156,6 @@ def test_append_audit_row_keeps_only_newest_rows():
     assert len(body) < 65_536 // 2
 
 
-def test_parse_command_timestamp_inverts_format():
-    assert parse_command_timestamp("2026-08-18 10:03 UTC") == _WHEN
-
-
 def test_append_audit_row_fails_loud_on_malformed_existing_row():
     body = _append(None, "tf report", delivery_id="guid-1")
     malformed = body.replace("| `tf report` | accepted |", "| `tf report` | ACCEPTED |")
@@ -227,12 +222,6 @@ class _SimpleAuditClient:
 
     def token_login(self):
         return "openci-bot"
-
-    def find_comment_by_tag(self, _repo, _pr, tag):
-        return next((cid for cid, body in self.comments.items() if tag in body), None)
-
-    def find_comments_by_tag(self, _repo, _pr, tag):
-        return [cid for cid, body in self.comments.items() if tag in body]
 
     def find_comments_by_body_substring(self, _repo, _pr, needle):
         return [
@@ -624,12 +613,6 @@ class _DuplicateAuditClient:
     def token_login(self):
         return "openci-bot"
 
-    def find_comment_by_tag(self, _repo, _pr, _tag):
-        return None
-
-    def find_comments_by_tag(self, _repo, _pr, tag):
-        return [cid for cid, body in self.comments.items() if tag in body]
-
     def find_comments_by_body_substring(self, _repo, _pr, needle):
         return [
             (cid, "openci-bot")
@@ -682,12 +665,6 @@ class _HumanMarkerAuditClient:
 
     def token_login(self):
         return "openci-bot"
-
-    def find_comment_by_tag(self, _repo, _pr, tag):
-        return next((cid for cid, body in self.comments.items() if tag in body), None)
-
-    def find_comments_by_tag(self, _repo, _pr, tag):
-        return [cid for cid, body in self.comments.items() if tag in body]
 
     def find_comments_by_body_substring(self, _repo, _pr, needle):
         return [

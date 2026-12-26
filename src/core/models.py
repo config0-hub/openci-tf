@@ -52,6 +52,10 @@ class Command:
 DEFAULT_APPLY_GRACE_SECONDS = 15
 DEFAULT_DESTROY_GRACE_SECONDS = 60
 MAX_MUTATION_GRACE_SECONDS = 3600
+DEFAULT_POLL_SECONDS = 30
+MIN_POLL_SECONDS = 15
+# The longest wait a folder may choose, a tradeoff for long runs and not a proven safe maximum.
+MAX_POLL_SECONDS = 45
 
 
 @dataclass
@@ -76,6 +80,7 @@ class FolderConfig:
 
     version: int = 1
     timeout: int = 300
+    poll_seconds: int = DEFAULT_POLL_SECONDS
     tf_runtime: str = "tofu:1.10.6"
     account_alias: str = ""
     # Optional exact state object override (shared-state repos). When empty the
@@ -182,15 +187,6 @@ class WebhookInfo:
     delivery_id: str | None = None
     comment_id: int | None = None
 
-    @property
-    def target_number(self) -> int:
-        """PR or issue number."""
-        if self.pr_number:
-            return self.pr_number
-        if self.issue_number:
-            return self.issue_number
-        raise ValueError("No pr_number or issue_number")
-
 
 # ---------------------------------------------------------------------------
 # Repo settings (from DynamoDB)
@@ -203,17 +199,9 @@ class RepoSettings:
     trigger_id: str
     repo_name: str
     git_url: str
-    ssh_url: str = ""
-    ssm_ssh_key: str = ""
     ssm_openci_tf_github_token: str = ""
-    s3_bucket_tmp: str = ""
-    remote_stateful_bucket: str = ""
     secret: str = ""
     aws_default_region: str = "us-east-1"
-    engine_api_url: str = ""
-    engine_webhook_secret: str = ""
-    assume_role_arn: str = ""
-    jwt_secret_ssm_path: str = ""
     ssm_infracost_api_key: str = ""
     upstream_urls: dict[str, str] = field(default_factory=dict)
     require_approval: bool = False

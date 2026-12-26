@@ -37,6 +37,7 @@ from src.platform.aws.ssm import get_github_token
 from src.platform.github.client import (
     GitHubClient,
     comment_url,
+    find_bot_comments,
     get_collaborator_permission,
     get_pull_request,
 )
@@ -102,28 +103,20 @@ def _with_delivery_marker(body: str, marker: str) -> str:
     return f"{body}\n\n{marker}"
 
 
-def _comment_id(comment: dict[str, str | int]) -> int:
-    comment_id = comment.get("id")
-    if type(comment_id) is not int:
-        raise ValueError("GitHub comment search returned no integer id")
-    return comment_id
-
-
 def _bot_comments_with_marker(
     client: GitHubClient,
     repo: str,
     pr_number: int,
     marker: str,
 ) -> list[int]:
-    bot_login = client.token_login()
     return [
-        _comment_id(comment)
-        for comment in client.find_comment_details_by_body_substring(
-            repo, pr_number, marker
+        comment["id"]
+        for comment in find_bot_comments(
+            client,
+            repo,
+            pr_number,
+            (marker, lambda body: body_has_trailing_hidden_marker(body, marker)),
         )
-        if comment.get("author_login") == bot_login
-        and isinstance(comment.get("body"), str)
-        and body_has_trailing_hidden_marker(str(comment.get("body")), marker)
     ]
 
 
@@ -143,6 +136,11 @@ def _parse_github_timestamp(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
+def _is_transient_help(body: str) -> bool:
+    classification = classify_comment_body(body)
+    return classification is not None and classification.kind == "transient-help"
+
+
 def _delete_expired_transient_help_comments(
     client: GitHubClient,
     repo: str,
@@ -150,21 +148,14 @@ def _delete_expired_transient_help_comments(
     *,
     now: datetime | None = None,
 ) -> None:
-    bot_login = client.token_login()
     cutoff = (now or datetime.now(timezone.utc)) - timedelta(
         seconds=_UNSUPPORTED_REJECTION_SLEEP_SECONDS
     )
-    for comment in client.find_comment_details_by_body_substring(
-        repo, pr_number, _TRANSIENT_HELP_MARKER_PREFIX
+    for comment in find_bot_comments(
+        client, repo, pr_number, (_TRANSIENT_HELP_MARKER_PREFIX, _is_transient_help)
     ):
-        body = comment.get("body")
-        classification = classify_comment_body(body if isinstance(body, str) else "")
-        if comment.get("author_login") != bot_login:
-            continue
-        if classification is None or classification.kind != "transient-help":
-            continue
         if _parse_github_timestamp(str(comment.get("created_at") or "")) <= cutoff:
-            delete_acknowledged_command_comment(client, repo, _comment_id(comment))
+            delete_acknowledged_command_comment(client, repo, comment["id"])
 
 
 def _record_audit_and_maybe_delete_command(
@@ -307,9 +298,19 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         # A 403/404 on the PR itself is unreadable state for a tf command: it is
         # acknowledged like a closed PR below. Anything else stays a 502.
         if not _is_unreadable_pr_error(error) or info.event_type != "issue_comment" or not info.pr_number:
+            logger.warning(
+                "failed to read the pull request for pr %s: %s",
+                info.pr_number,
+                error,
+            )
             return _response(502, {"error": "Unable to pin pull request head"})
         pr_unreadable = True
-    except (BotoCoreError, ClientError):
+    except (BotoCoreError, ClientError) as error:
+        logger.warning(
+            "failed to read the GitHub token for pr %s: %s",
+            info.pr_number,
+            error,
+        )
         return _response(502, {"error": "Unable to pin pull request head"})
     if info.pr_number and not pr_unreadable and (not info.commit_hash or not info.head_repo_name or not info.base_repo_name):
         return _response(422, {"error": "Missing pull request head"})
@@ -319,7 +320,12 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         return _response(403, {"error": "Fork pull requests are refused"})
     try:
         permission = get_collaborator_permission(settings.repo_name, info.username, token)
-    except requests.RequestException:
+    except requests.RequestException as error:
+        logger.warning(
+            "failed to read the actor permission for pr %s: %s",
+            info.pr_number,
+            error,
+        )
         return _response(403, {"error": "Actor permission denied"})
     if not can_trigger(permission):
         return _response(403, {"error": "Actor permission denied"})
@@ -330,9 +336,10 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if delivery_id is None:
         return _response(400, {"error": "missing GitHub delivery id"})
     if info.pr_number:
+        client = GitHubClient(token)
         try:
             _delete_expired_transient_help_comments(
-                GitHubClient(token), settings.repo_name, info.pr_number
+                client, settings.repo_name, info.pr_number
             )
         except _ACKNOWLEDGEMENT_ERRORS as error:
             logger.warning(
@@ -359,7 +366,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             comment_body=info.comment_body,
         )
         try:
-            client = GitHubClient(token)
             record_command_audit(
                 client,
                 settings.repo_name,
@@ -393,7 +399,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     except ParseError:
         if info.pr_number and _starts_with_tf_command(info.comment_body or ""):
             try:
-                client = GitHubClient(token)
                 _handle_unsupported_tf_command(
                     client=client,
                     repo=settings.repo_name,
@@ -448,7 +453,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     except RunRequestValidationError as error:
         if info.pr_number and _starts_with_tf_command(info.comment_body or ""):
             try:
-                client = GitHubClient(token)
                 _handle_unsupported_tf_command(
                     client=client,
                     repo=settings.repo_name,
@@ -476,7 +480,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if info.pr_number:
         delete_command_after_acceptance = not defer_command_comment_cleanup(cmd.action)
         try:
-            client = GitHubClient(token)
             _record_audit_and_maybe_delete_command(
                 client,
                 settings.repo_name,
@@ -499,6 +502,11 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             latest_pr_open = _pr_payload_is_open_unmerged(latest_pr)
         except requests.RequestException as error:
             if not _is_unreadable_pr_error(error):
+                logger.warning(
+                    "failed to read the pull request again after the audit for pr %s: %s",
+                    info.pr_number,
+                    error,
+                )
                 return _response(502, {"error": "Unable to pin pull request head"})
             latest_pr_open = False
         if not latest_pr_open:
@@ -555,6 +563,11 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                 return _response(502, {"error": "Unable to record command audit"})
     try:
         run_id, created = start_run_from_request(request)
-    except OrchestrationError:
+    except OrchestrationError as error:
+        logger.warning(
+            "failed to start run for pr %s: %s",
+            info.pr_number,
+            error.__cause__ or error,
+        )
         return _response(502, {"error": "Unable to start run"})
     return _response(200, {"message": "Accepted", "run_id": run_id, "created": created})

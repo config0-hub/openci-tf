@@ -33,6 +33,7 @@ resource "aws_sfn_state_machine" "this" {
           Type       = "Task"
           Resource   = aws_lambda_function.this["poll-done"].arn
           ResultPath = "$.probe"
+          Retry      = [{ ErrorEquals = ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"], IntervalSeconds = 1, MaxAttempts = 3, BackoffRate = 2.0 }]
           Catch = [
             { ErrorEquals = ["CredentialExpiredError"], ResultPath = "$.error", Next = "RouteProbeOutcome" },
             { ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "WriteFailureManifest" },
@@ -56,6 +57,17 @@ resource "aws_sfn_state_machine" "this" {
                 { Variable = "$.error.Error", IsPresent = true },
               ]
               Next = "WriteFailureManifest"
+            },
+            {
+              And = [
+                { Variable = "$.probe.probe_status", IsPresent = true },
+                { Variable = "$.probe.probe_status", StringEquals = "pending" },
+                # Every path that WaitForWake reads: Catch cannot catch a missing one.
+                { Variable = "$.probe.exec_id", IsPresent = true },
+                { Variable = "$.probe.poll_seconds", IsPresent = true },
+                { Variable = "$.probe.wake_expire_ttl", IsPresent = true },
+              ]
+              Next = "WaitForWake"
             },
             {
               And = [
@@ -99,6 +111,28 @@ resource "aws_sfn_state_machine" "this" {
           ]
           Default = "WriteFailureManifest"
         }
+        # The wake Lambda ends this wait when the done marker lands. Without a wake-up
+        # it times out. Either way ProbeDone looks again, with the same input.
+        WaitForWake = {
+          Type     = "Task"
+          Resource = "arn:aws:states:::aws-sdk:dynamodb:putItem.waitForTaskToken"
+          Parameters = {
+            TableName = "${var.project_name}-run-registry"
+            Item = {
+              pk         = { "S.$" = "States.Format('wake#{}', $.probe.exec_id)" }
+              sk         = { S = "meta" }
+              task_token = { "S.$" = "$$.Task.Token" }
+              expire_ttl = { "N.$" = "$.probe.wake_expire_ttl" }
+            }
+          }
+          TimeoutSecondsPath = "$.probe.poll_seconds"
+          ResultPath         = null
+          Catch = [
+            { ErrorEquals = ["States.Timeout"], ResultPath = null, Next = "ProbeDone" },
+            { ErrorEquals = ["States.ALL"], ResultPath = null, Next = "WaitBeforeProbe" },
+          ]
+          Next = "ProbeDone"
+        }
         WaitBeforeProbe = {
           Type    = "Wait"
           Seconds = 30
@@ -125,13 +159,13 @@ resource "aws_sfn_state_machine" "this" {
           }
           Retry      = [{ ErrorEquals = ["States.ALL"], IntervalSeconds = 1, MaxAttempts = 3, BackoffRate = 2.0 }]
           Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.error", Next = "WriteFailureManifestFailed" }]
-          ResultPath = null
+          ResultPath = "$.failure"
           Next       = "FolderExecutionFailed"
         }
         FolderExecutionFailed = {
-          Type  = "Fail"
-          Error = "FolderExecutionFailed"
-          Cause = "folder execution failed after failure manifest persistence"
+          Type      = "Fail"
+          Error     = "FolderExecutionFailed"
+          CausePath = "$.failure.failure_cause"
         }
         WriteFailureManifestFailed = {
           Type  = "Fail"
@@ -202,4 +236,6 @@ resource "aws_sfn_state_machine" "this" {
       } if lane == "read"]...)
     )
   })
+
+  depends_on = [aws_iam_role_policy.sfn]
 }

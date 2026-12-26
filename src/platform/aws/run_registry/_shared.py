@@ -25,7 +25,6 @@ from src.platform.aws.dynamo_transactions import transact_write_items
 
 from .keys import DEFAULT_RUN_HISTORY_RETENTION_DAYS
 
-_MAX_OUTCOME_FIELD_BYTES = 4096
 _MAX_REPO_FILTER_BYTES = 255
 _MAX_GATE_OBSERVATIONS = 50
 # Each trigger partition gets a fixed per-request scan budget: at most eight

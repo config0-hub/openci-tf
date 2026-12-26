@@ -225,6 +225,7 @@ def put_folder_attempt(
     if drift_detected is not None:
         summary_expression += ", drift_detected = :drift_detected"
         summary_values[":drift_detected"] = drift_detected
+    summary_removals: list[str] = []
     if checks is not None:
         if not checks:
             raise ValueError("plan checks cannot be empty")
@@ -232,7 +233,14 @@ def put_folder_attempt(
         summary_expression += ", #checks = :checks"
         summary_values[":checks"] = checks
     else:
-        summary_expression += " REMOVE #checks"
+        summary_removals.append("#checks")
+    if bounded and bounded.get("error"):
+        summary_expression += ", #outcome = :outcome"
+        summary_values[":outcome"] = {"error": bounded["error"]}
+    else:
+        summary_removals.append("#outcome")
+    if summary_removals:
+        summary_expression += " REMOVE " + ", ".join(summary_removals)
     summary_condition = (
         "attribute_not_exists(#attempt) OR ("
         ":attempt > #attempt OR "
@@ -261,6 +269,7 @@ def put_folder_attempt(
                         "ConditionExpression": summary_condition,
                         "ExpressionAttributeNames": {
                             "#checks": "checks",
+                            "#outcome": "outcome",
                             "#attempt": "attempt",
                             "#status": "status",
                         },
@@ -298,56 +307,6 @@ def put_folder_attempt(
                 continue
             if existing.get(key) != value:
                 raise ValueError(f"attempt item replay mismatch on {key}")
-
-
-def _upsert_folder_summary(
-    *,
-    run_id: str,
-    folder: str,
-    account_id: str,
-    execution_id: str,
-    attempt: int,
-    status: str,
-    manifest_s3_uri: str | None,
-    now: int,
-    ttl: int,
-) -> None:
-    rank = terminal_rank(status)
-    values: dict[str, Any] = {
-        ":folder": folder,
-        ":account_id": account_id,
-        ":execution_id": execution_id,
-        ":attempt": attempt,
-        ":status": status,
-        ":updated": now,
-        ":ttl": ttl,
-        ":rank": rank,
-        ":terminal": _TERMINAL_RANK,
-    }
-    expression = (
-        "SET folder = :folder, account_id = :account_id, execution_id = :execution_id, "
-        "#attempt = :attempt, #status = :status, updated_at = :updated, expire_ttl = :ttl, status_rank = :rank"
-    )
-    if manifest_s3_uri:
-        expression += ", manifest_s3_uri = :manifest"
-        values[":manifest"] = manifest_s3_uri
-    condition = (
-        "attribute_not_exists(#attempt) OR ("
-        ":attempt > #attempt OR "
-        "(:attempt = #attempt AND ("
-        "attribute_not_exists(status_rank) OR "
-        "(status_rank < :terminal AND :rank >= status_rank) OR "
-        "(:rank = status_rank AND #status = :status)"
-        "))"
-        ")"
-    )
-    _shared._table().update_item(
-        Key={"pk": run_pk(run_id), "sk": folder_summary_sk(folder)},
-        UpdateExpression=expression,
-        ConditionExpression=condition,
-        ExpressionAttributeNames={"#attempt": "attempt", "#status": "status"},
-        ExpressionAttributeValues=values,
-    )
 
 
 def put_folder_record(

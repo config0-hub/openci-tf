@@ -8,7 +8,6 @@ class ConfigValidationError(ValueError): pass
 class LockHeldError(RuntimeError): pass
 class EngineAckError(RuntimeError): pass
 class SignerHorizonExceededError(RuntimeError): pass
-class PollDeadlineExceededError(RuntimeError): pass
 class DeadlineExceededError(RuntimeError): pass
 class TriggerMismatchError(RuntimeError): pass
 class MalformedResultError(ValueError): pass

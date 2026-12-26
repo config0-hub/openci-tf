@@ -67,12 +67,6 @@ def _wire_webhook(monkeypatch):
         def token_login(self):
             return "openci-bot"
 
-        def find_comment_by_tag(self, *_args, **_kwargs):
-            return None
-
-        def find_comments_by_tag(self, *_args, **_kwargs):
-            return []
-
         def find_comments_by_body_substring(self, *_args, **_kwargs):
             return []
 

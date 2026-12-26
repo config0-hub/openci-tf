@@ -7,7 +7,7 @@ import pytest
 
 from src.domain.cmd_builder.script_generator import ScriptParams, render
 from src.domain.engine.artifact_paths import (
-    build_plan_artifact_keys,
+    build_folder_artifact_keys,
     expected_plan_artifact_uris,
     folder_artifact_prefix,
 )
@@ -48,12 +48,12 @@ def test_plan_out_path_cannot_be_overridden_by_extra_flags() -> None:
 def test_artifact_path_builder_rejects_traversal_and_uses_run_scoped_prefix() -> None:
     with pytest.raises(ValueError, match="\\.\\."):
         folder_artifact_prefix(repo_name="org/repo", run_id=_RUN_ID, folder_path="../infra/app")
-    keys = build_plan_artifact_keys(repo_name="org/repo", run_id=_RUN_ID, folder_path="infra/app")
-    assert keys.plan == f"openci-tf/org/repo/{_RUN_ID}/infra/app/tf/plan.tfplan"
-    assert keys.checksum.endswith("tf/plan.tfplan.sha256")
-    assert keys.metadata.endswith("tf/plan-metadata.json")
-    other_run = build_plan_artifact_keys(repo_name="org/repo", run_id="other-run", folder_path="infra/app")
-    assert keys.plan != other_run.plan
+    keys = build_folder_artifact_keys(repo_name="org/repo", run_id=_RUN_ID, folder_path="infra/app")
+    assert keys.plan_tfplan == f"openci-tf/org/repo/{_RUN_ID}/infra/app/tf/plan.tfplan"
+    assert keys.plan_sha256.endswith("tf/plan.tfplan.sha256")
+    assert keys.plan_metadata.endswith("tf/plan-metadata.json")
+    other_run = build_folder_artifact_keys(repo_name="org/repo", run_id="other-run", folder_path="infra/app")
+    assert keys.plan_tfplan != other_run.plan_tfplan
 
 
 def test_presign_put_allows_retry_overwrite() -> None:
@@ -88,7 +88,6 @@ def test_presign_urls_use_regional_host(monkeypatch, region) -> None:
     urls = [
         s3_platform.presign_get("openci-tf-tmp-1", key, 900),
         s3_platform.presign_put("openci-tf-tmp-1", key, 900),
-        s3_platform.presign_create_put("openci-tf-tmp-1", key, 900),
     ]
 
     for url in urls:

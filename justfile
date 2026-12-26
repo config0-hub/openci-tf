@@ -1,10 +1,9 @@
-# PUBLIC kit-synced modules: UpAgent work dispatch, Herdr transport tools, and run control.
-# Worktrees: the imported modules live in gitignored .shared-llm/public (.shared-llm/this_repo
-# is tracked). In a sibling worktree, link it before just recipes:
+# The optional UpAgent, Herdr and runner recipes live in gitignored .shared-llm/public.
+# A clean clone works without them. To use them in a sibling worktree, run
 #   ln -sfn ../../openci-tf/.shared-llm/public .shared-llm/public
-import '.shared-llm/public/extensions/common/upagent/justfile'
-import '.shared-llm/public/extensions/common/herdr/justfile'
-import '.shared-llm/public/extensions/common/runner/justfile'
+import? '.shared-llm/public/extensions/common/upagent/justfile'
+import? '.shared-llm/public/extensions/common/herdr/justfile'
+import? '.shared-llm/public/extensions/common/runner/justfile'
 
 set positional-arguments
 
@@ -179,11 +178,7 @@ foundation:
     ACCT="$(aws sts get-caller-identity --query Account --output text)"
     BUCKET="{{OPENCI_TF_PROJECT}}-state-${ACCT}"
     foundation_apply() {
-    TMP_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or tmp_lifecycle_days 3)"
-    PACKAGE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or package_lifecycle_days 30)"
-    DONE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or done_lifecycle_days 365)"
-    PLAN_RETENTION_DAYS="$(./scripts/ssm_config.sh get-or plan_retention_days 1)"
-    ./scripts/write_tfvars.sh infra/foundation "aws_region={{OPENCI_TF_REGION}}" "name_prefix={{OPENCI_TF_PROJECT}}" "tmp_lifecycle_days=${TMP_LIFECYCLE_DAYS}" "package_lifecycle_days=${PACKAGE_LIFECYCLE_DAYS}" "done_expiration_days=${DONE_LIFECYCLE_DAYS}" "plan_retention_days=${PLAN_RETENTION_DAYS}"
+    ./scripts/foundation_tfvars.sh "{{OPENCI_TF_REGION}}" "{{OPENCI_TF_PROJECT}}"
     ./scripts/generate_backend.sh "$BUCKET" foundation "{{OPENCI_TF_REGION}}" infra/foundation
     terraform -chdir=infra/foundation init -reconfigure -input=false -backend-config=use_lockfile=true
     terraform -chdir=infra/foundation apply -input=false -auto-approve
@@ -199,11 +194,7 @@ foundation-destroy:
     ACCT="$(aws sts get-caller-identity --query Account --output text)"
     BUCKET="{{OPENCI_TF_PROJECT}}-state-${ACCT}"
     foundation_destroy() {
-    TMP_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or tmp_lifecycle_days 3)"
-    PACKAGE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or package_lifecycle_days 30)"
-    DONE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or done_lifecycle_days 365)"
-    PLAN_RETENTION_DAYS="$(./scripts/ssm_config.sh get-or plan_retention_days 1)"
-    ./scripts/write_tfvars.sh infra/foundation "aws_region={{OPENCI_TF_REGION}}" "name_prefix={{OPENCI_TF_PROJECT}}" "tmp_lifecycle_days=${TMP_LIFECYCLE_DAYS}" "package_lifecycle_days=${PACKAGE_LIFECYCLE_DAYS}" "done_expiration_days=${DONE_LIFECYCLE_DAYS}" "plan_retention_days=${PLAN_RETENTION_DAYS}"
+    ./scripts/foundation_tfvars.sh "{{OPENCI_TF_REGION}}" "{{OPENCI_TF_PROJECT}}"
     ./scripts/generate_backend.sh "$BUCKET" foundation "{{OPENCI_TF_REGION}}" infra/foundation
     terraform -chdir=infra/foundation init -reconfigure -input=false -backend-config=use_lockfile=true
     terraform -chdir=infra/foundation destroy -input=false -auto-approve
@@ -215,32 +206,14 @@ engine:
     set -euo pipefail
     # shellcheck source=scripts/phase_timing.sh
     source ./scripts/phase_timing.sh
-    engine_install() {
-    ENGINE_ROOT="{{ENGINE_REPO_PATH}}"
-    if [ -f "${ENGINE_ROOT}/justfile" ]; then
-      ENGINE_PROJECT="{{OPENCI_TF_PROJECT}}" just --justfile "${ENGINE_ROOT}/justfile" --working-directory "${ENGINE_ROOT}" install
-    else
-      chmod +x ./scripts/engine_install.sh
-      ./scripts/engine_install.sh "${ENGINE_ROOT}"
-    fi
-    }
-    phase_timing_run engine-install engine_install
+    phase_timing_run engine-install ./scripts/engine_install.sh "{{ENGINE_REPO_PATH}}"
 
 engine-destroy:
     #!/usr/bin/env bash
     set -euo pipefail
     # shellcheck source=scripts/phase_timing.sh
     source ./scripts/phase_timing.sh
-    engine_uninstall() {
-    ENGINE_ROOT="{{ENGINE_REPO_PATH}}"
-    if [ -f "${ENGINE_ROOT}/justfile" ]; then
-      ENGINE_PROJECT="{{OPENCI_TF_PROJECT}}" just --justfile "${ENGINE_ROOT}/justfile" --working-directory "${ENGINE_ROOT}" uninstall
-    else
-      chmod +x ./scripts/engine_uninstall.sh
-      ./scripts/engine_uninstall.sh "${ENGINE_ROOT}"
-    fi
-    }
-    phase_timing_run engine-uninstall engine_uninstall
+    phase_timing_run engine-uninstall ./scripts/engine_uninstall.sh "{{ENGINE_REPO_PATH}}"
 
 # Build the openci-tf Lambda container image at the fixed IMAGE_VERSION and push it to ECR.
 docker-push:
@@ -261,19 +234,7 @@ deploy:
     source ./scripts/phase_timing.sh
     ACCT="$(aws sts get-caller-identity --query Account --output text)"
     BUCKET="{{OPENCI_TF_PROJECT}}-state-${ACCT}"
-    TARGET_ACCOUNT_IDS="$(./scripts/ssm_config.sh get target_account_ids)" || { echo "ERROR: set target accounts first: just config set target_account_ids '[\"123456789012\"]'" >&2; exit 1; }
-    IMAGE_TAG="$(./scripts/image_tag.sh)"
-    RUN_HISTORY_RETENTION_DAYS="$(./scripts/ssm_config.sh get-or run_history_retention_days 90)"
-    RUN_FOLDER_MAX_CONCURRENCY="$(./scripts/ssm_config.sh get-or run_folder_max_concurrency 40)"
-    TMP_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or tmp_lifecycle_days 3)"
-    PACKAGE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or package_lifecycle_days 30)"
-    DONE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or done_lifecycle_days 365)"
-    PLAN_RETENTION_DAYS="$(./scripts/ssm_config.sh get-or plan_retention_days 1)"
-    API_CALLER_POLICY_JSON="$(./scripts/ssm_config.sh get-or api_caller_policy_json '{}')"
-    ENABLE_APPLY="$(./scripts/ssm_config.sh get-or enable_apply false)"
-    AWS_CONSOLE_START_URL="$(./scripts/ssm_config.sh get-or aws_console_start_url '')"
-    AWS_CONSOLE_ROLE_NAME="$(./scripts/ssm_config.sh get-or aws_console_role_name '')"
-    ./scripts/write_tfvars.sh infra/deploy "aws_region={{OPENCI_TF_REGION}}" "image_tag=${IMAGE_TAG}" "target_account_ids=${TARGET_ACCOUNT_IDS}" "run_history_retention_days=${RUN_HISTORY_RETENTION_DAYS}" "run_folder_max_concurrency=${RUN_FOLDER_MAX_CONCURRENCY}" "tmp_lifecycle_days=${TMP_LIFECYCLE_DAYS}" "package_lifecycle_days=${PACKAGE_LIFECYCLE_DAYS}" "done_lifecycle_days=${DONE_LIFECYCLE_DAYS}" "plan_retention_days=${PLAN_RETENTION_DAYS}" "api_caller_policy_json=${API_CALLER_POLICY_JSON}" "enable_apply=${ENABLE_APPLY}" "aws_console_start_url=${AWS_CONSOLE_START_URL}" "aws_console_role_name=${AWS_CONSOLE_ROLE_NAME}"
+    ./scripts/deploy_tfvars.sh "{{OPENCI_TF_REGION}}" --require-target-accounts
     deploy_terraform_init() {
     ./scripts/generate_backend.sh "$BUCKET" deploy "{{OPENCI_TF_REGION}}" infra/deploy
     terraform -chdir=infra/deploy init -reconfigure -input=false -backend-config=use_lockfile=true
@@ -307,20 +268,8 @@ deploy-destroy:
     source ./scripts/phase_timing.sh
     ACCT="$(aws sts get-caller-identity --query Account --output text)"
     BUCKET="{{OPENCI_TF_PROJECT}}-state-${ACCT}"
-    TARGET_ACCOUNT_IDS="$(./scripts/ssm_config.sh get-or target_account_ids '[]')"
-    IMAGE_TAG="$(./scripts/image_tag.sh)"
-    RUN_HISTORY_RETENTION_DAYS="$(./scripts/ssm_config.sh get-or run_history_retention_days 90)"
-    RUN_FOLDER_MAX_CONCURRENCY="$(./scripts/ssm_config.sh get-or run_folder_max_concurrency 40)"
-    TMP_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or tmp_lifecycle_days 3)"
-    PACKAGE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or package_lifecycle_days 30)"
-    DONE_LIFECYCLE_DAYS="$(./scripts/ssm_config.sh get-or done_lifecycle_days 365)"
-    PLAN_RETENTION_DAYS="$(./scripts/ssm_config.sh get-or plan_retention_days 1)"
-    API_CALLER_POLICY_JSON="$(./scripts/ssm_config.sh get-or api_caller_policy_json '{}')"
-    ENABLE_APPLY="$(./scripts/ssm_config.sh get-or enable_apply false)"
-    AWS_CONSOLE_START_URL="$(./scripts/ssm_config.sh get-or aws_console_start_url '')"
-    AWS_CONSOLE_ROLE_NAME="$(./scripts/ssm_config.sh get-or aws_console_role_name '')"
+    ./scripts/deploy_tfvars.sh "{{OPENCI_TF_REGION}}"
     deploy_destroy() {
-    ./scripts/write_tfvars.sh infra/deploy "aws_region={{OPENCI_TF_REGION}}" "image_tag=${IMAGE_TAG}" "target_account_ids=${TARGET_ACCOUNT_IDS}" "run_history_retention_days=${RUN_HISTORY_RETENTION_DAYS}" "run_folder_max_concurrency=${RUN_FOLDER_MAX_CONCURRENCY}" "tmp_lifecycle_days=${TMP_LIFECYCLE_DAYS}" "package_lifecycle_days=${PACKAGE_LIFECYCLE_DAYS}" "done_lifecycle_days=${DONE_LIFECYCLE_DAYS}" "plan_retention_days=${PLAN_RETENTION_DAYS}" "api_caller_policy_json=${API_CALLER_POLICY_JSON}" "enable_apply=${ENABLE_APPLY}" "aws_console_start_url=${AWS_CONSOLE_START_URL}" "aws_console_role_name=${AWS_CONSOLE_ROLE_NAME}"
     ./scripts/generate_backend.sh "$BUCKET" deploy "{{OPENCI_TF_REGION}}" infra/deploy
     terraform -chdir=infra/deploy init -reconfigure -input=false -backend-config=use_lockfile=true
     ./scripts/terraform_unlock_stale_lock.sh infra/deploy "$BUCKET" deploy
@@ -366,7 +315,6 @@ target-delete-aws-poweruser hub_account_id state_bucket="":
     if [ -n "$state_bucket" ]; then args+=(--state-bucket "$state_bucket"); fi
     ./scripts/target_aws_role.sh "${args[@]}"
 
-# Deprecated: use target-create-aws-readonly (readonly role only).
 # Public Function URL with application-level bearer auth. The Lambda role must
 # also be present in deploy's api_caller_policy_json before operators use it.
 console:
@@ -402,21 +350,6 @@ console-destroy:
     terraform -chdir=infra/console init -reconfigure -input=false -backend-config=use_lockfile=true
     terraform -chdir=infra/console destroy -input=false -auto-approve
 
-# Same-account target connect; cross-account still uses the module with tfvars.
-target-connect:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    echo "DEPRECATED: target-connect is an alias for target-create-aws-readonly; use the explicit recipe instead." >&2
-    HUB_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
-    just target-create-aws-readonly "$HUB_ACCOUNT_ID"
-
-target-connect-destroy:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    echo "DEPRECATED: target-connect-destroy is an alias for target-delete-aws-readonly; use the explicit recipe instead." >&2
-    HUB_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
-    just target-delete-aws-readonly "$HUB_ACCOUNT_ID"
-
 # --- journeys -----------------------------------------------------------------
 
 # Full install. Default (standalone): bootstrap -> foundation -> engine -> deploy.
@@ -443,20 +376,7 @@ install-standalone:
     set -euo pipefail
     # shellcheck source=scripts/phase_timing.sh
     source ./scripts/phase_timing.sh
-    run_stage() {
-        local stage="$1"
-        shift
-        local rc
-        set +e
-        phase_timing_run "$stage" "$@"
-        rc=$?
-        set -e
-        if [ "$rc" -ne 0 ]; then
-            phase_timing_total_end install "$rc"
-            echo "ERROR: install stopped at failed stage $stage (rc=$rc); later stages did not run" >&2
-            exit "$rc"
-        fi
-    }
+    run_stage() { phase_timing_stage install stage "$@"; }
     phase_timing_total_begin
     run_stage bootstrap just bootstrap
     run_stage foundation just foundation
@@ -493,20 +413,7 @@ install-config0-addon:
         --upstream-urls-json "$UPSTREAM_URLS_JSON" \
         --region "{{OPENCI_TF_REGION}}" --project-name "{{OPENCI_TF_PROJECT}}"
     }
-    run_stage() {
-        local stage="$1"
-        shift
-        local rc
-        set +e
-        phase_timing_run "$stage" "$@"
-        rc=$?
-        set -e
-        if [ "$rc" -ne 0 ]; then
-            phase_timing_total_end install-config0-addon "$rc"
-            echo "ERROR: install-config0-addon stopped at failed stage $stage (rc=$rc); later stages did not run" >&2
-            exit "$rc"
-        fi
-    }
+    run_stage() { phase_timing_stage install-config0-addon stage "$@"; }
     phase_timing_total_begin
     run_stage addon-ecr python3 install/config0_addon.py --stage ecr "${addon_args[@]}"
     run_stage addon-image-copy ./scripts/copy_ghcr_image.sh --ghcr-image "$GHCR_IMAGE" --region "{{OPENCI_TF_REGION}}" --project "{{OPENCI_TF_PROJECT}}"
@@ -521,20 +428,7 @@ uninstall:
     set -euo pipefail
     # shellcheck source=scripts/phase_timing.sh
     source ./scripts/phase_timing.sh
-    run_phase() {
-        local phase="$1"
-        shift
-        local rc
-        set +e
-        phase_timing_run "$phase" "$@"
-        rc=$?
-        set -e
-        if [ "$rc" -ne 0 ]; then
-            phase_timing_total_end uninstall "$rc"
-            echo "ERROR: uninstall stopped at failed phase $phase (rc=$rc); later phases did not run" >&2
-            exit "$rc"
-        fi
-    }
+    run_phase() { phase_timing_stage uninstall phase "$@"; }
     phase_timing_total_begin
     KEEP="${OPENCI_TF_KEEP_STATE:-}"
     if [ -z "$KEEP" ]; then
@@ -610,7 +504,7 @@ account-set-apply *ARGS:
     set -euo pipefail
     alias="${1:?Usage: just account-set-apply <alias> true|false}"
     value="${2:?Usage: just account-set-apply <alias> true|false}"
-    ./scripts/account_set_apply.sh --alias "$alias" --enable-apply "$value"
+    ./scripts/account_set_apply.sh --alias "$alias" --enable-apply "$value" --region "{{OPENCI_TF_REGION}}"
 
 # Target account: verify identity, existing state bucket, SSM tfvars, then readonly role.
 target-onboard *ARGS:

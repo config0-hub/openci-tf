@@ -69,7 +69,6 @@ resource "aws_lambda_function" "functions" {
   environment {
     variables = merge(
       {
-        PROJECT_NAME               = var.project_name
         STEP_FUNCTION_ARN          = local.step_function_arn
         APPLY_STEP_FUNCTION_ARN    = local.apply_step_function_arn
         DESTROY_STEP_FUNCTION_ARN  = local.destroy_step_function_arn
@@ -83,16 +82,12 @@ resource "aws_lambda_function" "functions" {
       },
       each.key == "api" ? {
         API_CALLER_POLICY_JSON = jsonencode(var.api_caller_policy_json)
-        PACKAGE_BUCKET_NAME    = var.package_bucket_name
       } : {},
       contains(["api", "render-pr", "intent-create", "intent-confirm"], each.key) ? {
         TMP_LIFECYCLE_DAYS     = tostring(var.tmp_lifecycle_days)
         PACKAGE_LIFECYCLE_DAYS = tostring(var.package_lifecycle_days)
         DONE_LIFECYCLE_DAYS    = tostring(var.done_lifecycle_days)
         PLAN_RETENTION_DAYS    = tostring(var.plan_retention_days)
-      } : {},
-      contains(["render-pr", "intent-create", "intent-confirm", "finalize-run"], each.key) ? {
-        LOCKS_TABLE_NAME = aws_dynamodb_table.locks.name
       } : {},
       each.key == "render-pr" ? {
         ENGINE_CODEBUILD_PROJECT_NAME = local.engine_codebuild_project_name

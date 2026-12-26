@@ -14,12 +14,17 @@ from src.domain.formatters.artifacts import pipeline_mutation_aggregate_comment
 from src.domain.intent.gates import evaluate_intent_gates
 from src.domain.intent.models import IntentGateFailure, IntentRecord
 from src.domain.intent.plan_lookup import PlanLookupResult
+from src.platform.github.client import GitHubClient
 from src.services.intent.create import create_intent
 
 
 @pytest.fixture(autouse=True)
 def _no_repository_rules(monkeypatch):
     monkeypatch.setattr("src.services.intent.create.resolve_rules", lambda *_, **__: (None, None))
+
+
+def _github(_token_path: str) -> tuple[str, GitHubClient]:
+    return "github-token", GitHubClient("github-token")
 
 
 def _intent_gate_settings():
@@ -112,9 +117,6 @@ def test_apply_pipeline_intent_scopes_to_single_folder_checkpoint(monkeypatch):
         lambda *_args, **_kwargs: _intent_gate_settings(),
     )
     monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
-    )
-    monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
         lambda **_kwargs: (_parallel_pipeline(), {}, "c" * 64),
     )
@@ -140,6 +142,7 @@ def test_apply_pipeline_intent_scopes_to_single_folder_checkpoint(monkeypatch):
         commit_hash="a" * 40,
         pipeline="data/primary",
         pipeline_step=2,
+        github=_github,
     )
 
     assert failure is None
@@ -228,9 +231,6 @@ def test_destroy_pipeline_intent_uses_reverse_checkpoint_order(monkeypatch):
         lambda *_args, **_kwargs: _intent_gate_settings(),
     )
     monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
-    )
-    monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
         lambda **_kwargs: (_parallel_pipeline(), {}, "d" * 64),
     )
@@ -249,6 +249,7 @@ def test_destroy_pipeline_intent_uses_reverse_checkpoint_order(monkeypatch):
         commit_hash="a" * 40,
         pipeline="data/primary",
         pipeline_step=1,
+        github=_github,
     )
 
     assert failure is None
@@ -293,9 +294,6 @@ def test_destroy_pipeline_checkpoint_requires_prior_step(monkeypatch):
         lambda *_args, **_kwargs: _intent_gate_settings(),
     )
     monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
-    )
-    monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
         lambda **_kwargs: (_parallel_pipeline(), {}, "d" * 64),
     )
@@ -312,45 +310,13 @@ def test_destroy_pipeline_checkpoint_requires_prior_step(monkeypatch):
         commit_hash="a" * 40,
         pipeline="data/primary",
         pipeline_step=2,
+        github=_github,
     )
 
     assert record is None
     assert failure == IntentGateFailure(
         "pipeline data/primary step 2 requires a completed destroy of step 1 first"
     )
-
-
-def test_plan_first_mutation_resolver_uses_pipeline_plan_focus():
-    from pathlib import Path
-
-    source = Path("src/services/resolve/validate_and_resolve.py").read_text()
-    plan_first_block = source.split("def _resolve_pipeline_mutation_plan_first", 1)[1].split(
-        "def _project_folder_gate_flags", 1
-    )[0]
-    assert "pipeline_plan_focus=True" in plan_first_block
-    assert 'pipeline_mutation_plan_first") is not True' not in source
-
-
-def test_parse_command_routes_pipeline_apply_to_plan_first():
-    from src.services.resolve import handler as parse_handler
-
-    result = parse_handler.handler(
-        {
-            "webhook_info": {
-                "repo_name": "org/repo",
-                "comment_body": "tf apply pipeline data/primary step 2",
-            },
-            "settings": {},
-        },
-        None,
-    )
-
-    assert result["action"] == "plan"
-    assert result["pipeline_mutation_plan_first"] is True
-    assert result["pending_mutation_action"] == "apply"
-    assert result["intent_create"] is True
-    assert result["pipeline"] == "data/primary"
-    assert result["pipeline_step"] == 2
 
 
 def test_checkpoint_gsi_pk_scopes_pr_sha_and_pipeline_hash():
@@ -434,13 +400,11 @@ def _pipeline_mutation_render_event(
     *,
     step_index: int,
     step_count: int,
-    plan_pending: bool,
     folder: str = "infra/vpc",
 ) -> dict:
     return {
         "run_id": "1787000000000.abc12345",
-        "pending_mutation_action": "apply",
-        "pipeline_mutation_plan_first": plan_pending,
+        "action": "apply",
         "webhook_info": {
             "repo_name": "org/repo",
             "pr_number": 22,
@@ -499,7 +463,7 @@ def _stub_pipeline_mutation_render(monkeypatch):
     )
 
 
-def test_pipeline_mutation_aggregate_handler_counts_replace_plan_first_row(monkeypatch):
+def test_pipeline_mutation_aggregate_handler_counts_add_up_over_checkpoints(monkeypatch):
     from src.services.render.handler import (
         _pipeline_aggregate_identity,
         _pipeline_mutation_aggregate_body,
@@ -540,68 +504,55 @@ def test_pipeline_mutation_aggregate_handler_counts_replace_plan_first_row(monke
     )
 
     event = _pipeline_mutation_render_event(
-        step_index=1, step_count=2, plan_pending=True, folder="infra/vpc"
+        step_index=1, step_count=2, folder="infra/vpc"
     )
     common = {
         "artifacts_by_folder": {
             "infra/vpc": {"plan-show.out": "Plan: 1 to add, 0 to change, 0 to destroy"}
         },
-        "commit_hash": "a" * 40,
         "footer": None,
     }
     outcome = event["outcomes"][0]
-    identity = _pipeline_aggregate_identity(event, "plan")
+    identity = _pipeline_aggregate_identity(event, "apply")
     assert identity is not None
 
+    # Step 1 fails, then the user applies it again: its row is replaced, not added.
     body, rows, _ = _pipeline_mutation_aggregate_body(
         event,
-        action="plan",
-        outcomes=[outcome],
-        plan_pending=True,
+        action="apply",
+        outcomes=[{**outcome, "status": "failed", "succeeded": False}],
         **common,
     )
-    assert "**2 checkpoints** · **0 succeeded** · **0 failed** · **2 pending**" in body
+    assert "**2 checkpoints** · **0 succeeded** · **1 failed** · **1 pending**" in body
     fake_save(comment_id=9001, checkpoint_rows=rows, **identity)
 
     body, rows, _ = _pipeline_mutation_aggregate_body(
         event,
         action="apply",
         outcomes=[outcome],
-        plan_pending=False,
         **common,
     )
+    assert len(rows) == 1
     assert "**2 checkpoints** · **1 succeeded** · **0 failed** · **1 pending**" in body
     fake_save(comment_id=9001, checkpoint_rows=rows, **identity)
 
     event_step2 = _pipeline_mutation_render_event(
-        step_index=2, step_count=2, plan_pending=True, folder="infra/rds"
+        step_index=2, step_count=2, folder="infra/rds"
     )
     outcome_step2 = event_step2["outcomes"][0]
     common_step2 = {
         "artifacts_by_folder": {
             "infra/rds": {"plan-show.out": "Plan: 1 to add, 0 to change, 0 to destroy"}
         },
-        "commit_hash": "a" * 40,
         "footer": None,
     }
-    identity_step2 = _pipeline_aggregate_identity(event_step2, "plan")
+    identity_step2 = _pipeline_aggregate_identity(event_step2, "apply")
     assert identity_step2 is not None
-
-    body, rows, _ = _pipeline_mutation_aggregate_body(
-        event_step2,
-        action="plan",
-        outcomes=[outcome_step2],
-        plan_pending=True,
-        **common_step2,
-    )
-    assert "**2 checkpoints** · **1 succeeded** · **0 failed** · **1 pending**" in body
-    fake_save(comment_id=9001, checkpoint_rows=rows, **identity_step2)
 
     body, rows, _ = _pipeline_mutation_aggregate_body(
         event_step2,
         action="apply",
         outcomes=[outcome_step2],
-        plan_pending=False,
         **common_step2,
     )
     assert "**2 checkpoints** · **2 succeeded** · **0 failed**" in body
@@ -633,7 +584,7 @@ def test_pipeline_mutation_render_deletes_plan_preview_placeholder(monkeypatch):
     )
 
     render_handler.handler(
-        _pipeline_mutation_render_event(step_index=1, step_count=2, plan_pending=True),
+        _pipeline_mutation_render_event(step_index=1, step_count=2),
         None,
     )
 
@@ -699,7 +650,7 @@ def test_pipeline_mutation_aggregate_retry_after_state_save_failure_reuses_marke
         flaky_save,
     )
 
-    event = _pipeline_mutation_render_event(step_index=1, step_count=2, plan_pending=True)
+    event = _pipeline_mutation_render_event(step_index=1, step_count=2)
     with pytest.raises(RunRegistryError):
         render_handler.handler(event, None)
     assert upsert_calls == 1

@@ -14,7 +14,6 @@ from typing import Any
 from src.core.terminal_evidence import redact_and_bound_terminal_evidence
 from src.domain.engine.artifact_paths import (
     FolderArtifactKeys,
-    build_folder_artifact_keys,
     build_folder_artifact_keys_for_run,
     pointer_type_for_action,
 )
@@ -589,6 +588,23 @@ def _append_plan_truncation_note(body: str, *, truncated: bool) -> str:
     return f"{body}\n\n{_PLAN_TRUNCATION_NOTE}"
 
 
+# The artifacts whose text goes into a comment. The renderer downloads only these; a
+# formatter gets "" for any other name.
+PRINTED_ARTIFACTS = frozenset(
+    {
+        "init.out",
+        "validate.out",
+        "tf/plan.out",
+        "destroy.plan.out",
+        "plan-show.out",
+        "tfsec.json",
+        "tfsec.output",
+        "infracost.json",
+        "infracost.output",
+    }
+)
+
+
 def _human_plan_output_key(action: str) -> str:
     if action == "plan_destroy":
         return "destroy.plan.out"
@@ -833,24 +849,6 @@ def _report_rows(
     ]
 
 
-def _report_highest_alert(rows: list[_ReportRow]) -> str | None:
-    attention = [row for row in rows if row.needs_attention]
-    if not attention:
-        return None
-    row = min(attention, key=lambda item: item.sort_key)
-    if row.failed:
-        return f"> [!CAUTION]\n> **{row.folder}** - ❌ FAILED execution"
-    if row.unknown:
-        return f"> [!CAUTION]\n> **{row.folder}** - ❔ UNKNOWN evidence"
-    if row.skipped:
-        return f"> [!IMPORTANT]\n> **{row.folder}** - ⏭️ NOT RUN"
-    if row.pending:
-        return f"> [!IMPORTANT]\n> **{row.folder}** - ⏳ PENDING"
-    if row.bucket == 1:
-        return f"> [!WARNING]\n> **{row.folder}** - review critical/high security findings or planned destroys"
-    return f"> [!IMPORTANT]\n> **{row.folder}** - review drift or security findings"
-
-
 def _report_folder_summary_line(
     folder: str,
     outcome: dict[str, Any],
@@ -918,27 +916,6 @@ def _security_status_icon(tfsec_json: str) -> str:
     if security in {"medium", "low"}:
         return "⚠️"
     return "❔"
-
-
-def _init_status(text: str) -> str:
-    if not text:
-        return "Init unavailable"
-    return (
-        "Init succeeded"
-        if "successfully initialized" in _strip_ansi(text).lower()
-        else "Init failed"
-    )
-
-
-def _validate_status(text: str) -> str:
-    if not text:
-        return "Validate unavailable"
-    clean = _strip_ansi(text).lower()
-    return (
-        "Validate succeeded"
-        if "success!" in clean or "configuration is valid" in clean
-        else "Validate failed"
-    )
 
 
 def _highlight_plan(text: str) -> str:
@@ -1091,16 +1068,12 @@ def _report_artifact_layout_keys(
         else:
             scoped_pr = pr_number
             pointer_type = pointer_type_for_action(action)
-    if scoped_pr is not None and pointer_type is not None:
-        return build_folder_artifact_keys_for_run(
-            repo_name=repo_name,
-            run_id=run_id,
-            folder_path=folder,
-            pr_number=scoped_pr,
-            pointer_type=pointer_type,
-        )
-    return build_folder_artifact_keys(
-        repo_name=repo_name, run_id=run_id, folder_path=folder
+    return build_folder_artifact_keys_for_run(
+        repo_name=repo_name,
+        run_id=run_id,
+        folder_path=folder,
+        pr_number=scoped_pr,
+        pointer_type=pointer_type,
     )
 
 
@@ -1136,9 +1109,9 @@ def _report_artifact_key(
         "tfsec.json": keys.tfsec_json,
         "infracost.output": keys.infracost_output,
         "infracost.json": keys.infracost_json,
-        "apply.out": f"{keys.prefix}/apply.out",
-        "destroy.out": f"{keys.prefix}/destroy.out",
-        "plan-show.out": f"{keys.prefix}/plan-show.out",
+        "apply.out": f"{keys.prefix}apply.out",
+        "destroy.out": f"{keys.prefix}destroy.out",
+        "plan-show.out": f"{keys.prefix}plan-show.out",
     }
     return by_name[storage_name]
 
@@ -1549,22 +1522,6 @@ def bound_status_progress_comment(
     return bound_comment(visible, max_chars=max_chars, suffix=f"\n\n{marker}")
 
 
-def status_comment_in_progress(
-    commit_hash: str, console_url: str, run_id: str, *, now: int | None = None
-) -> str:
-    """Original-style transient CI Details comment posted immediately after command acceptance."""
-    return "\n".join(
-        [
-            "\n## CI Details ",
-            f"+ {commit_hash}",
-            f"+ [ci pipeline]({console_url})",
-            "+ status: in_progress",
-            "",
-            status_comment_marker(run_id, now=now),
-        ]
-    )
-
-
 def mutation_status_comment_in_progress(
     *,
     action: str,
@@ -1733,16 +1690,6 @@ def _format_error(outcome: dict[str, Any]) -> str:
     return redact_confirm_token(bounded)
 
 
-def _terminal_status(outcomes: list[dict[str, Any]]) -> str:
-    if any(
-        outcome.get("status") in {"failed", "infrastructure_error"}
-        or outcome.get("succeeded") is False
-        for outcome in outcomes
-    ):
-        return "failed"
-    return "succeeded"
-
-
 def pending_plan_comment(
     folder: str, account_id: str, commit_hash: str, action: str
 ) -> str:
@@ -1751,13 +1698,6 @@ def pending_plan_comment(
         f"{_running_label(action)} at `{_short_hash(commit_hash)}`…"
     )
     return _wrap_collapsed(f"{folder} · Drift ⏳ · Security ⏳", body)
-
-
-def pending_summary_all(commit_hash: str, action: str) -> str:
-    short = commit_hash[:7]
-    verb = _running_label(action)
-    lines = [_action_heading(action), "", _action_type_line(action), ""]
-    return f"{'\n'.join(lines)}\n{verb} all folders at `{short}`…"
 
 
 def pending_summary(
@@ -1937,8 +1877,6 @@ def _pipeline_step_status(
 ) -> str:
     found = [by_folder.get(folder) for folder in folders]
     if not found or any(item is None for item in found):
-        return "not run"
-    if all(item is not None and item.get("status") == "skipped" for item in found):
         return "not run"
     for item in found:
         if item is None:

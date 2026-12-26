@@ -236,13 +236,20 @@ boundary_policy_probe() { "$SCRIPT_DIR/boundary_policy_probe.sh" "$1" "$ACCOUNT_
 poweruser_boundary_policy_name() { echo "${1}-permissions-boundary"; }
 sfn_exists() { aws stepfunctions describe-state-machine --state-machine-arn "arn:aws:states:${AWS_REGION:-us-east-1}:${ACCOUNT_ID}:stateMachine:$1"; }
 kms_alias_exists() { aws kms describe-key --key-id "alias/$1"; }
+# The CLI exits 0 for a bucket without a notification, so assert on the function name.
+wake_notification_exists() { # <bucket> <function>
+  local arns
+  arns="$(aws s3api get-bucket-notification-configuration --bucket "$1" \
+    --query 'LambdaFunctionConfigurations[].LambdaFunctionArn' --output text)" || return 2
+  [[ "$arns" == *":function:$2" ]] || { echo "ResourceNotFoundException: notification of $1" >&2; return 1; }
+}
 table_exists() { aws dynamodb describe-table --table-name "$1"; }
 ssm_params_exist() {
   # Install/uninstall only manage the openci-tf and engine namespaces; smoke and
   # other operator namespaces under /openci-tf/install must not affect verify.
   local n total=0
   for proj in openci-tf engine; do
-    n="$(aws ssm get-parameters-by-path --path "/openci-tf/install/${proj}" --recursive --query 'length(Parameters)' --output text)" || return 2
+    n="$(aws ssm get-parameters-by-path --path "/openci-tf/install/${proj}" --recursive --query 'length(Parameters)' --output json)" || return 2
     total=$((total + n))
   done
   [ "$total" != "0" ] || { echo "ParameterNotFound: no parameters under /openci-tf/install/{openci-tf,engine}" >&2; return 1; }
@@ -253,10 +260,12 @@ ssm_prefix_params_exist() { # <prefix>
   [ "$n" != "0" ] || { echo "ParameterNotFound: no parameters under ${prefix}" >&2; return 1; }
 }
 log_group_exists() {
-  local name="$1" found
-  found="$(aws logs describe-log-groups --log-group-name-prefix "$name" --limit 1 \
-    --query 'logGroups[?logGroupName==`'"$name"'`].logGroupName' --output text)"
-  if [ -n "$found" ] && [ "$found" != "None" ]; then
+  local name="$1"
+  if [ "$LOG_GROUPS_LISTED" = 0 ]; then
+    echo "the log groups could not be listed" >&2
+    return 2
+  fi
+  if grep -Fxq -- "$name" <<<"$EXISTING_LOG_GROUPS"; then
     return 0
   fi
   echo "ResourceNotFoundException: log group ${name}" >&2
@@ -350,8 +359,19 @@ check "KMS alias ${PROJECT}-foundation" "$WANT" kms_alias_exists "${PROJECT}-fou
 for f in init-job worker finalizer; do
   check "engine lambda ${PROJECT}-${f}" "$WANT" lambda_exists "${PROJECT}-${f}"
 done
-for b in internal "done"; do
-  check "engine bucket ${PROJECT}-${b}" "$WANT" bucket_exists "${PROJECT}-${b}"
+if [ "$MODE" = clean ]; then
+  engine_prefixes=("$PROJECT" "${PROJECT}-engine-${ACCOUNT_ID}")
+elif installed_prefix="$(engine_bucket_prefix "$PROJECT" "$ACCOUNT_ID")"; then
+  engine_prefixes=("$installed_prefix")
+else
+  echo "FAIL engine buckets (could not determine installed names)"
+  FAILURES=$((FAILURES + 1))
+  engine_prefixes=()
+fi
+for prefix in "${engine_prefixes[@]}"; do
+  for b in internal done; do
+    check "engine bucket ${prefix}-${b}" "$WANT" bucket_exists "${prefix}-${b}"
+  done
 done
 check "engine codebuild project ${PROJECT}-worker" "$WANT" codebuild_exists "${PROJECT}-worker"
 check "engine state machine ${PROJECT}-codebuild" "$WANT" sfn_exists "${PROJECT}-codebuild"
@@ -367,6 +387,10 @@ for machine in \
   "${PROJECT}-run-folder-destroy"; do
   check "state machine ${machine}" "$WANT" sfn_exists "$machine"
 done
+check "wake lambda ${PROJECT}-wake" "$WANT" lambda_exists "${PROJECT}-wake"
+check_role "role ${PROJECT}-wake" "$WANT" "${PROJECT}-wake"
+check "wake notification on ${PROJECT}-done-${ACCOUNT_ID}" "$WANT" \
+  wake_notification_exists "${PROJECT}-done-${ACCOUNT_ID}" "${PROJECT}-wake"
 check_role "role ${PROJECT}-hub-lambda-exec" "$WANT" "${PROJECT}-hub-lambda-exec"
 verify_readonly_footprint
 
@@ -435,6 +459,9 @@ if [ "$MODE" = "clean" ]; then
     /openci-tf/webhook; do
     check "SSM operator parameters under ${prefix}" "$WANT" ssm_prefix_params_exist "$prefix"
   done
+  # A failed list call fails every log group check below. It never means "absent".
+  LOG_GROUPS_LISTED=1
+  EXISTING_LOG_GROUPS="$(existing_product_log_group_names "$PROJECT")" || LOG_GROUPS_LISTED=0
   while IFS= read -r log_group; do
     [ -n "$log_group" ] || continue
     check "log group ${log_group}" "$WANT" log_group_exists "$log_group"

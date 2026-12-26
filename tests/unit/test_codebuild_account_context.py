@@ -58,6 +58,7 @@ def test_codebuild_progress_keeps_placeholder_command_context(monkeypatch) -> No
         "get_run",
         lambda _run_id: {
             "notification_target": {"type": "github_pr", "pr_number": 7},
+            "sfn_execution_arn": "arn:aws:states:us-east-1:123456789012:execution:openci-tf:run",
         },
     )
     monkeypatch.setattr(publish_mutation_progress, "get_github_token", lambda _path: "token")
@@ -70,7 +71,6 @@ def test_codebuild_progress_keeps_placeholder_command_context(monkeypatch) -> No
         action="apply",
         commit_hash="a" * 40,
         grace_seconds=15,
-        outer_execution_arn="arn:aws:states:us-east-1:123456789012:execution:openci-tf:run",
         codebuild_project="openci-tf-worker",
         codebuild_build_id="openci-tf-worker:11111111-2222-3333-4444-555555555555",
         ssm_github_token_path="/openci-tf/clone-token/test",
@@ -101,6 +101,8 @@ def test_codebuild_progress_replaces_only_bot_authored_status_marker(monkeypatch
     posted: list[str] = []
 
     class Response:
+        links: dict[str, dict[str, str]] = {}
+
         def __init__(self, payload, status_code=200):
             self._payload = payload
             self.status_code = status_code
@@ -141,7 +143,10 @@ def test_codebuild_progress_replaces_only_bot_authored_status_marker(monkeypatch
     monkeypatch.setattr(
         publish_mutation_progress,
         "get_run",
-        lambda _run_id: {"notification_target": {"type": "github_pr", "pr_number": 7}},
+        lambda _run_id: {
+            "notification_target": {"type": "github_pr", "pr_number": 7},
+            "sfn_execution_arn": "arn:aws:states:us-east-1:123456789012:execution:openci-tf:run",
+        },
     )
     monkeypatch.setattr(publish_mutation_progress, "get_github_token", lambda _path: "token")
 
@@ -152,7 +157,6 @@ def test_codebuild_progress_replaces_only_bot_authored_status_marker(monkeypatch
         action="apply",
         commit_hash="a" * 40,
         grace_seconds=15,
-        outer_execution_arn="arn:aws:states:us-east-1:123456789012:execution:openci-tf:run",
         codebuild_project="openci-tf-worker",
         codebuild_build_id="openci-tf-worker:11111111-2222-3333-4444-555555555555",
         ssm_github_token_path="/openci-tf/clone-token/test",
@@ -188,7 +192,10 @@ def test_codebuild_progress_bounds_large_command_context(monkeypatch) -> None:
     monkeypatch.setattr(
         publish_mutation_progress,
         "get_run",
-        lambda _run_id: {"notification_target": {"type": "github_pr", "pr_number": 7}},
+        lambda _run_id: {
+            "notification_target": {"type": "github_pr", "pr_number": 7},
+            "sfn_execution_arn": "arn:aws:states:us-east-1:123456789012:execution:openci-tf:run",
+        },
     )
     monkeypatch.setattr(publish_mutation_progress, "get_github_token", lambda _path: "token")
     monkeypatch.setattr(publish_mutation_progress, "GitHubClient", Client)
@@ -201,7 +208,6 @@ def test_codebuild_progress_bounds_large_command_context(monkeypatch) -> None:
         action="apply",
         commit_hash="a" * 40,
         grace_seconds=15,
-        outer_execution_arn="arn:aws:states:us-east-1:123456789012:execution:openci-tf:run",
         codebuild_project="openci-tf-worker",
         codebuild_build_id="openci-tf-worker:11111111-2222-3333-4444-555555555555",
         ssm_github_token_path="/openci-tf/clone-token/test",

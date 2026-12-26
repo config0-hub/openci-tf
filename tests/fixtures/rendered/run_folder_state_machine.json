@@ -54,6 +54,8 @@
         "pipeline_plan_focus.$": "$.pipeline_plan_focus",
         "pointers.$": "$.probe.pointers",
         "repo_name.$": "$.repo_name",
+        "rules_commit.$": "$.rules_commit",
+        "rules_tree.$": "$.rules_tree",
         "run_id.$": "$.run_id",
         "step_index.$": "$.step_index",
         "steps.$": "$.probe.steps",
@@ -74,7 +76,7 @@
       "Type": "Task"
     },
     "FolderExecutionFailed": {
-      "Cause": "folder execution failed after failure manifest persistence",
+      "CausePath": "$.failure.failure_cause",
       "Error": "FolderExecutionFailed",
       "Type": "Fail"
     },
@@ -120,6 +122,19 @@
       "Next": "RouteProbeOutcome",
       "Resource": "arn:aws:lambda:us-east-1:123456789012:function:mock",
       "ResultPath": "$.probe",
+      "Retry": [
+        {
+          "BackoffRate": 2,
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 1,
+          "MaxAttempts": 3
+        }
+      ],
       "Type": "Task"
     },
     "RouteProbeOutcome": {
@@ -153,6 +168,31 @@
             }
           ],
           "Next": "WriteFailureManifest"
+        },
+        {
+          "And": [
+            {
+              "IsPresent": true,
+              "Variable": "$.probe.probe_status"
+            },
+            {
+              "StringEquals": "pending",
+              "Variable": "$.probe.probe_status"
+            },
+            {
+              "IsPresent": true,
+              "Variable": "$.probe.exec_id"
+            },
+            {
+              "IsPresent": true,
+              "Variable": "$.probe.poll_seconds"
+            },
+            {
+              "IsPresent": true,
+              "Variable": "$.probe.wake_expire_ttl"
+            }
+          ],
+          "Next": "WaitForWake"
         },
         {
           "And": [
@@ -270,6 +310,46 @@
       "Seconds": 30,
       "Type": "Wait"
     },
+    "WaitForWake": {
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.Timeout"
+          ],
+          "Next": "ProbeDone",
+          "ResultPath": null
+        },
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "Next": "WaitBeforeProbe",
+          "ResultPath": null
+        }
+      ],
+      "Next": "ProbeDone",
+      "Parameters": {
+        "Item": {
+          "expire_ttl": {
+            "N.$": "$.probe.wake_expire_ttl"
+          },
+          "pk": {
+            "S.$": "States.Format('wake#{}', $.probe.exec_id)"
+          },
+          "sk": {
+            "S": "meta"
+          },
+          "task_token": {
+            "S.$": "$$.Task.Token"
+          }
+        },
+        "TableName": "openci-tf-run-registry"
+      },
+      "Resource": "arn:aws:states:::aws-sdk:dynamodb:putItem.waitForTaskToken",
+      "ResultPath": null,
+      "TimeoutSecondsPath": "$.probe.poll_seconds",
+      "Type": "Task"
+    },
     "WriteFailureManifest": {
       "Catch": [
         {
@@ -286,7 +366,7 @@
         "execution_started_at.$": "$$.Execution.StartTime"
       },
       "Resource": "arn:aws:lambda:us-east-1:123456789012:function:mock",
-      "ResultPath": null,
+      "ResultPath": "$.failure",
       "Retry": [
         {
           "BackoffRate": 2,

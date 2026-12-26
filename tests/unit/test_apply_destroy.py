@@ -41,8 +41,8 @@ from src.services.intent.registry import (
     get_intent,
 )
 from src.platform.aws.run_registry import RunRegistryError
-from src.platform.github.client import PullRequestState
-from src.services.render.handler import _pipeline_apply_footer
+from src.platform.github.client import GitHubClient, PullRequestState
+from src.services.render.handler import _pipeline_mutation_footer
 from tests.helpers.fake_locks_table import FakeLocksTable
 
 
@@ -252,6 +252,29 @@ def test_intent_gate_mixed_accounts_collects_all_enable_apply_failures(monkeypat
     }
 
 
+def test_intent_gate_names_every_folder_on_an_unregistered_alias(monkeypatch):
+    def _load(alias: str):
+        raise ConfigValidationError(f"unknown account alias: {alias}")
+
+    monkeypatch.setattr("src.domain.intent.gates.load_account_alias", _load)
+    config = FolderConfig(account_alias="target", apply=MutationVerbConfig(allow=True))
+    result = evaluate_intent_gates(
+        action="apply",
+        folders=["infra/vpc", "infra/rds"],
+        folder_configs={"infra/vpc": config, "infra/rds": config},
+        settings=RepoSettings(
+            trigger_id="t", repo_name="o/r", git_url="https://github.com/o/r"
+        ),
+        pr_number=1,
+        commit_hash="a" * 40,
+    )
+    message = "account alias 'target' is invalid or not registered: unknown account alias: target"
+    assert [(failure.folder, failure.message) for failure in result.failures] == [
+        ("infra/vpc", message),
+        ("infra/rds", message),
+    ]
+
+
 def test_intent_gate_folder_not_enabled(monkeypatch):
     monkeypatch.setattr(
         "src.domain.intent.gates.load_account_alias",
@@ -402,6 +425,10 @@ def _no_repository_rules(monkeypatch):
     monkeypatch.setattr("src.services.intent.create.resolve_rules", lambda *_, **__: (None, None))
 
 
+def _github(_token_path: str) -> tuple[str, GitHubClient]:
+    return "token", GitHubClient("token")
+
+
 def _intent_gate_settings() -> RepoSettings:
     return RepoSettings(
         trigger_id="t",
@@ -477,7 +504,7 @@ def test_intent_and_confirmation_after_same_head_plan(monkeypatch, mutation, poi
                 "last_modified": datetime.now(timezone.utc), "checksum_sha256": hashlib.sha256(body).hexdigest()}
     for module in (s3, plan_lookup):
         monkeypatch.setattr(module, "get_object_bytes", read)
-        monkeypatch.setattr(module, "head_object", info)
+    monkeypatch.setattr(s3, "head_object", info)
     def commit(run, decision):
         runs[run] = dict(trigger_id="t", repo_name=repo, action=action, run_id=run, commit_hash=head,
                          status="failed" if decision == "deny" else "succeeded", created_at=100,
@@ -510,7 +537,6 @@ def test_intent_and_confirmation_after_same_head_plan(monkeypatch, mutation, poi
         return current["rules_commit"], current["rules_tree"]
     for service in ("create", "confirm"):
         monkeypatch.setattr(f"src.services.intent.{service}.resolve_rules", resolve)
-        monkeypatch.setattr(f"src.services.intent.{service}.get_github_token", lambda _: "token")
     monkeypatch.setattr("src.services.intent.create.get_repo_settings", lambda *_, **kw: _intent_gate_settings())
     config = FolderConfig(account_alias="target", apply=MutationVerbConfig(allow=True), destroy=MutationVerbConfig(allow=True))
     monkeypatch.setattr("src.services.intent.create._folder_configs_for_intent", lambda **kw: {folder: config})
@@ -522,7 +548,8 @@ def test_intent_and_confirmation_after_same_head_plan(monkeypatch, mutation, poi
     monkeypatch.setattr("src.services.intent.create.put_intent", intents.append)
     args = dict(action=mutation, trigger_id="t", commit_hash=head, pr_number=1)
     def request():
-        return create_intent(**args, folders=[folder], requested_comment_id=1, requested_comment_body=f"tf {mutation} {folder}")
+        return create_intent(**args, folders=[folder], requested_comment_id=1, requested_comment_body=f"tf {mutation} {folder}",
+                             github=_github)
     assert request()[0] is None
     record = replace(intents[0], intent_comment_id=2)
     monkeypatch.setattr("src.services.intent.confirm.get_intent", lambda _: record)
@@ -534,7 +561,8 @@ def test_intent_and_confirmation_after_same_head_plan(monkeypatch, mutation, poi
     monkeypatch.setattr("src.services.intent.confirm.mark_intent_used", used)
     def confirm():
         return confirm_intent(**args, token=record.token, repo_name=repo,
-                              settings={"git_url": "https://github.com/o/r", "ssm_openci_tf_github_token": "/token"})
+                              settings={"git_url": "https://github.com/o/r", "ssm_openci_tf_github_token": "/token"},
+                              github=_github)
     if scenario in {"unchecked_replan", "checked_replan"}:
         assert commit(newer, "warn")["succeeded"]
         pointer_run = newer
@@ -637,9 +665,6 @@ def test_apply_pipeline_intent_checks_all_pipeline_folders_before_step(monkeypat
         lambda *_args, **_kwargs: _intent_gate_settings(),
     )
     monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
-    )
-    monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
         lambda **_kwargs: (_phase4_pipeline(), _phase4_configs(), "h" * 64),
     )
@@ -657,6 +682,7 @@ def test_apply_pipeline_intent_checks_all_pipeline_folders_before_step(monkeypat
         commit_hash="a" * 40,
         pipeline="data/primary",
         pipeline_step=1,
+        github=_github,
     )
 
     assert record is None
@@ -674,9 +700,6 @@ def test_apply_pipeline_intent_scopes_record_to_requested_step(monkeypatch):
     monkeypatch.setattr(
         "src.services.intent.create.get_repo_settings",
         lambda *_args, **_kwargs: _intent_gate_settings(),
-    )
-    monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
     )
     monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
@@ -703,6 +726,7 @@ def test_apply_pipeline_intent_scopes_record_to_requested_step(monkeypatch):
         commit_hash="a" * 40,
         pipeline="data/primary",
         pipeline_step=2,
+        github=_github,
     )
 
     assert failure is None
@@ -760,9 +784,6 @@ def test_pipeline_apply_step_2_rejects_plan_before_prior_checkpoint(monkeypatch)
         lambda *_args, **_kwargs: _intent_gate_settings(),
     )
     monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
-    )
-    monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
         lambda **_kwargs: (
             _us08_two_step_pipeline(),
@@ -805,6 +826,7 @@ def test_pipeline_apply_step_2_rejects_plan_before_prior_checkpoint(monkeypatch)
         commit_hash="a" * 40,
         pipeline="primary-msg",
         pipeline_step=2,
+        github=_github,
     )
 
     assert record is None
@@ -834,9 +856,6 @@ def test_pipeline_apply_step_2_accepts_fresh_plan_after_prior_checkpoint(monkeyp
     monkeypatch.setattr(
         "src.services.intent.create.get_repo_settings",
         lambda *_args, **_kwargs: _intent_gate_settings(),
-    )
-    monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
     )
     monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
@@ -880,6 +899,7 @@ def test_pipeline_apply_step_2_accepts_fresh_plan_after_prior_checkpoint(monkeyp
         commit_hash="a" * 40,
         pipeline="primary-msg",
         pipeline_step=2,
+        github=_github,
     )
 
     assert failure is None
@@ -893,9 +913,6 @@ def test_pipeline_apply_step_2_refused_when_step_1_not_applied(monkeypatch):
     monkeypatch.setattr(
         "src.services.intent.create.get_repo_settings",
         lambda *_args, **_kwargs: _intent_gate_settings(),
-    )
-    monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
     )
     monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
@@ -924,6 +941,7 @@ def test_pipeline_apply_step_2_refused_when_step_1_not_applied(monkeypatch):
         commit_hash="a" * 40,
         pipeline="primary-msg",
         pipeline_step=2,
+        github=_github,
     )
 
     assert record is None
@@ -938,9 +956,6 @@ def test_apply_pipeline_intent_rejects_pipeline_hash_mismatch(monkeypatch):
     monkeypatch.setattr(
         "src.services.intent.create.get_repo_settings",
         lambda *_args, **_kwargs: _intent_gate_settings(),
-    )
-    monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
     )
     monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
@@ -967,6 +982,7 @@ def test_apply_pipeline_intent_rejects_pipeline_hash_mismatch(monkeypatch):
         commit_hash="a" * 40,
         pipeline="data/primary",
         pipeline_step=2,
+        github=_github,
     )
 
     assert record is None
@@ -981,9 +997,6 @@ def test_apply_pipeline_intent_rejects_missing_prior_step_anchor(monkeypatch):
     monkeypatch.setattr(
         "src.services.intent.create.get_repo_settings",
         lambda *_args, **_kwargs: _intent_gate_settings(),
-    )
-    monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
     )
     monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
@@ -1006,6 +1019,7 @@ def test_apply_pipeline_intent_rejects_missing_prior_step_anchor(monkeypatch):
         commit_hash="a" * 40,
         pipeline="data/primary",
         pipeline_step=3,
+        github=_github,
     )
 
     assert record is None
@@ -1020,9 +1034,6 @@ def test_apply_pipeline_intent_propagates_prior_step_registry_errors(monkeypatch
     monkeypatch.setattr(
         "src.services.intent.create.get_repo_settings",
         lambda *_args, **_kwargs: _intent_gate_settings(),
-    )
-    monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
     )
     monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
@@ -1046,6 +1057,7 @@ def test_apply_pipeline_intent_propagates_prior_step_registry_errors(monkeypatch
             commit_hash="a" * 40,
             pipeline="data/primary",
             pipeline_step=2,
+            github=_github,
         )
 
 
@@ -1061,9 +1073,6 @@ def test_apply_pipeline_intent_accepts_same_hash_prior_step_from_previous_day(
     monkeypatch.setattr(
         "src.services.intent.create.get_repo_settings",
         lambda *_args, **_kwargs: _intent_gate_settings(),
-    )
-    monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
     )
     monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
@@ -1090,6 +1099,7 @@ def test_apply_pipeline_intent_accepts_same_hash_prior_step_from_previous_day(
         commit_hash="a" * 40,
         pipeline="data/primary",
         pipeline_step=2,
+        github=_github,
     )
 
     assert failure is None
@@ -1107,9 +1117,6 @@ def test_apply_pipeline_intent_accepts_whitespace_only_pipeline_change(monkeypat
     monkeypatch.setattr(
         "src.services.intent.create.get_repo_settings",
         lambda *_args, **_kwargs: _intent_gate_settings(),
-    )
-    monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
     )
     monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
@@ -1136,6 +1143,7 @@ def test_apply_pipeline_intent_accepts_whitespace_only_pipeline_change(monkeypat
         commit_hash="a" * 40,
         pipeline="data/primary",
         pipeline_step=2,
+        github=_github,
     )
 
     assert failure is None
@@ -1147,9 +1155,6 @@ def test_apply_pipeline_intent_rejects_step_out_of_range(monkeypatch):
     monkeypatch.setattr(
         "src.services.intent.create.get_repo_settings",
         lambda *_args, **_kwargs: _intent_gate_settings(),
-    )
-    monkeypatch.setattr(
-        "src.services.intent.create.get_github_token", lambda _path: "github-token"
     )
     monkeypatch.setattr(
         "src.services.intent.create._pipeline_for_intent",
@@ -1164,6 +1169,7 @@ def test_apply_pipeline_intent_rejects_step_out_of_range(monkeypatch):
         commit_hash="a" * 40,
         pipeline="data/primary",
         pipeline_step=5,
+        github=_github,
     )
 
     assert record is None
@@ -1182,7 +1188,7 @@ def test_pipeline_apply_footer_renders_next_step_and_completion():
     outcomes = [{"folder": "infra/vpc", "status": "succeeded", "succeeded": True}]
 
     assert (
-        _pipeline_apply_footer(event, "apply", outcomes, [])
+        _pipeline_mutation_footer(event, "apply", outcomes, [])
         == "> [!NOTE]\n> Next step: `tf apply pipeline data/primary step 2`"
     )
 
@@ -1194,10 +1200,10 @@ def test_pipeline_apply_footer_renders_next_step_and_completion():
         }
     }
     assert (
-        _pipeline_apply_footer(complete_event, "apply", outcomes, [])
+        _pipeline_mutation_footer(complete_event, "apply", outcomes, [])
         == "> [!NOTE]\n> Pipeline `data/primary` complete (2 folders applied)."
     )
-    assert _pipeline_apply_footer(event, "apply", [{"status": "failed"}], []) is None
+    assert _pipeline_mutation_footer(event, "apply", [{"status": "failed"}], []) is None
 
 
 def test_pipeline_apply_footer_destroy_renders_next_step():
@@ -1210,7 +1216,7 @@ def test_pipeline_apply_footer_destroy_renders_next_step():
     }
     outcomes = [{"folder": "infra/vpc", "status": "succeeded", "succeeded": True}]
     assert (
-        _pipeline_apply_footer(event, "destroy", outcomes, [])
+        _pipeline_mutation_footer(event, "destroy", outcomes, [])
         == "> [!NOTE]\n> Next step: `tf destroy pipeline data/primary step 2`"
     )
 
@@ -1277,7 +1283,7 @@ def test_create_handler_unknown_account_alias_returns_intent_failed(
         lambda *_args, **_kwargs: _intent_gate_settings(),
     )
     monkeypatch.setattr(
-        "src.services.intent.create.get_github_token",
+        "src.services.intent.handler.get_github_token",
         lambda _path: "github-token",
     )
     monkeypatch.setattr(
@@ -1324,7 +1330,7 @@ def test_create_handler_malformed_account_alias_returns_intent_failed(
         lambda *_args, **_kwargs: _intent_gate_settings(),
     )
     monkeypatch.setattr(
-        "src.services.intent.create.get_github_token",
+        "src.services.intent.handler.get_github_token",
         lambda _path: "github-token",
     )
     monkeypatch.setattr(
@@ -1371,7 +1377,7 @@ def test_create_handler_failure_posts_context_before_deleting_command(
         lambda *_args, **_kwargs: _intent_gate_settings(),
     )
     monkeypatch.setattr(
-        "src.services.intent.create.get_github_token",
+        "src.services.intent.handler.get_github_token",
         lambda _path: "github-token",
     )
     monkeypatch.setattr(
@@ -1382,11 +1388,11 @@ def test_create_handler_failure_posts_context_before_deleting_command(
     deleted: list[int | None] = []
     monkeypatch.setattr(
         "src.services.intent.handler._post_comment",
-        lambda _webhook, _settings, body: posted.append(body) or 9001,
+        lambda _pull_request, body: posted.append(body) or 9001,
     )
     monkeypatch.setattr(
         "src.services.intent.handler._delete_triggering_comment_after_replacement",
-        lambda _webhook, _settings, comment_id: deleted.append(comment_id),
+        lambda _pull_request, comment_id: deleted.append(comment_id),
     )
     monkeypatch.setattr(
         "src.services.intent.handler._terminalize_intent_create_run",
@@ -1460,11 +1466,11 @@ def test_create_handler_success_keeps_requested_command_until_terminal_render(
     posted: list[str] = []
     monkeypatch.setattr(
         "src.services.intent.handler._post_comment",
-        lambda _webhook, _settings, body: posted.append(body) or 9001,
+        lambda _pull_request, body: posted.append(body) or 9001,
     )
     monkeypatch.setattr(
         "src.services.intent.handler._delete_triggering_comment_after_replacement",
-        lambda _webhook, _settings, comment_id: deleted.append(comment_id),
+        lambda _pull_request, comment_id: deleted.append(comment_id),
     )
     monkeypatch.setattr(
         "src.services.intent.handler._terminalize_intent_create_run",
@@ -1681,53 +1687,6 @@ def test_create_handler_gate_refusal_terminalizes_run_failed(monkeypatch):
 
     assert result["intent_failed"] is True
     assert terminalized == ["failed"]
-
-
-@patch("src.services.intent.handler.update_run_status")
-def test_plan_first_intent_gate_failure_preserves_plan_run_status(
-    mock_update_run_status, monkeypatch
-):
-    monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
-    monkeypatch.setattr(
-        "src.services.intent.handler._current_pr_head_sha",
-        lambda *_args, **_kwargs: "a" * 40,
-    )
-    monkeypatch.setattr(
-        "src.services.intent.handler.create_intent",
-        lambda **_kwargs: (
-            IntentGateFailure("approval required before apply"),
-            None,
-        ),
-    )
-    monkeypatch.setattr(
-        "src.services.intent.handler._post_comment",
-        lambda *_args, **_kwargs: 9001,
-    )
-    monkeypatch.setattr(
-        "src.services.intent.handler._delete_triggering_comment_after_replacement",
-        lambda *_args, **_kwargs: None,
-    )
-
-    plan_run_id = "1787000000000.planrun01"
-    event = {
-        "run_id": plan_run_id,
-        "source_plan_run_id": plan_run_id,
-        "action": "apply",
-        "folders": ["infra/vpc"],
-        "webhook_info": {
-            "pr_number": 1,
-            "trigger_id": "t",
-            "repo_name": "o/r",
-            "comment_id": 44,
-            "comment_body": "tf apply pipeline data/primary step 1",
-        },
-        "settings": {"ssm_openci_tf_github_token": "/token"},
-    }
-
-    result = create_handler(event, None)
-
-    assert result["intent_failed"] is True
-    mock_update_run_status.assert_not_called()
 
 
 def test_create_handler_metadata_failure_does_not_terminalize_succeeded(monkeypatch):
@@ -1958,8 +1917,7 @@ def test_intent_post_comment_bounds_large_command_context(monkeypatch):
     )
 
     comment_id = intent_handler._post_comment(
-        {"repo_name": "o/r", "pr_number": 1},
-        {"ssm_openci_tf_github_token": "/token"},
+        intent_handler._PullRequest("o/r", 1, {"ssm_openci_tf_github_token": "/token"}),
         body,
     )
 
@@ -2008,7 +1966,7 @@ def test_create_handler_metadata_endpoint_failure_deletes_intent_comment_and_inv
     )
     monkeypatch.setattr(
         "src.services.intent.handler._delete_comments_after_replacement",
-        lambda _webhook, _settings, comment_ids: deleted_batches.append(
+        lambda _pull_request, comment_ids: deleted_batches.append(
             list(comment_ids)
         ),
     )
@@ -2304,11 +2262,11 @@ def test_confirm_handler_unreadable_pr_ignores_without_consuming_token(monkeypat
     assert result["intent_failed"] is True
     assert result["confirm_token"] is None
     assert result["intent_failures"] == [
-        "pull request is not open; confirmation ignored"
+        "GitHub could not be read; confirmation ignored"
     ]
     assert "intent_confirmed" not in result
     assert len(posted) == 1
-    assert posted[0].startswith("openci-tf ignored the command")
+    assert "could not read this pull request from GitHub" in posted[0]
     assert "abc123" not in posted[0]
     assert deleted == [55]
     assert [(row[2], row[3]) for row in parse_audit_rows(comments[100])] == [
@@ -2351,13 +2309,13 @@ def test_confirm_handler_failure_deletes_confirmation_intent_and_requested_comme
     )
     monkeypatch.setattr(
         "src.services.intent.handler._delete_comments_after_replacement",
-        lambda _webhook, _settings, comment_ids: deleted_batches.append(
+        lambda _pull_request, comment_ids: deleted_batches.append(
             list(comment_ids)
         ),
     )
     monkeypatch.setattr(
         "src.services.intent.handler._delete_stale_confirm_token_comments_after_replacement",
-        lambda _webhook, _settings, token, **kwargs: stale_tokens.append(token),
+        lambda _pull_request, token, **kwargs: stale_tokens.append(token),
     )
 
     event = {
@@ -2419,13 +2377,13 @@ def test_confirm_handler_foreign_pr_token_deletes_only_current_confirmation(
     )
     monkeypatch.setattr(
         "src.services.intent.handler._delete_comments_after_replacement",
-        lambda _webhook, _settings, comment_ids: deleted_batches.append(
+        lambda _pull_request, comment_ids: deleted_batches.append(
             list(comment_ids)
         ),
     )
     monkeypatch.setattr(
         "src.services.intent.handler._delete_stale_confirm_token_comments_after_replacement",
-        lambda _webhook, _settings, token, **kwargs: stale_tokens.append(token),
+        lambda _pull_request, token, **kwargs: stale_tokens.append(token),
     )
 
     event = {
@@ -2486,13 +2444,13 @@ def test_confirm_handler_action_mismatch_deletes_only_current_confirmation(
     )
     monkeypatch.setattr(
         "src.services.intent.handler._delete_comments_after_replacement",
-        lambda _webhook, _settings, comment_ids: deleted_batches.append(
+        lambda _pull_request, comment_ids: deleted_batches.append(
             list(comment_ids)
         ),
     )
     monkeypatch.setattr(
         "src.services.intent.handler._delete_stale_confirm_token_comments_after_replacement",
-        lambda _webhook, _settings, token, **kwargs: stale_tokens.append(token),
+        lambda _pull_request, token, **kwargs: stale_tokens.append(token),
     )
 
     event = {
@@ -2555,13 +2513,13 @@ def test_confirm_handler_metadata_gap_deletes_only_confirmation_and_keeps_intent
     )
     monkeypatch.setattr(
         "src.services.intent.handler._delete_comments_after_replacement",
-        lambda _webhook, _settings, comment_ids: deleted_batches.append(
+        lambda _pull_request, comment_ids: deleted_batches.append(
             list(comment_ids)
         ),
     )
     monkeypatch.setattr(
         "src.services.intent.handler._delete_stale_confirm_token_comments_after_replacement",
-        lambda _webhook, _settings, token, **kwargs: stale_tokens.append(token),
+        lambda _pull_request, token, **kwargs: stale_tokens.append(token),
     )
 
     event = {
@@ -2613,13 +2571,13 @@ def test_confirm_handler_success_leaves_comments_for_terminal_render(monkeypatch
     stale_tokens: list[str | None] = []
     monkeypatch.setattr(
         "src.services.intent.handler._delete_comments_after_replacement",
-        lambda _webhook, _settings, comment_ids: deleted_batches.append(
+        lambda _pull_request, comment_ids: deleted_batches.append(
             list(comment_ids)
         ),
     )
     monkeypatch.setattr(
         "src.services.intent.handler._delete_stale_confirm_token_comments_after_replacement",
-        lambda _webhook, _settings, token, **kwargs: stale_tokens.append(token),
+        lambda _pull_request, token, **kwargs: stale_tokens.append(token),
     )
 
     event = {
@@ -2792,7 +2750,6 @@ def test_confirm_handler_records_pipeline_metadata_when_registry_enabled(monkeyp
 
 
 def test_confirm_intent_carries_the_intents_frozen_account_binding(monkeypatch):
-    monkeypatch.setattr("src.services.intent.confirm.get_github_token", lambda _: "token")
     monkeypatch.setattr("src.services.intent.confirm.resolve_rules", lambda *_, **__: (None, None))
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
     monkeypatch.setattr("src.domain.intent.plan_lookup.get_bounded_json", lambda *_: {
@@ -2842,6 +2799,7 @@ def test_confirm_intent_carries_the_intents_frozen_account_binding(monkeypatch):
         trigger_id="t",
         pr_number=1,
         repo_name="o/r",
+        github=_github,
     )
 
     assert failures == []

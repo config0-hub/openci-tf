@@ -20,7 +20,7 @@ from src.domain.formatters.artifacts import (
 )
 from src.platform.aws.run_registry import get_run
 from src.platform.aws.ssm import get_github_token
-from src.platform.github.client import GitHubClient, comment_url
+from src.platform.github.client import GitHubClient, comment_url, find_bot_comments
 
 
 def _notification_pr(notification_target: object) -> tuple[str, int] | None:
@@ -98,14 +98,8 @@ def _replace_bot_progress_comment(
     marker: str,
 ) -> int:
     """Delete only bot-authored progress comments that carry the run marker."""
-    bot_login = client.token_login()
-    for comment_id, author_login in client.find_comments_by_body_substring(
-        repo_name,
-        pr_number,
-        marker,
-    ):
-        if author_login == bot_login:
-            client.delete_comment(repo_name, comment_id)
+    for comment in find_bot_comments(client, repo_name, pr_number, (marker, lambda _body: True)):
+        client.delete_comment(repo_name, comment["id"])
     return client.create_comment(repo_name, pr_number, body)
 
 
@@ -117,7 +111,6 @@ def publish_codebuild_link(
     action: str,
     commit_hash: str,
     grace_seconds: int,
-    outer_execution_arn: str | None,
     codebuild_project: str,
     codebuild_build_id: str,
     ssm_github_token_path: str,
@@ -149,15 +142,10 @@ def publish_codebuild_link(
         identity_center_start_url=os.environ.get("AWS_CONSOLE_START_URL") or None,
         identity_center_role_name=os.environ.get("AWS_CONSOLE_ROLE_NAME") or None,
     )
-    console_url = (
-        step_functions_execution_url(outer_execution_arn, region=region)
-        if outer_execution_arn
-        else None
-    )
-    if not console_url:
-        stored = run.get("sfn_execution_arn")
-        if isinstance(stored, str) and stored:
-            console_url = step_functions_execution_url(stored, region=region)
+    console_url = None
+    stored = run.get("sfn_execution_arn")
+    if isinstance(stored, str) and stored:
+        console_url = step_functions_execution_url(stored, region=region)
     if not console_url:
         return {"updated": False, "reason": "missing outer execution ARN"}
     status_body = mutation_status_comment_in_progress(

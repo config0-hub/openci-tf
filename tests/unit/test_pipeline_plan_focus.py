@@ -64,6 +64,17 @@ def test_pipeline_plan_preview_orders_steps_and_omits_report_sections():
     assert body.count("<details>") == body.count("</details>")
 
 
+def test_failed_folder_without_plan_is_unavailable():
+    body = pipeline_plan_preview_comment(
+        [{"folder": "db", "account_id": "123456789012", "succeeded": False, "status": "failed"}],
+        {"db": {"validate.out": "invalid input"}},
+        steps=[["db"]],
+    )
+    assert "| 1/1 | `db` | unavailable |" in body
+    assert "plan unavailable" in body
+    assert "no changes" not in body.lower()
+
+
 def test_destroy_pipeline_plan_preview_reverses_step_order():
     folder_a = "terraform/primary/ap-northeast-1/05-s3-bucket"
     folder_b = "terraform/primary/ap-northeast-1/04-cloudwatch-log-group"

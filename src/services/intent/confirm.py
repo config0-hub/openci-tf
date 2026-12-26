@@ -3,14 +3,15 @@
 """Confirm apply/destroy intent tokens and start execution runs."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from subprocess import TimeoutExpired
 from typing import Any
 
 from src.domain.intent.gates import evaluate_confirm_gates
 from src.domain.intent.models import IntentGateFailure
 from src.domain.intent.plan_lookup import find_newest_fresh_plan_run, load_checked_plans, pinned_plan_has_rules
-from src.platform.aws.ssm import get_github_token
 from src.platform.git.clone import resolve_rules
+from src.platform.github.client import GitHubClient
 from src.platform.aws.intent_registry import IntentTokenConflictError, IntentTokenNotReadyError
 from src.services.intent.registry import get_intent, mark_intent_used
 
@@ -24,7 +25,9 @@ def confirm_intent(
     pr_number: int,
     repo_name: str,
     settings: dict[str, Any],
+    github: Callable[[str], tuple[str, GitHubClient]],
 ) -> tuple[list[IntentGateFailure], dict[str, Any] | None]:
+    """Check an intent again and mark it used. ``github`` maps a token path to the token and its client."""
     record = get_intent(token)
     if record is None:
         return [IntentGateFailure("unknown confirmation token")], None
@@ -47,7 +50,7 @@ def confirm_intent(
         return failures, None
     if not record.folder_pins or tuple(pin.folder for pin in record.folder_pins) != record.folders:
         return [IntentGateFailure("Missing pinned plans. Run a fresh plan.")], None
-    github_token = get_github_token(settings["ssm_openci_tf_github_token"])
+    github_token, _client = github(settings["ssm_openci_tf_github_token"])
     try:
         _, tree = resolve_rules(settings["git_url"], repo_name=repo_name, token=github_token)
         checked_plans = load_checked_plans(

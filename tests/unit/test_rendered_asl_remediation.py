@@ -8,16 +8,11 @@ import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 from unittest.mock import Mock
 
 import pytest
 
 from src.core.models import FolderConfig, MutationVerbConfig, RepoSettings
-from src.domain.engine.inner_run_folder_state import (
-    collect_task_parameters,
-    route_after_placeholder_failure,
-)
 from src.domain.engine.artifact_paths import manifest_key, pr_pointer_key
 from src.domain.engine.manifest import build_failure_manifest, validate_manifest_schema
 from src.domain.engine.outer_map_state import merge_map_item
@@ -32,6 +27,10 @@ from src.services.run_folder import (
     persist_retry_attempt,
     prepare_and_submit,
     write_failure_manifest,
+)
+from tests.helpers.inner_run_folder_state import (
+    collect_task_parameters,
+    route_after_placeholder_failure,
 )
 from tests.unit.manifest_fixtures import (
     committed_success_plan_manifest,
@@ -267,6 +266,7 @@ def test_plan_lookup_destroy_reads_destroy_pointer(monkeypatch):
         repo_name: str = "",
         pr_number: int | None = None,
         checked_plans=None,
+        read_run=None,
     ) -> str | None:
         captured["run_id"] = run_id
         captured["folder"] = folder
@@ -340,6 +340,7 @@ def test_plan_lookup_fallback_uses_pr_scoped_manifest_for_destroy(monkeypatch):
         repo_name: str = "",
         pr_number: int | None = None,
         checked_plans=None,
+        read_run=None,
     ) -> str | None:
         captured["run_id"] = run_id
         captured["folder"] = folder
@@ -433,6 +434,7 @@ def test_plan_lookup_rejects_source_plan_under_different_account(monkeypatch):
         repo_name: str = "",
         pr_number: int | None = None,
         checked_plans=None,
+        read_run=None,
     ) -> str | None:
         captured["account_id"] = account_id
         captured["required_plan_action"] = required_plan_action
@@ -562,7 +564,6 @@ def test_typed_safe_credential_retry_preserves_inputs_without_mutation_pins():
         )
         manifest_event = retry.manifest_event()
         resubmit = retry.resubmit_state()
-        assert manifest_event["registry_only"] is True
         assert manifest_event["credential_expired"] is True
         assert resubmit["attempt"] == 1
         assert resubmit["git_url"] == base_state["git_url"]
@@ -616,7 +617,6 @@ def test_credential_retry_registry_only_skips_canonical_manifest_before_attempt_
         "submitted_at": 1_700_000_000.0,
         "credential_expired": True,
         "failure_reason": "credential expired before retry",
-        "registry_only": True,
         "result": {"attempt": 0, "exec_id": exec_id_attempt0},
     }
     resubmit = persist_retry_attempt.handler(
@@ -652,7 +652,6 @@ def test_credential_retry_registry_only_skips_canonical_manifest_before_attempt_
         "put_json_create_only",
         lambda _bucket, key, _manifest: s3_writes.append(key),
     )
-    monkeypatch.setattr(collect, "copy_object", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "publish_execution_pointer", lambda **_kwargs: None)
     monkeypatch.setattr(
         collect, "put_folder_attempt", lambda **kwargs: registry_calls.append(kwargs)
@@ -764,7 +763,7 @@ def test_plan_lookup_rejects_tampered_source_metadata_and_runtime_mismatch(monke
         ),
     )
 
-    _, head_object, read_object_bytes = complete_plan_object_mocks(
+    _, _, read_object_bytes = complete_plan_object_mocks(
         execution_id=exec_id,
         repo_name="org/repo",
         run_id=run_id,
@@ -789,18 +788,6 @@ def test_plan_lookup_rejects_tampered_source_metadata_and_runtime_mismatch(monke
             return None
         return body
 
-    def head_with_metadata(_bucket: str, key: str) -> dict[str, Any] | None:
-        if key.endswith("plan-metadata.json"):
-            return {
-                "content_length": len(tampered_metadata_body),
-                "content_type": "application/json",
-                "last_modified": __import__("datetime").datetime(
-                    2026, 8, 10, tzinfo=__import__("datetime").timezone.utc
-                ),
-            }
-        return head_object(_bucket, key)
-
-    monkeypatch.setattr("src.domain.intent.plan_lookup.head_object", head_with_metadata)
     monkeypatch.setattr(
         "src.domain.intent.plan_lookup.get_object_bytes", read_metadata_bytes
     )
@@ -832,20 +819,6 @@ def test_plan_lookup_rejects_tampered_source_metadata_and_runtime_mismatch(monke
             return None
         return body
 
-    def head_with_committed_metadata(_bucket: str, key: str) -> dict[str, Any] | None:
-        if key.endswith("plan-metadata.json"):
-            return {
-                "content_length": len(committed_metadata_body),
-                "content_type": "application/json",
-                "last_modified": __import__("datetime").datetime(
-                    2026, 8, 10, tzinfo=__import__("datetime").timezone.utc
-                ),
-            }
-        return head_object(_bucket, key)
-
-    monkeypatch.setattr(
-        "src.domain.intent.plan_lookup.head_object", head_with_committed_metadata
-    )
     monkeypatch.setattr(
         "src.domain.intent.plan_lookup.get_object_bytes", read_committed_metadata_bytes
     )

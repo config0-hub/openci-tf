@@ -51,14 +51,8 @@ MAX_DEPLOYMENT_NAME_PREFIX_CHARS = 42
 MAX_OUTER_VALIDATE_BYTES = 209_000
 """ValidateAndResolve output must leave room for worst-case Map accumulation."""
 
-MAX_OUTER_STATE_BYTES = MAX_OUTER_VALIDATE_BYTES
-"""Backward-compatible alias for validate-stage outer budgeting."""
-
 MAX_OUTER_FOLDER_CONFIG_SERIALIZED_BYTES = 3_584
 """Per-folder config budget so fifty maximum items fit the outer aggregate."""
-
-MAX_OUTER_CHILD_SUMMARY_BYTES = 1_024
-"""Legacy summary-size documentation; complete child output is validated after manifest commit."""
 
 MAX_OUTER_MAP_OUTCOME_BYTES = 4_352
 """Complete outer Map item at max dimensions with run-scoped openci-tf artifact URIs."""

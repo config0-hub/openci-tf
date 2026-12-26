@@ -13,7 +13,6 @@ from src.domain.engine.invocation_id import (
     InvalidInvocationIdentityError,
     derive_run_id,
     extract_delivery_id,
-    extract_request_id,
     validate_delivery_id,
 )
 
@@ -34,11 +33,6 @@ def test_extract_delivery_id_missing_returns_none():
 def test_extract_delivery_id_rejects_bad_shape(value):
     with pytest.raises(InvalidInvocationIdentityError):
         extract_delivery_id({"x-github-delivery": value})
-
-
-def test_extract_request_id_reads_api_gateway_context():
-    event = {"requestContext": {"requestId": _GUID_A.upper()}}
-    assert extract_request_id(event) == _GUID_A.lower()
 
 
 def test_pull_request_synchronize_deliveries_differ():

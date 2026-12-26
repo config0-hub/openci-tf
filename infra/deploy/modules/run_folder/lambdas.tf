@@ -36,9 +36,6 @@ resource "aws_lambda_function" "this" {
         AWS_CONSOLE_ROLE_NAME              = var.aws_console_role_name
         RUN_REGISTRY_TABLE_NAME            = "${var.project_name}-run-registry"
       } : {},
-      contains(["poll-done"], each.key) && local.mutation_lane ? {
-        ENGINE_CODEBUILD_PROJECT_NAME = local.engine_codebuild_project_name
-      } : {},
       each.key == "persist-retry-attempt" || each.key == "write-failure-manifest" || each.key == "collect" || each.key == "prepare-and-submit" ? {
         RUN_REGISTRY_TABLE_NAME    = "${var.project_name}-run-registry"
         RUN_HISTORY_RETENTION_DAYS = tostring(var.run_history_retention_days)

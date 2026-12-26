@@ -242,7 +242,7 @@ def test_poll_done_rejects_300kb_engine_marker_at_read(monkeypatch):
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
 
     def oversized(*_args, **_kwargs):
-        raise ValueError(f"JSON object exceeds {MAX_DONE_MARKER_BYTES} bytes: s3://done/run.abc.0/done")
+        raise s3.ObjectTooLargeError(f"JSON object exceeds {MAX_DONE_MARKER_BYTES} bytes: s3://done/run.abc.0/done")
 
     monkeypatch.setattr(poll_done, "get_bounded_json_with_meta", oversized)
     with pytest.raises(DoneMarkerTooLargeError, match="exceeds"):
@@ -254,7 +254,7 @@ def test_poll_done_rejects_multi_mib_engine_marker_at_read(monkeypatch):
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
 
     def oversized(*_args, **_kwargs):
-        raise ValueError(f"JSON object exceeds {MAX_DONE_MARKER_BYTES} bytes: s3://done/run.big.0/done")
+        raise s3.ObjectTooLargeError(f"JSON object exceeds {MAX_DONE_MARKER_BYTES} bytes: s3://done/run.big.0/done")
 
     monkeypatch.setattr(poll_done, "get_bounded_json_with_meta", oversized)
     with pytest.raises(DoneMarkerTooLargeError, match="exceeds"):
@@ -331,7 +331,7 @@ def test_marker_above_done_limit_raises_typed_error(monkeypatch):
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
 
     def oversized(*_args, **_kwargs):
-        raise ValueError(f"JSON object exceeds {MAX_DONE_MARKER_BYTES} bytes: s3://done/run/done")
+        raise s3.ObjectTooLargeError(f"JSON object exceeds {MAX_DONE_MARKER_BYTES} bytes: s3://done/run/done")
 
     monkeypatch.setattr(poll_done, "get_bounded_json_with_meta", oversized)
     with pytest.raises(DoneMarkerTooLargeError, match="exceeds"):
@@ -357,6 +357,7 @@ def test_declared_content_length_overflow_raises(monkeypatch):
     body.read.return_value = b"{" + (b"x" * 128)
     client.get_object.return_value = {
         "Body": body,
+        "ContentLength": 64,
         "LastModified": _fresh_modified(),
         "VersionId": "v1",
     }
@@ -452,7 +453,6 @@ def test_collect_after_bounded_poll_shape_produces_single_manifest(monkeypatch):
     monkeypatch.setenv("DONE_BUCKET_NAME", "done")
     monkeypatch.setenv("PACKAGE_BUCKET_NAME", "packages")
     monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
-    monkeypatch.setattr(collect, "copy_object", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "publish_execution_pointer", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "put_json_create_only", lambda *_args, **_kwargs: "v1")
     monkeypatch.setattr(

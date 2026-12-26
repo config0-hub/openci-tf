@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from src.core.models import WebhookInfo
-from src.domain.engine.invocation_id import InvalidInvocationIdentityError, extract_request_id
 
 
 # ---------------------------------------------------------------------------
@@ -29,7 +28,6 @@ class NormalizedEvent:
     headers: dict[str, str]  # HTTP headers (lowercased keys)
     trigger_id: str  # extracted from path or payload
     is_base64: bool = False
-    request_id: str | None = None  # API Gateway requestContext.requestId when present
 
 
 def detect_event_source(event: dict[str, Any]) -> tuple[str, dict[str, Any]]:
@@ -68,22 +66,11 @@ def extract_normalized_event(event: dict[str, Any]) -> NormalizedEvent:
     """
     source, payload = detect_event_source(event)
 
-    request_id = None
     if source == "api_gateway":
         trigger_id = (payload.get("pathParameters") or {}).get("trigger_id", "")
         raw_headers = payload.get("headers") or {}
         body = payload.get("body", "")
         is_base64 = payload.get("isBase64Encoded", False)
-        try:
-            request_id = extract_request_id(payload)
-        except InvalidInvocationIdentityError:
-            # request_id (requestContext.requestId) is an OPTIONAL API Gateway
-            # correlation field used only as an ingress-identity fallback; a
-            # malformed value is treated the same as an absent one. This
-            # deliberately diverges from handler.py's hard-400 policy for
-            # extract_delivery_id, which validates the REQUIRED
-            # X-GitHub-Delivery header that anchors run identity/idempotency.
-            request_id = None
     else:
         # SNS and direct invocation: payload is the unwrapped message.
         # Support two shapes:
@@ -105,7 +92,6 @@ def extract_normalized_event(event: dict[str, Any]) -> NormalizedEvent:
         headers=headers,
         trigger_id=trigger_id,
         is_base64=is_base64,
-        request_id=request_id,
     )
 
 # Actions that indicate an actionable PR comment

@@ -146,7 +146,6 @@ def test_manifest_collect_binding_validation_accepts_complete_manifest(monkeypat
     monkeypatch.setattr(
         collect, "get_bounded_json", lambda *_args, **_kwargs: plan_metadata
     )
-    monkeypatch.setattr(collect, "copy_object", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "put_json_create_only", fake_put)
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
     monkeypatch.setenv("DONE_BUCKET_NAME", "done")
@@ -1010,7 +1009,6 @@ def test_collect_reconciles_committed_success_on_failed_event(monkeypatch):
         return plan_metadata
 
     monkeypatch.setattr(collect, "get_bounded_json", fake_get_bounded_json)
-    monkeypatch.setattr(collect, "copy_object", lambda **_kwargs: None)
     monkeypatch.setattr(
         collect,
         "put_json_create_only",
@@ -1090,16 +1088,21 @@ def test_discover_folder_paths_maps_nfd_physical_to_nfc_key(tmp_path):
 
 
 def test_justfile_passes_lifecycle_variables_to_foundation_and_deploy():
-    justfile = (Path(__file__).parents[2] / "justfile").read_text().replace(" ", "")
-    for key in (
-        "tmp_lifecycle_days",
-        "package_lifecycle_days",
-        "done_lifecycle_days",
-        "plan_retention_days",
-    ):
-        assert f"get-or{key}" in justfile
-    assert "tmp_lifecycle_days=${TMP_LIFECYCLE_DAYS}" in justfile
-    assert "plan_retention_days=${PLAN_RETENTION_DAYS}" in justfile
+    repo_root = Path(__file__).parents[2]
+    justfile = (repo_root / "justfile").read_text()
+    for builder in ("foundation_tfvars.sh", "deploy_tfvars.sh"):
+        # The apply recipe and the destroy recipe both call the one builder.
+        assert justfile.count(f"./scripts/{builder} ") == 2
+        script = (repo_root / "scripts" / builder).read_text().replace(" ", "")
+        for key in (
+            "tmp_lifecycle_days",
+            "package_lifecycle_days",
+            "done_lifecycle_days",
+            "plan_retention_days",
+        ):
+            assert f"get-or{key}" in script
+        assert "tmp_lifecycle_days=${TMP_LIFECYCLE_DAYS}" in script
+        assert "plan_retention_days=${PLAN_RETENTION_DAYS}" in script
 
 
 def test_engine_install_script_targets_adjacent_engine_tree():
@@ -1446,8 +1449,9 @@ def test_verify_uses_canonical_engine_source_and_bucket_names():
     assert "source copy target-connect" in script
     assert "bootstrap foundation deploy target-connect engine" not in script
     assert "bootstrap foundation deploy target-connect engine-02-deploy" not in script
-    assert 'for b in internal "done"; do' in script
-    assert "engine bucket ${PROJECT}-${b}-${ACCOUNT_ID}" not in script
+    assert 'engine_bucket_prefix "$PROJECT" "$ACCOUNT_ID"' in script
+    assert 'engine_prefixes=("$PROJECT" "${PROJECT}-engine-${ACCOUNT_ID}")' in script
+    assert 'engine bucket ${prefix}-${b}' in script
     assert "account_bucket_exists.sh" in script
 
 
@@ -1842,7 +1846,8 @@ def _run_recipe_journey(
         (work / "infra" / root).mkdir(parents=True)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    shutil.copy(repo_root / "scripts/phase_timing.sh", work / "scripts/phase_timing.sh")
+    for script in ("phase_timing.sh", "foundation_tfvars.sh", "deploy_tfvars.sh"):
+        shutil.copy(repo_root / "scripts" / script, work / "scripts" / script)
     calls = tmp_path / "calls"
     every_stub = {"aws": 'echo 123456789012\n'} | stubs
     for name, text in every_stub.items():
@@ -2041,8 +2046,8 @@ def test_justfile_worktree_link_comment_makes_every_import_resolve(tmp_path):
     justfile = (Path(__file__).parents[2] / "justfile").read_text()
     header = justfile.split("\nset positional-arguments", 1)[0].splitlines()
     ln_line = next(line.lstrip("# ") for line in header if line.lstrip("# ").startswith("ln "))
-    imports = [line.split("'")[1] for line in header if line.startswith("import '")]
-    assert imports
+    imports = [line.split("'")[1] for line in header if line.startswith("import? '")]
+    assert len(imports) == 3
     main = tmp_path / "openci-tf"
     worktree = tmp_path / "openci-tf-wt-x"
     for path in imports:

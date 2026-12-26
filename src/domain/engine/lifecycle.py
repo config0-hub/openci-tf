@@ -7,7 +7,7 @@ import os
 from datetime import datetime, time, timedelta, timezone
 
 
-def _iso_z(dt: datetime) -> str:
+def iso_z(dt: datetime) -> str:
     return dt.replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
@@ -45,4 +45,4 @@ def s3_lifecycle_expiration_utc(last_modified: datetime, retention_days: int) ->
 
 def conservative_api_expiry_iso(last_modified: datetime, retention_days: int) -> str:
     """Conservative API artifact expiry derived from object LastModified and retention days."""
-    return _iso_z(s3_lifecycle_expiration_utc(last_modified, retention_days))
+    return iso_z(s3_lifecycle_expiration_utc(last_modified, retention_days))

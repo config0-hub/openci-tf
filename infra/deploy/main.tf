@@ -31,17 +31,13 @@ provider "aws" {
 
 # ref 4353245 - openci-tf remote executor consistency naming
 locals {
-  executor_readonly_role_name  = "${var.project_name}-executor-readonly"
-  executor_poweruser_role_name = "${var.project_name}-executor-poweruser"
-  executor_remote_role_name    = "${var.project_name}-executor-remote"
-  executor_local_role_name     = "${var.project_name}-executor-local"
-  ecr_image_uri                = "${module.ecr.repository_url}@${data.aws_ecr_image.openci_tf.image_digest}"
+  executor_remote_role_name = "${var.project_name}-executor-remote"
+  ecr_image_uri             = "${module.ecr.repository_url}@${data.aws_ecr_image.openci_tf.image_digest}"
 }
 
 module "ecr" {
   source       = "./modules/ecr"
   project_name = var.project_name
-  tags         = var.tags
 }
 
 data "aws_ecr_image" "openci_tf" {
@@ -153,7 +149,6 @@ module "openci_tf" {
   ecr_image_uri = local.ecr_image_uri
   tags          = var.tags
 
-  engine_init_lambda_name              = data.aws_lambda_function.engine_init.function_name
   engine_init_lambda_arn               = data.aws_lambda_function.engine_init.arn
   engine_codebuild_project_name        = "${local.engine_name}-worker"
   tmp_bucket_name                      = data.aws_s3_bucket.tmp.bucket

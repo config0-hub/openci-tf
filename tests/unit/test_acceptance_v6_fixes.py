@@ -47,15 +47,15 @@ def test_package_upload_sets_application_zip_content_type(monkeypatch):
     captured: dict = {}
 
     class Client:
-        def upload_file(self, path, bucket, key, ExtraArgs=None):
-            captured.update({"path": path, "bucket": bucket, "key": key, "ExtraArgs": ExtraArgs or {}})
+        def put_object(self, **params):
+            captured.update(params)
 
     monkeypatch.setattr(s3.boto3, "client", lambda *_args, **_kwargs: Client())
     with tempfile.NamedTemporaryFile(suffix=".zip") as tmp:
         with zipfile.ZipFile(tmp.name, "w") as archive:
             archive.writestr("payload.txt", "x")
         s3.upload_file(tmp.name, "pkg", "run.zip", content_type="application/zip")
-    assert captured["ExtraArgs"] == {"ContentType": "application/zip"}
+    assert captured["ContentType"] == "application/zip"
 
 
 def test_prepare_bounded_package_upload_uses_application_zip(monkeypatch):
@@ -252,7 +252,6 @@ def test_collect_rejects_wrong_existing_physical_bucket(bucket_field: str, patte
     monkeypatch.setenv("PACKAGE_BUCKET_NAME", "pkg")
     monkeypatch.setattr(collect, "head_object", head_object)
     monkeypatch.setattr(collect, "get_object_bytes", read_object_bytes)
-    monkeypatch.setattr(collect, "copy_object", lambda **_kwargs: None)
     monkeypatch.setattr(collect, "put_json_create_only", lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("exists")))
     monkeypatch.setattr(collect, "get_bounded_json", lambda bucket, key, limit: committed if key.endswith("manifest.json") else plan_metadata)
     with pytest.raises(ValueError, match=pattern):
@@ -333,7 +332,7 @@ def test_put_json_create_only_uses_bounded_manifest_read(monkeypatch):
         {"Error": {"Code": "PreconditionFailed", "Message": "exists"}},
         "PutObject",
     )
-    client.head_object.return_value = {"ContentLength": MAX_MANIFEST_BYTES + 1}
+    client.get_object.return_value = {"ContentLength": MAX_MANIFEST_BYTES + 1, "Body": Mock()}
     monkeypatch.setattr(s3.boto3, "client", lambda *_args, **_kwargs: client)
     with pytest.raises(ValueError, match=str(MAX_MANIFEST_BYTES)):
         s3.put_json_create_only("tmp", "run/manifest.json", {"version": 1})

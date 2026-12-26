@@ -16,8 +16,8 @@ from src.domain.engine.manifest import (
     build_manifest,
     validate_manifest_schema,
 )
+from src.domain.engine.artifact_paths import artifact_names as prepare_artifact_names
 from src.services.run_folder import collect
-from src.services.run_folder.prepare_and_submit import _artifact_names as prepare_artifact_names
 from tests.helpers.rendered_run_folder_asl import load_rendered_run_folder_definition
 from tests.unit.manifest_fixtures import complete_plan_object_mocks
 

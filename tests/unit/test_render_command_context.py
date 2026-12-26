@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 import requests
@@ -323,9 +325,6 @@ def test_terminal_apply_recovers_metadata_and_deletes_request_intent_and_confirm
     swept_tokens: list[str | None] = []
 
     class Client:
-        def find_comments_by_tag(self, *_args):
-            return []
-
         def delete_comment(self, *_args):
             return None
 
@@ -519,7 +518,7 @@ def test_render_cleanup_failure_raises(monkeypatch):
     monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
 
     with pytest.raises(requests.RequestException, match="github delete failed"):
-        render.handler(_plan_event(), None)
+        render.handler(_plan_event(action="apply"), None)
 
 
 def test_terminal_mutation_cleanup_retries_then_raises(monkeypatch):
@@ -749,35 +748,97 @@ def test_read_only_pipeline_failure_does_not_delete_command_comments(monkeypatch
     assert swept == []
 
 
-def test_render_cleanup_404_is_not_an_error(monkeypatch):
+class _GitHub:
+    """One pull request at the HTTP session. ``calls`` gets one line per request."""
+
+    def __init__(self, comments: dict[int, str]) -> None:
+        self.comments = comments
+        self.calls: list[str] = []
+
+    def request(
+        self, _session: requests.Session, method: str, url: str, **kwargs: Any
+    ) -> SimpleNamespace:
+        path = url.removeprefix("https://api.github.com")
+        self.calls.append(f"{method} {path}")
+        if (method, path) == ("GET", "/user"):
+            return self._answer({"login": "openci-bot"})
+        if (method, path) == ("GET", "/repos/org/repo/issues/7/comments"):
+            first_page = kwargs["params"]["page"] == 1
+            return self._answer(
+                [
+                    {"id": comment_id, "user": {"login": "openci-bot"}, "body": body}
+                    for comment_id, body in self.comments.items()
+                    if first_page
+                ]
+            )
+        if (method, path) == ("POST", "/repos/org/repo/issues/7/comments"):
+            comment_id = max(self.comments, default=0) + 1
+            self.comments[comment_id] = kwargs["json"]["body"]
+            return self._answer({"id": comment_id})
+        assert method == "DELETE", (method, path)
+        comment_id = int(path.removeprefix("/repos/org/repo/issues/comments/"))
+        gone = self.comments.pop(comment_id, None) is None
+        return self._answer(None, status_code=404 if gone else 204)
+
+    @staticmethod
+    def _answer(payload: Any, *, status_code: int = 200) -> SimpleNamespace:
+        response = SimpleNamespace(status_code=status_code, json=lambda: payload, links={})
+
+        def raise_for_status() -> None:
+            if status_code >= 400:
+                raise requests.HTTPError(response=response)
+
+        response.raise_for_status = raise_for_status
+        return response
+
+
+def _render_both(
+    monkeypatch, github: _GitHub, event: dict[str, Any]
+) -> tuple[list[str], list[str]]:
+    """Run the placeholder and the final render. Return the GitHub calls of each."""
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
+    monkeypatch.delenv("RUN_REGISTRY_TABLE_NAME", raising=False)
     monkeypatch.setattr(render, "get_github_token", lambda _: "token")
     monkeypatch.setattr(render.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _: object()))
     monkeypatch.setattr(render, "list_text_prefix", lambda *_: {})
     monkeypatch.setattr(render, "_plan_artifact_metadata", lambda *_, **__: None)
     monkeypatch.setattr(render.run_lock, "release", lambda *_, **__: None)
-    monkeypatch.setattr(render, "_delete_and_repost", lambda *_args, **_kwargs: 1)
-    monkeypatch.setattr(render, "_delete_generated_comment", lambda *_, **__: None)
-    monkeypatch.setattr(render, "_delete_transient_status_comment", lambda *_args: [])
+    monkeypatch.setattr(
+        requests.Session,
+        "request",
+        lambda session, method, url, **kwargs: github.request(session, method, url, **kwargs),
+    )
+    placeholder = render.handler(
+        {
+            **event,
+            "placeholder": True,
+            "outcomes": [],
+            "map_items": [{"folder": "infra/a", "account_id": "123456789012"}],
+        },
+        None,
+    )
+    assert placeholder == {"placeholder_rendered": True}
+    placeholder_calls, github.calls = github.calls, []
+    assert render.handler(event, None) == {"execution_failed": False, "rendered": True}
+    return placeholder_calls, github.calls
 
-    class Client:
-        def find_comments_by_tag(self, *_args):
-            return []
 
-        def delete_comment(self, *_args):
-            response = SimpleNamespace(status_code=404)
-            raise requests.HTTPError(response=response)
+def test_plain_plan_deletes_no_command_comment(monkeypatch):
+    """The webhook deleted comment 42 before the run, and a plan posts no status comment."""
+    github = _GitHub({10: "openci-tf commands"})
 
-    monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
+    placeholder_calls, final_calls = _render_both(monkeypatch, github, _plan_event())
 
-    result = render.handler(_plan_event(), None)
+    assert "DELETE /repos/org/repo/issues/comments/42" not in placeholder_calls + final_calls
+    # One listing is one GET: GitHub names no page after the page with the comments.
+    # Each replaced comment is one listing, and each render reads the bot login once.
+    assert Counter(call.split()[0] for call in placeholder_calls) == {"GET": 3, "POST": 2}
+    # The final render deletes the two placeholder comments and posts the folder result.
+    assert Counter(call.split()[0] for call in final_calls) == {"GET": 3, "DELETE": 2, "POST": 1}
 
-    assert result["rendered"] is True
-    assert "comment_cleanup_warnings" not in result
 
-
-@pytest.mark.parametrize("flag", ["early_placeholder", "placeholder", "pipeline_failure"])
+@pytest.mark.parametrize("flag", ["placeholder", "pipeline_failure"])
 def test_render_paths_prefix_command_context(flag, monkeypatch):
     monkeypatch.setenv("AWS_REGION", "us-east-1")
     monkeypatch.setattr(render, "get_github_token", lambda _: "token")
@@ -788,15 +849,8 @@ def test_render_paths_prefix_command_context(flag, monkeypatch):
             captured.append(body)
             return 1
 
-        def find_comments_by_tag(self, *_args):
-            return []
-
         def delete_comment(self, *_args):
             return None
-
-        def delete_and_repost(self, _repo, _pr, body, _tag):
-            captured.append(body)
-            return 1
 
     monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
     monkeypatch.setattr(render, "_delete_and_repost", lambda *_args, **kwargs: captured.append(_args[3]) or 1)
@@ -809,16 +863,7 @@ def test_render_paths_prefix_command_context(flag, monkeypatch):
     monkeypatch.setattr(render.run_lock, "release", lambda *_, **__: None)
 
     base = _plan_event()
-    if flag == "early_placeholder":
-        render.handler(
-            {
-                **base,
-                "early_placeholder": True,
-                "execution_arn": "arn:aws:states:us-east-1:123456789012:execution:openci-tf:run",
-            },
-            None,
-        )
-    elif flag == "placeholder":
+    if flag == "placeholder":
         render.handler(
             {
                 **base,

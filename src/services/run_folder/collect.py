@@ -32,12 +32,11 @@ from src.domain.engine.pointer_publish import publish_execution_pointer
 from src.platform.aws.run_registry import put_folder_attempt
 from src.platform.aws.run_registry.step_index import registry_step_index_from_state
 from src.platform.aws.s3 import (
-    copy_object,  # noqa: F401 - retained as a unit-test compatibility seam
     get_bounded_json,
     get_object_bytes,
     head_object,
     put_json_create_only,
-    s3_client,
+    put_text,
 )
 
 from src.services.run_folder.check_evidence import read_check_evidence
@@ -47,20 +46,6 @@ logger = get_logger(__name__)
 _MAX_COLLECT_ATTEMPTS = 3
 _MAX_DRIFT_RESULT_BYTES = 1_024
 _STEP_OUTPUT_TAIL_CHARS = 300
-
-
-def _put_pointer_object(
-    *, bucket: str, key: str, body: bytes, if_match: str | None = None
-) -> None:
-    params: dict[str, object] = {
-        "Bucket": bucket,
-        "Key": key,
-        "Body": body,
-        "ContentType": "text/plain",
-    }
-    if if_match is not None:
-        params["IfMatch"] = if_match
-    s3_client().put_object(**params)
 
 
 def _step_failure_evidence(done_uri: str) -> str:
@@ -476,7 +461,7 @@ def handler(event: dict, _context: object) -> dict:
             ),
             execution_id=run_id,
             head_object=head_object,
-            put_text=_put_pointer_object,
+            put_text=put_text,
             get_text=lambda bucket, key: get_object_bytes(bucket, key, max_bytes=128),
         )
     registry_error: Exception | None = None

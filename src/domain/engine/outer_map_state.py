@@ -66,7 +66,6 @@ OPTIONAL_COMPACT_MAP_ITEM_FIELDS = frozenset(
 
 BOUNDED_TASK_CATCH_ERROR = "nested execution failed"
 BOUNDED_MAP_CATCH_ERROR = "map execution failed"
-BOUNDED_RENDER_CATCH_ERROR = "render failed"
 
 
 def validate_folder_config_outer_size(folder_config: object) -> None:
@@ -359,11 +358,9 @@ def validate_outer_resolve_result(result: dict[str, Any]) -> None:
     map_shared = result.get("map_shared") if isinstance(result.get("map_shared"), dict) else None
     if isinstance(map_items, list) and map_items:
         for shape in ("success", "failure", "malformed", "task-catch", "map-catch"):
-            validate_outer_transition_sequence(
-                validate_output=result,
-                placeholder_result={"placeholder_rendered": True},
-                outcomes=_project_production_outcomes(map_items, shape=shape, map_shared=map_shared),
-            )
+            outcomes = _project_production_outcomes(map_items, shape=shape, map_shared=map_shared)
+            post_map = apply_map_outcomes_transition(result, outcomes)
+            assert_outer_state_within_budget(render_pr_input_state(post_map), stage="render-pr-input")
 
 
 def build_compact_resolve_result(
@@ -379,7 +376,6 @@ def build_compact_resolve_result(
             **event,
             "run_id": run_id,
             "map_items": [],
-            "current_step_items": [],
             "steps": event.get("steps", []),
             "step_index": 0,
             "step_count": 0,
@@ -405,9 +401,6 @@ def build_compact_resolve_result(
         steps = _resolved_steps(event, compact_items)
         result["steps"] = steps
         result["step_count"] = len(steps)
-        result["current_step_items"] = _items_for_step(
-            compact_items, 0, steps=steps
-        )
     else:
         result["steps"] = []
     validate_outer_resolve_result(result)
@@ -422,21 +415,6 @@ def _resolved_steps(event: dict[str, Any], items: list[dict[str, Any]]) -> list[
     if not folders:
         return []
     return [folders]
-
-
-def _items_for_step(
-    items: list[dict[str, Any]],
-    step_index: int,
-    *,
-    steps: list[list[str]] | None = None,
-) -> list[dict[str, Any]]:
-    """Return compact map items for one pipeline step with the cursor step_index stamped."""
-    if steps is not None and 0 <= step_index < len(steps):
-        folders = frozenset(steps[step_index])
-        selected = [item for item in items if item.get("folder") in folders]
-    else:
-        selected = [item for item in items if item.get("step_index") == step_index]
-    return [{**item, "step_index": step_index} for item in selected]
 
 
 def outer_state_budget_summary() -> dict[str, int]:
