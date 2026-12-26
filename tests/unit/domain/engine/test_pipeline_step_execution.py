@@ -68,13 +68,12 @@ def test_twenty_folder_pipeline_keeps_outer_state_budget() -> None:
     ]
 
 
-def test_pipeline_summary_renders_per_step_status_table() -> None:
+def test_pipeline_summary_marks_a_step_with_a_missing_folder_as_not_run() -> None:
     rendered = summary(
         [
             {"folder": "infra/vpc", "status": "succeeded", "account_id": "123456789012", "step_index": 0},
             {"folder": "infra/rds", "status": "succeeded", "account_id": "123456789012", "step_index": 1},
             {"folder": "infra/ec2", "status": "infrastructure_error", "account_id": "123456789012", "step_index": 1},
-            {"folder": "infra/app", "status": "skipped", "account_id": "123456789012", "step_index": 2},
         ],
         steps=[["infra/vpc"], ["infra/rds", "infra/ec2"], ["infra/app"]],
     )
@@ -82,7 +81,8 @@ def test_pipeline_summary_renders_per_step_status_table() -> None:
     assert "Step 1/3 · infra/vpc · ok" in rendered
     assert "Step 2/3 · infra/rds, infra/ec2 · failed" in rendered
     assert "Step 3/3 · infra/app · not run" in rendered
-    assert "| `infra/app` | ⏭️ | ⏭️ |   |" in rendered
+    assert "**3 folders**" in rendered
+    assert "| `infra/app` |" not in rendered
 
 
 def test_pipeline_step_index_matches_between_inner_collect_and_final_replay() -> None:

@@ -1878,8 +1878,6 @@ def _pipeline_step_status(
     found = [by_folder.get(folder) for folder in folders]
     if not found or any(item is None for item in found):
         return "not run"
-    if all(item is not None and item.get("status") == "skipped" for item in found):
-        return "not run"
     for item in found:
         if item is None:
             return "not run"
