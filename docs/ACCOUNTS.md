@@ -147,14 +147,20 @@ For mutation lanes it uses `<poweruser_role_name>` instead.
 
 ## How a run notices its result (`poll_seconds`)
 
-When the engine writes a folder's result, S3 calls a small Lambda that ends the
-folder's wait at once. If that wake-up does not arrive, the run looks for the
-result itself. The optional key `poll_seconds` in `.openci_tf/config.yaml` sets
-the seconds between two looks for every command of the folder. It is a whole
-number from 15 to 45, and the default is 30:
+When the engine writes a folder's result, S3 sends an event to a small Lambda.
+An event that arrives in time normally ends the folder's wait early. Otherwise
+the next look finds the result, if it comes before the run's deadline. The
+optional key `poll_seconds` in `.openci_tf/config.yaml` sets the seconds between
+two looks for every command of the folder. It is a whole number from 15 to 45,
+and the default is 30. When a longer wait would reach the deadline, the run
+waits 30 seconds instead.
+
+A plan of 1,800 seconds also needs `execution_target: codebuild`, because the
+default target, Lambda, stops after at most 900 seconds:
 
 ```yaml
 account_alias: primary
+execution_target: codebuild
 timeout: 1800
 poll_seconds: 45
 ```
