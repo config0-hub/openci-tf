@@ -570,14 +570,4 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             error.__cause__ or error,
         )
         return _response(502, {"error": "Unable to start run"})
-    logger.info(
-        "accepted GitHub delivery %s",
-        delivery_id,
-        extra={
-            "run_id": run_id,
-            "trigger_id": info.trigger_id,
-            "repo": settings.repo_name,
-            "action": action,
-        },
-    )
     return _response(200, {"message": "Accepted", "run_id": run_id, "created": created})

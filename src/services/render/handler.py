@@ -1075,10 +1075,7 @@ def _normalize_config_resolution_error(event: dict[str, Any]) -> dict[str, Any]:
 
 
 def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
-    # The normalize and collect calls carry the run id inside the state.
-    state = event.get("state")
-    run_id = event.get("run_id") or (state.get("run_id") if isinstance(state, dict) else None)
-    logger.info("render handler invoked", extra={"run_id": run_id, "action": event.get("action")})
+    logger.info("render handler invoked", extra={"action": event.get("action")})
     if event.get("normalize_config_error") is True:
         return _normalize_config_resolution_error(event)
     if event.get("normalize_folder_outcome") is True:

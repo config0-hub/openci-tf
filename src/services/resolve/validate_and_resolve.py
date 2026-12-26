@@ -267,10 +267,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         raise ValueError(f"unsafe action: {action}")
     settings, webhook = event["settings"], event["webhook_info"]
     repo = webhook["repo_name"]
-    logger.info(
-        "validate_and_resolve handler invoked",
-        extra={"run_id": event.get("run_id"), "repo": repo, "action": action},
-    )
+    logger.info("validate_and_resolve handler invoked", extra={"repo": repo, "action": action})
     token = get_github_token(settings["ssm_openci_tf_github_token"])
     commit_hash = _pinned_commit_hash(webhook)
     validated_url = validate_clone_source(settings["git_url"], webhook.get("repo_name", ""))

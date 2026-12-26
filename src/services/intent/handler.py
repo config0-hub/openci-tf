@@ -322,10 +322,6 @@ def _record_confirmed_pipeline_metadata(
 
 
 def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
-    logger.info(
-        "intent create handler invoked",
-        extra={"run_id": event.get("run_id"), "action": event.get("action")},
-    )
     action = str(event.get("action") or "")
     folders = event.get("folders") or []
     webhook = event["webhook_info"]
@@ -490,10 +486,6 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
 
 
 def confirm_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
-    logger.info(
-        "intent confirm handler invoked",
-        extra={"run_id": event.get("run_id"), "action": event.get("action")},
-    )
     action = str(event.get("action") or "")
     token = str(event.get("confirm_token") or "")
     webhook = event["webhook_info"]
