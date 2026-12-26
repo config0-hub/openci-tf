@@ -268,6 +268,8 @@ def test_wake_lambda_uses_the_product_image_and_the_shared_retention() -> None:
 
 def test_done_bucket_calls_the_wake_lambda_for_done_markers() -> None:
     permission = _block(_WAKE_TF, "aws_lambda_permission", "wake")
+    assert 'action = "lambda:InvokeFunction"' in permission
+    assert "function_name = aws_lambda_function.wake.function_name" in permission
     assert 'principal = "s3.amazonaws.com"' in permission
     assert "source_arn = var.done_bucket_arn" in permission
     assert "source_account = local.account_id" in permission
