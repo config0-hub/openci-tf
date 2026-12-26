@@ -1449,8 +1449,9 @@ def test_verify_uses_canonical_engine_source_and_bucket_names():
     assert "source copy target-connect" in script
     assert "bootstrap foundation deploy target-connect engine" not in script
     assert "bootstrap foundation deploy target-connect engine-02-deploy" not in script
-    assert 'for b in internal "done"; do' in script
-    assert "engine bucket ${PROJECT}-${b}-${ACCOUNT_ID}" not in script
+    assert 'engine_bucket_prefix "$PROJECT" "$ACCOUNT_ID"' in script
+    assert 'engine_prefixes=("$PROJECT" "${PROJECT}-engine-${ACCOUNT_ID}")' in script
+    assert 'engine bucket ${prefix}-${b}' in script
     assert "account_bucket_exists.sh" in script
 
 

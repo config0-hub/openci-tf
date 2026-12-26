@@ -359,8 +359,16 @@ check "KMS alias ${PROJECT}-foundation" "$WANT" kms_alias_exists "${PROJECT}-fou
 for f in init-job worker finalizer; do
   check "engine lambda ${PROJECT}-${f}" "$WANT" lambda_exists "${PROJECT}-${f}"
 done
-for b in internal "done"; do
-  check "engine bucket ${PROJECT}-${b}" "$WANT" bucket_exists "${PROJECT}-${b}"
+if [ "$MODE" = clean ]; then
+  engine_prefixes=("$PROJECT" "${PROJECT}-engine-${ACCOUNT_ID}")
+else
+  installed_prefix="$(engine_bucket_prefix "$PROJECT" "$ACCOUNT_ID")"
+  engine_prefixes=("$installed_prefix")
+fi
+for prefix in "${engine_prefixes[@]}"; do
+  for b in internal done; do
+    check "engine bucket ${prefix}-${b}" "$WANT" bucket_exists "${prefix}-${b}"
+  done
 done
 check "engine codebuild project ${PROJECT}-worker" "$WANT" codebuild_exists "${PROJECT}-worker"
 check "engine state machine ${PROJECT}-codebuild" "$WANT" sfn_exists "${PROJECT}-codebuild"

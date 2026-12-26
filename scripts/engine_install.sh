@@ -16,6 +16,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENGINE_ROOT="$(cd "$ENGINE_ROOT" && pwd)"
 # shellcheck source=scripts/engine_state_key.sh
 source "${ROOT_DIR}/scripts/engine_state_key.sh"
+# shellcheck source=scripts/account_bucket_exists.sh
+source "${ROOT_DIR}/scripts/account_bucket_exists.sh"
+ENGINE_BUCKET_PREFIX="$(engine_bucket_prefix "$PROJECT_PREFIX" "$ACCT")"
 
 if [ ! -f "${ENGINE_ROOT}/scripts/build-release-zip.sh" ]; then
   echo "ERROR: engine checkout missing scripts/build-release-zip.sh: ${ENGINE_ROOT}" >&2
@@ -103,6 +106,9 @@ fi
   cat >>terraform.tfvars <<EOF
 engine_image_uri                 = "${ENGINE_IMAGE_URI}"
 EOF
+  if [ "$ENGINE_BUCKET_PREFIX" != "$PROJECT_PREFIX" ]; then
+    printf 'bucket_prefix = "%s"\n' "$ENGINE_BUCKET_PREFIX" >>terraform.tfvars
+  fi
   terraform apply -input=false -auto-approve
 )
 "${ROOT_DIR}/scripts/upload_source.sh" "$STATE_BUCKET" engine "$ENGINE_ROOT" infra/02-deploy

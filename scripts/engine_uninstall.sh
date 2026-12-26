@@ -110,6 +110,7 @@ fi
 (
   cd "$DEPLOY_DIR"
   if [ -f terraform.tfvars ]; then
+    # Reuse the install's bucket_prefix (absent for legacy buckets) even on a partial teardown.
     terraform init -reconfigure -input=false -backend-config=use_lockfile=true
     terraform destroy -input=false -auto-approve
   else

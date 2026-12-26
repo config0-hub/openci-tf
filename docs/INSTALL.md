@@ -117,7 +117,13 @@ What each component does:
    `infra/01-ecr`, mirrors the published GHCR engine image into tenant ECR, and
    applies `infra/02-deploy` with `project_prefix=openci-tf` and
    `engine_image_uri` set to that mirrored tag. Both roots keep their state in
-   the same bucket.
+   the same bucket. New installs use `openci-tf-engine-<account-id>-internal`
+   and `openci-tf-engine-<account-id>-done`. The latter is separate from the
+   foundation bucket `openci-tf-done-<account-id>`. With a custom `OPENCI_TF_PROJECT`,
+   replace `openci-tf` with that project name (up to 34 characters for new installs).
+   If this account owns either legacy engine bucket (`openci-tf-internal` or
+   `openci-tf-done`), the installer keeps the original names. Uninstall uses the
+   saved engine tfvars and `just verify-clean` checks both naming schemes.
 4. **deploy** — the hub stack including same-account `openci-tf-executor-readonly`
    (hub-setup module). Cross-stack values are discovered with data-source lookups
    on deterministic names (foundation KMS alias and buckets, engine `openci-tf-init-job`
