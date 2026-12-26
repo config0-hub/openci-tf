@@ -54,7 +54,7 @@ DEFAULT_DESTROY_GRACE_SECONDS = 60
 MAX_MUTATION_GRACE_SECONDS = 3600
 DEFAULT_POLL_SECONDS = 30
 MIN_POLL_SECONDS = 15
-# Fixed overhead 140 s - dispatch 15 - install 60 - upload 20 = 45 s left for a late look.
+# The longest wait a folder may choose, a tradeoff for long runs and not a proven safe maximum.
 MAX_POLL_SECONDS = 45
 
 

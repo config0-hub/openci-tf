@@ -140,6 +140,10 @@ def _resolve_codebuild_build_id(exec_id: str, existing: str | None) -> str | Non
 
 
 def _pending(probe: ProbeInput, *, reason: str, codebuild_build_id: str | None) -> dict[str, Any]:
+    poll_seconds = probe.poll_seconds
+    if poll_seconds > DEFAULT_POLL_SECONDS and time.time() + poll_seconds >= probe.deadline_at:
+        # A long wait would end after the deadline, where the default may still fit.
+        poll_seconds = DEFAULT_POLL_SECONDS
     payload: dict[str, Any] = {
         "probe_status": "pending",
         "exec_id": probe.exec_id,
@@ -147,7 +151,7 @@ def _pending(probe: ProbeInput, *, reason: str, codebuild_build_id: str | None) 
         "submitted_at": probe.submitted_at,
         "pending_reason": reason,
         # WaitForWake reads these two. DynamoDB takes a number as text.
-        "poll_seconds": probe.poll_seconds,
+        "poll_seconds": poll_seconds,
         "wake_expire_ttl": str(int(probe.deadline_at) + _WAKE_ROW_MARGIN_SECONDS),
     }
     if codebuild_build_id is not None:

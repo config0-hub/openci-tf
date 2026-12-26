@@ -4,13 +4,13 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from datetime import datetime, timezone
 from typing import Any
 
 import pytest
 
 from src.core.errors import ConfigValidationError
 from src.core.models import FolderConfig, MAX_POLL_SECONDS, MIN_POLL_SECONDS
-from src.domain.accounts.budget import DEFAULT_OVERHEAD_SECONDS
 from src.domain.config.folder_config import (
     compact_folder_config_for_outer_state,
     expand_folder_config_from_outer_state,
@@ -88,6 +88,66 @@ def test_bad_value_is_refused(value: str, message: str) -> None:
         parse_folder_config(f"account_alias: target\npoll_seconds: {value}\n")
 
 
-def test_limits_follow_the_fixed_overhead() -> None:
-    _dispatch, queue, _install, _upload, finalize = DEFAULT_OVERHEAD_SECONDS
-    assert (MIN_POLL_SECONDS, MAX_POLL_SECONDS) == (15, queue + finalize)
+def test_limits() -> None:
+    assert (MIN_POLL_SECONDS, MAX_POLL_SECONDS) == (15, 45)
+
+
+_START = 1_700_000_000
+
+
+def _looks(monkeypatch: pytest.MonkeyPatch, *, seconds: int) -> tuple[list[int], str]:
+    """Look from 37 s on, without a wake-up. The marker lands at 403 s of 440 s."""
+    clock = [37]
+    step = {
+        "step_name": "step-0",
+        "status": "succeeded",
+        "exit_code": 0,
+        "duration_seconds": 1.0,
+        "output": "",
+    }
+    marker = {"trigger_id": "run", "status": "succeeded", "steps": [step]}
+    landed = datetime.fromtimestamp(_START + 403, tz=timezone.utc)
+    monkeypatch.setenv("DONE_BUCKET_NAME", "done")
+    monkeypatch.delenv("ENGINE_CODEBUILD_PROJECT_NAME", raising=False)
+    monkeypatch.setattr(poll_done.time, "time", lambda: float(_START + clock[0]))
+    monkeypatch.setattr(
+        poll_done,
+        "get_bounded_json_with_meta",
+        lambda *_args: (marker, {"version_id": "new", "last_modified": landed})
+        if clock[0] >= 403
+        else (None, None),
+    )
+    event = {
+        "exec_id": "run",
+        "attempt": 0,
+        "submitted_at": float(_START),
+        "deadline_at": datetime.fromtimestamp(_START + 440, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "folder_config": {"poll_seconds": seconds},
+    }
+    looks = []
+    while True:
+        looks.append(clock[0])
+        answer = poll_done.handler(event, object())
+        if answer["probe_status"] != "pending":
+            return looks, answer["probe_status"]
+        clock[0] += answer["poll_seconds"]
+
+
+@pytest.mark.parametrize("seconds", [30, 45])
+def test_late_marker_is_found_without_a_wake_up(monkeypatch: pytest.MonkeyPatch, seconds: int) -> None:
+    looks, status = _looks(monkeypatch, seconds=seconds)
+    assert looks[-2:] == [397, 427]
+    assert status == "complete"
+
+
+@pytest.mark.parametrize(
+    ("seconds", "left", "expected"),
+    [(45, 46, 45), (45, 45, 30), (45, 10, 30), (31, 31, 30), (30, 10, 30), (15, 10, 15)],
+)
+def test_only_a_wait_above_30_that_reaches_the_deadline_changes(
+    monkeypatch: pytest.MonkeyPatch, seconds: int, left: int, expected: int
+) -> None:
+    monkeypatch.setattr(poll_done.time, "time", lambda: float(_START))
+    deadline = datetime.fromtimestamp(_START + left, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    answer = _pending(monkeypatch, deadline_at=deadline, folder_config={"poll_seconds": seconds})
+    assert answer["poll_seconds"] == expected
