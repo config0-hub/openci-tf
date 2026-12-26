@@ -73,7 +73,12 @@ curl_with_retry() {
 }
 '''.strip()
 
-_GIT_AUTH_SETUP = """
+_RUN_SETUP = """
+# A warm worker can still have another folder's files. Clear them before arming the upload trap.
+if [[ -n "${ARTIFACTS_DIR:-}" && ! "$ARTIFACTS_DIR" -ef /tmp ]]; then
+  rm -rf -- "$ARTIFACTS_DIR"
+fi
+
 _on_exit() {
   exit_status=$?
   if [ "$#" -eq 1 ]; then rm -rf -- "$1"; fi
@@ -527,7 +532,7 @@ upload_artifacts() {{
   return "$upload_failed"
 }}
 {plan_artifact_helper}
-{_GIT_AUTH_SETUP}
+{_RUN_SETUP}
 {_stage_checks(params)}
 {installers}
 export PATH={directory}:$PATH
@@ -599,7 +604,7 @@ upload_artifacts() {{
   return "$upload_failed"
 }}
 {_APPLY_PLAN_HELPER}
-{_GIT_AUTH_SETUP}
+{_RUN_SETUP}
 {installers}
 export PATH={directory}:$PATH
 cd {workdir}

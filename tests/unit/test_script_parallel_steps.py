@@ -27,25 +27,55 @@ def _run_uploads(tmp_path: Path, verb: str, names: tuple[str, ...], curl_body: s
     definitions, trap, _ = render(ScriptParams(verb, "lambda")).partition(_TRAP)
     assert trap
     script = tmp_path / "run.sh"
-    script.write_text(f"{definitions}{trap}exit 0\n")
+    script.write_text(f'{definitions}{trap}cp -R "$FIXTURES" "$ARTIFACTS_DIR"\nexit 0\n')
     curl = tmp_path / "curl"
     curl.write_text(f'#!/usr/bin/env bash\nname="${{@: -1}}"\nname="${{name#https://upload/}}"\n{curl_body}')
     curl.chmod(0o755)
     artifacts = tmp_path / "artifacts"
     for name in names:
-        (artifacts / name).parent.mkdir(parents=True, exist_ok=True)
-        (artifacts / name).write_text(name)
+        (tmp_path / "fixtures" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "fixtures" / name).write_text(name)
     log = tmp_path / "ended.log"
     env = {
         **os.environ,
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
         "ARTIFACTS_DIR": str(artifacts),
+        "FIXTURES": str(tmp_path / "fixtures"),
         "ENDED_LOG": str(log),
         **{f"ARTIFACT_PUT_URL_{artifact_env_suffix(name)}": f"https://upload/{name}" for name in names},
     }
     command = 'bash "$1"; status=$?; echo returned >> "$ENDED_LOG"; exit "$status"'
     completed = subprocess.run(["bash", "-c", command, "bash", str(script)], env=env, text=True, capture_output=True, check=False)
     return completed, log.read_text().splitlines()
+
+
+@pytest.mark.parametrize("verb", ["plan", "plan_destroy", "drift", "report", "apply", "destroy"])
+def test_validation_failure_cannot_upload_previous_folder(tmp_path, monkeypatch, verb):
+    from src.domain.cmd_builder import script_generator
+
+    monkeypatch.setattr(script_generator, "_installer_specs", lambda _: [])
+    monkeypatch.setattr(script_generator, "bin_dir", lambda _: str(tmp_path))
+    for name, body in {
+        "tofu": 'if [ "$1" = validate ]; then echo invalid; exit 7; fi',
+        "curl": 'echo "${@: -1}" >> "$ARTIFACTS_DIR/uploads"; printf 200',
+    }.items():
+        tool = tmp_path / name
+        tool.write_text(f"#!/bin/bash\n{body}\n")
+        tool.chmod(0o755)
+    artifacts = tmp_path / "artifacts"
+    (artifacts / "tf").mkdir(parents=True)
+    (artifacts / "tf/plan.out").write_text("No changes.")
+    (artifacts / "validate.out").write_text("old")
+    result = subprocess.run(
+        ["bash", "-c", render(ScriptParams(verb, "lambda"))], cwd=tmp_path,
+        env=dict(os.environ, ARTIFACTS_DIR=str(artifacts),
+                 ARTIFACT_PUT_URL_TF_PLAN_OUT="stale", ARTIFACT_PUT_URL_VALIDATE_OUT="current"),
+        text=True, capture_output=True,
+    )
+    assert result.returncode == 7, result.stderr
+    assert not (artifacts / "tf/plan.out").exists()
+    assert (artifacts / "validate.out").read_text() == "invalid\n"
+    assert (artifacts / "uploads").read_text() == "current\n"
 
 
 @pytest.mark.parametrize(("verb", "names"), _UPLOADS)
