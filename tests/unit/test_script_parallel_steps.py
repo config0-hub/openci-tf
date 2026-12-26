@@ -49,6 +49,17 @@ def _run_uploads(tmp_path: Path, verb: str, names: tuple[str, ...], curl_body: s
     return completed, log.read_text().splitlines()
 
 
+@pytest.mark.parametrize("directory", [None, "", "/tmp", "/tmp/"])
+def test_setup_never_clears_shared_tmp(directory):
+    env = dict(os.environ)
+    env.pop("ARTIFACTS_DIR", None)
+    if directory is not None:
+        env["ARTIFACTS_DIR"] = directory
+    setup, trap, _ = render(ScriptParams("plan", "lambda")).partition(_TRAP)
+    assert trap
+    subprocess.run(["bash", "-c", "rm() { exit 99; }\n" + setup], env=env, check=True)
+
+
 @pytest.mark.parametrize("verb", ["plan", "plan_destroy", "drift", "report", "apply", "destroy"])
 def test_validation_failure_cannot_upload_previous_folder(tmp_path, monkeypatch, verb):
     from src.domain.cmd_builder import script_generator
