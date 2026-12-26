@@ -1,10 +1,9 @@
-# PUBLIC kit-synced modules: UpAgent work dispatch, Herdr transport tools, and run control.
-# Worktrees: the imported modules live in gitignored .shared-llm/public (.shared-llm/this_repo
-# is tracked). In a sibling worktree, link it before just recipes:
+# The optional UpAgent, Herdr and runner recipes live in gitignored .shared-llm/public.
+# A clean clone works without them. To use them in a sibling worktree, run
 #   ln -sfn ../../openci-tf/.shared-llm/public .shared-llm/public
-import '.shared-llm/public/extensions/common/upagent/justfile'
-import '.shared-llm/public/extensions/common/herdr/justfile'
-import '.shared-llm/public/extensions/common/runner/justfile'
+import? '.shared-llm/public/extensions/common/upagent/justfile'
+import? '.shared-llm/public/extensions/common/herdr/justfile'
+import? '.shared-llm/public/extensions/common/runner/justfile'
 
 set positional-arguments
 

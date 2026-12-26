@@ -131,12 +131,6 @@ def _run_recipe(
     (work / "IMAGE_VERSION").write_text("9.9\n", encoding="utf-8")
     for root in ("foundation", "deploy"):
         (work / "infra" / root).mkdir(parents=True)
-    # The kit modules the justfile imports are gitignored; just needs the files to exist.
-    for line in (work / "justfile").read_text(encoding="utf-8").splitlines():
-        if line.startswith("import '"):
-            module = work / line.split("'")[1]
-            module.parent.mkdir(parents=True, exist_ok=True)
-            module.write_text("", encoding="utf-8")
     # The source upload needs a Git worktree and has its own tests.
     _write_executable(work / "scripts/upload_source.sh", _NO_OP_STUB)
     stubs = tmp_path / "bin"

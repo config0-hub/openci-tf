@@ -2045,8 +2045,8 @@ def test_justfile_worktree_link_comment_makes_every_import_resolve(tmp_path):
     justfile = (Path(__file__).parents[2] / "justfile").read_text()
     header = justfile.split("\nset positional-arguments", 1)[0].splitlines()
     ln_line = next(line.lstrip("# ") for line in header if line.lstrip("# ").startswith("ln "))
-    imports = [line.split("'")[1] for line in header if line.startswith("import '")]
-    assert imports
+    imports = [line.split("'")[1] for line in header if line.startswith("import? '")]
+    assert len(imports) == 3
     main = tmp_path / "openci-tf"
     worktree = tmp_path / "openci-tf-wt-x"
     for path in imports:

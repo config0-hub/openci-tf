@@ -23,12 +23,6 @@ def _run_engine_recipe(tmp_path: Path, recipe: str) -> tuple[str, list[str]]:
     (work / "scripts").mkdir(parents=True)
     shutil.copy(_REPO_ROOT / "justfile", work / "justfile")
     shutil.copy(_REPO_ROOT / "scripts/phase_timing.sh", work / "scripts/phase_timing.sh")
-    # The kit modules the justfile imports are gitignored; just needs the files to exist.
-    for line in (work / "justfile").read_text(encoding="utf-8").splitlines():
-        if line.startswith("import '"):
-            module = work / line.split("'")[1]
-            module.parent.mkdir(parents=True, exist_ok=True)
-            module.write_text("", encoding="utf-8")
     calls = tmp_path / "calls"
     for name in _ENGINE_SCRIPTS:
         stub = work / "scripts" / name
