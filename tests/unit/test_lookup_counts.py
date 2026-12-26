@@ -444,6 +444,48 @@ def test_checkpoint_lookups_for_a_four_folder_pipeline(world: _World) -> None:
     assert world.pointer_reads == ["infra/d", "infra/d"]
 
 
+def test_next_apply_after_a_replan_in_which_one_folder_failed(world: _World) -> None:
+    """Step 1 is applied, then the new plan fails for infra/a and succeeds for the others.
+
+    Step 2 does not look at infra/a. Its own plan is fresh, so a person can confirm it, in a
+    repository without rules. Step 1 itself stays refused.
+    """
+    world.add_plan(_FOLDERS)
+    [replan] = world.runs
+    replan["status"] = "failed"
+    failed = world.rows[(replan["pk"], folder_summary_sk("infra/a"))]
+    failed["status"] = "failed"
+    world.checkpoints = [
+        {
+            **_run_row(_PLAN_CREATED_AT - 600, 0xC, "apply"),
+            "pipeline": "release",
+            "step_index": 1,
+            "pipeline_sha256": hashlib.sha256(
+                json.dumps([[folder] for folder in _FOLDERS], separators=(",", ":")).encode()
+            ).hexdigest(),
+            "pipeline_checkpoint_completed_at": _PLAN_CREATED_AT - 300,
+        }
+    ]
+
+    failure, record = _apply_intent([], pipeline="release", step=2)
+
+    assert failure is None
+    assert record is not None and record["folders"] == ["infra/b"]
+    assert record["source_run_id"] == _PLAN_RUN
+
+    failure, record = _apply_intent([], pipeline="release", step=1)
+
+    assert record is None
+    assert (failure.folder, failure.message) == ("infra/a", "no fresh plan — run tf plan first")
+
+    world.rows[(replan["pk"], folder_summary_sk("infra/b"))]["status"] = "failed"
+
+    failure, record = _apply_intent([], pipeline="release", step=2)
+
+    assert record is None
+    assert (failure.folder, failure.message) == ("infra/b", "no fresh plan — run tf plan first")
+
+
 def test_message_when_two_folders_fail(world: _World) -> None:
     """The user sees the first folder that failed, in pipeline order."""
     world.add_plan(_FOLDERS)
