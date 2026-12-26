@@ -450,7 +450,12 @@ def test_attempt_one_named_credential_expiry_is_terminal_not_retried():
         and item.get("IsPresent") is True
         for item in terminal_predicates
     )
-    assert choices[4]["Next"] == "Collect"
+    complete_rule = next(
+        rule
+        for rule in choices
+        if any(item.get("StringEquals") == "complete" for item in rule.get("And", []))
+    )
+    assert complete_rule["Next"] == "Collect"
     assert states["PrepareAndSubmit"]["Catch"][0]["Next"] == "RouteProbeOutcome"
     assert states["ProbeDone"]["Catch"][0]["Next"] == "RouteProbeOutcome"
 
