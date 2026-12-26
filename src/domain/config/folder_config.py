@@ -12,9 +12,12 @@ from src.core.errors import ConfigValidationError
 from src.core.models import (
     DEFAULT_APPLY_GRACE_SECONDS,
     DEFAULT_DESTROY_GRACE_SECONDS,
+    DEFAULT_POLL_SECONDS,
     FolderConfig,
     GlobalSettings,
     MAX_MUTATION_GRACE_SECONDS,
+    MAX_POLL_SECONDS,
+    MIN_POLL_SECONDS,
     MutationVerbConfig,
 )
 from src.domain.cmd_builder.installers import RUNTIME_PATTERN, require_runtime
@@ -118,12 +121,24 @@ def _parse_grace_seconds(value: object, *, verb: str, default: int) -> int:
     return value
 
 
+def _parse_poll_seconds(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigValidationError("poll_seconds must be an integer")
+    if not MIN_POLL_SECONDS <= value <= MAX_POLL_SECONDS:
+        raise ConfigValidationError(
+            f"poll_seconds must be between {MIN_POLL_SECONDS} and {MAX_POLL_SECONDS}"
+        )
+    return value
+
+
 _MUTATION_VERB_KEYS = frozenset({"allow", "grace_seconds"})
 
 
 def compact_folder_config_for_outer_state(config: dict[str, Any]) -> dict[str, Any]:
-    """Strip disabled mutation blocks while retaining enabled grace periods."""
+    """Strip defaults and disabled mutation blocks, keep enabled grace periods."""
     compact = dict(config)
+    if compact.get("poll_seconds") == DEFAULT_POLL_SECONDS:
+        del compact["poll_seconds"]
     for key in ("state_bucket", "state_key"):
         if not compact.get(key):
             compact.pop(key, None)
@@ -229,6 +244,7 @@ def parse_folder_config(
     return FolderConfig(
         version=data.get("version", 1),
         timeout=timeout,
+        poll_seconds=_parse_poll_seconds(data.get("poll_seconds", DEFAULT_POLL_SECONDS)),
         tf_runtime=runtime,
         account_alias=account_alias,
         state_bucket=state_bucket,

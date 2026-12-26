@@ -48,6 +48,7 @@ class ProbeInput:
     plan_metadata_uri: str | None
     codebuild_build_id: str | None
     deadline_at: float
+    poll_seconds: int
 
     @classmethod
     def from_event(cls, event: dict[str, Any]) -> "ProbeInput":
@@ -78,6 +79,7 @@ class ProbeInput:
             codebuild_build_id=previous_build_id
             or _optional_string(source.get("codebuild_build_id")),
             deadline_at=float(deadline_epoch(event["deadline_at"])),
+            poll_seconds=(event.get("folder_config") or {}).get("poll_seconds", DEFAULT_POLL_SECONDS),
         )
 
 
@@ -145,7 +147,7 @@ def _pending(probe: ProbeInput, *, reason: str, codebuild_build_id: str | None) 
         "submitted_at": probe.submitted_at,
         "pending_reason": reason,
         # WaitForWake reads these two. DynamoDB takes a number as text.
-        "poll_seconds": DEFAULT_POLL_SECONDS,
+        "poll_seconds": probe.poll_seconds,
         "wake_expire_ttl": str(int(probe.deadline_at) + _WAKE_ROW_MARGIN_SECONDS),
     }
     if codebuild_build_id is not None:

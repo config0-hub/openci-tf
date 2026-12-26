@@ -53,6 +53,9 @@ DEFAULT_APPLY_GRACE_SECONDS = 15
 DEFAULT_DESTROY_GRACE_SECONDS = 60
 MAX_MUTATION_GRACE_SECONDS = 3600
 DEFAULT_POLL_SECONDS = 30
+MIN_POLL_SECONDS = 15
+# Fixed overhead 140 s - dispatch 15 - install 60 - upload 20 = 45 s left for a late look.
+MAX_POLL_SECONDS = 45
 
 
 @dataclass
@@ -77,6 +80,7 @@ class FolderConfig:
 
     version: int = 1
     timeout: int = 300
+    poll_seconds: int = DEFAULT_POLL_SECONDS
     tf_runtime: str = "tofu:1.10.6"
     account_alias: str = ""
     # Optional exact state object override (shared-state repos). When empty the
