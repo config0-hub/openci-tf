@@ -530,6 +530,13 @@ def test_next_apply_after_a_replan_in_which_one_folder_failed(world: _World) -> 
     assert record is None
     assert (failure.folder, failure.message) == ("infra/a", "no fresh plan — run tf plan first")
 
+    world.rows[(replan["pk"], folder_summary_sk("infra/c"))]["status"] = "failed"
+
+    failure, record = _apply_intent([], pipeline="release", step=2)
+
+    assert record is None
+    assert (failure.folder, failure.message) == ("infra/c", "no fresh plan — run tf plan first")
+
     world.rows[(replan["pk"], folder_summary_sk("infra/b"))]["status"] = "failed"
 
     failure, record = _apply_intent([], pipeline="release", step=2)

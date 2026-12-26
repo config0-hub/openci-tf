@@ -152,6 +152,7 @@ Common messages are:
 - `pipeline <name> step <n> requires a completed destroy of step <n-1> first`
 - `pipeline <name> changed since step <n-1> was applied; restart from step 1`
 - `pipeline <name> changed since step <n-1> was destroyed; restart from step 1`
+- `no fresh plan — run tf plan first`
 - `plan predates prior pipeline checkpoint — create a fresh plan for this folder`
 - `folder '<folder>' is locked during pipeline resolution`
 
