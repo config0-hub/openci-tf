@@ -18,10 +18,11 @@ steps:
       - folder: infra/ec2
 ```
 
-A step is either one `folder` or a `parallel` list of folders. The next step waits
-for all folders in the current step during read-only runs. `parallel` means
-concurrent plan/drift in the read lane. Mutation checkpoints flatten parallel
-groups into one deterministic folder order (listed order within each parallel group).
+A step is either one `folder` or a `parallel` list of folders. Read-only runs (plan,
+destroy preview, drift) do not wait between steps: they start all folders together, and
+the steps give the order and the step numbers in the results. `parallel` gives its
+folders the same step number. Mutation checkpoints flatten parallel groups into one
+deterministic folder order (listed order within each parallel group).
 
 Limits and rejects:
 
@@ -65,10 +66,12 @@ pull request. The third column is **Plan** and shows each folder's plan delta as
 `drift` and pipeline drift runs use **Drift Check** instead, with `clean` or `changes`
 from the authoritative drift result. Security and Cost columns are unchanged.
 
-Read-only runs (`plan`, `plan --destroy`) validate the whole pipeline,
-lock every folder up front, then run step by step. `tf plan --destroy pipeline X`
-runs the steps in reverse order. A failed step stops later steps and the summary
-marks them `not run`.
+Read-only runs (`plan`, `plan --destroy`, `drift`) validate the whole pipeline,
+lock every folder up front, then start all folders together, each in its own
+execution, up to `run_folder_max_concurrency` at a time (default 40). The results keep
+the pipeline order, and `tf plan --destroy pipeline X` shows the steps in reverse order.
+When one folder fails, the others still finish and show their own results, and the run
+ends as failed.
 
 ## Mutation checkpoints (apply and destroy)
 
@@ -90,6 +93,10 @@ Apply order:
    same pipeline definition hash, plus a fresh plan of its folder created after that
    prior apply. Plan again before the command for the next step.
 5. A plan from the original pipeline preview cannot be reused for a later checkpoint.
+6. A checkpoint checks the plans of its own folder and of the later folders, not of the
+   folders before it. If the first folder is applied and its next plan fails while the
+   plans of the later folders succeed, the second checkpoint can still be confirmed, in a
+   repository without policy rules.
 
 Destroy uses the same checkpoint model in reverse flattened order:
 
