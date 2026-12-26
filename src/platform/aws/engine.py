@@ -50,6 +50,15 @@ def _stepfunctions_client():
     return boto3.client("stepfunctions")
 
 
+def wake_waiting_task(task_token: str) -> None:
+    """End a waiting Step Functions task. A closed or timed-out task is normal."""
+    try:
+        _stepfunctions_client().send_task_success(taskToken=task_token, output="{}")
+    except ClientError as error:
+        if error.response["Error"]["Code"] not in {"TaskDoesNotExist", "TaskTimedOut"}:
+            raise
+
+
 def invoke_init_job(function_name: str, payload: dict) -> dict:
     response = _lambda_client().invoke(FunctionName=function_name, InvocationType="RequestResponse", Payload=json.dumps(payload).encode())
     raw = response["Payload"].read()

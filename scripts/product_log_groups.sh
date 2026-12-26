@@ -4,7 +4,7 @@ product_log_group_names() {
   local p="$1"
   local hub_lambdas=(
     trigger-stepf parse-command validate-and-resolve render-pr api
-    intent-create intent-confirm finalize-run console
+    intent-create intent-confirm finalize-run wake console
   )
   local engine_lambdas=(init-job worker finalizer)
   local run_folder_handlers=(

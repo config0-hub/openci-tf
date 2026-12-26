@@ -236,6 +236,13 @@ boundary_policy_probe() { "$SCRIPT_DIR/boundary_policy_probe.sh" "$1" "$ACCOUNT_
 poweruser_boundary_policy_name() { echo "${1}-permissions-boundary"; }
 sfn_exists() { aws stepfunctions describe-state-machine --state-machine-arn "arn:aws:states:${AWS_REGION:-us-east-1}:${ACCOUNT_ID}:stateMachine:$1"; }
 kms_alias_exists() { aws kms describe-key --key-id "alias/$1"; }
+# The CLI exits 0 for a bucket without a notification, so assert on the function name.
+wake_notification_exists() { # <bucket> <function>
+  local arns
+  arns="$(aws s3api get-bucket-notification-configuration --bucket "$1" \
+    --query 'LambdaFunctionConfigurations[].LambdaFunctionArn' --output text)" || return 2
+  [[ "$arns" == *":function:$2" ]] || { echo "ResourceNotFoundException: notification of $1" >&2; return 1; }
+}
 table_exists() { aws dynamodb describe-table --table-name "$1"; }
 ssm_params_exist() {
   # Install/uninstall only manage the openci-tf and engine namespaces; smoke and
@@ -369,6 +376,10 @@ for machine in \
   "${PROJECT}-run-folder-destroy"; do
   check "state machine ${machine}" "$WANT" sfn_exists "$machine"
 done
+check "wake lambda ${PROJECT}-wake" "$WANT" lambda_exists "${PROJECT}-wake"
+check_role "role ${PROJECT}-wake" "$WANT" "${PROJECT}-wake"
+check "wake notification on ${PROJECT}-done-${ACCOUNT_ID}" "$WANT" \
+  wake_notification_exists "${PROJECT}-done-${ACCOUNT_ID}" "${PROJECT}-wake"
 check_role "role ${PROJECT}-hub-lambda-exec" "$WANT" "${PROJECT}-hub-lambda-exec"
 verify_readonly_footprint
 

@@ -178,6 +178,31 @@
             {
               "StringEquals": "pending",
               "Variable": "$.probe.probe_status"
+            },
+            {
+              "IsPresent": true,
+              "Variable": "$.probe.exec_id"
+            },
+            {
+              "IsPresent": true,
+              "Variable": "$.probe.poll_seconds"
+            },
+            {
+              "IsPresent": true,
+              "Variable": "$.probe.wake_expire_ttl"
+            }
+          ],
+          "Next": "WaitForWake"
+        },
+        {
+          "And": [
+            {
+              "IsPresent": true,
+              "Variable": "$.probe.probe_status"
+            },
+            {
+              "StringEquals": "pending",
+              "Variable": "$.probe.probe_status"
             }
           ],
           "Next": "WaitBeforeProbe"
@@ -284,6 +309,46 @@
       "Next": "ProbeDone",
       "Seconds": 30,
       "Type": "Wait"
+    },
+    "WaitForWake": {
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.Timeout"
+          ],
+          "Next": "ProbeDone",
+          "ResultPath": null
+        },
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "Next": "WaitBeforeProbe",
+          "ResultPath": null
+        }
+      ],
+      "Next": "ProbeDone",
+      "Parameters": {
+        "Item": {
+          "expire_ttl": {
+            "N.$": "$.probe.wake_expire_ttl"
+          },
+          "pk": {
+            "S.$": "States.Format('wake#{}', $.probe.exec_id)"
+          },
+          "sk": {
+            "S": "meta"
+          },
+          "task_token": {
+            "S.$": "$$.Task.Token"
+          }
+        },
+        "TableName": "openci-tf-run-registry"
+      },
+      "Resource": "arn:aws:states:::aws-sdk:dynamodb:putItem.waitForTaskToken",
+      "ResultPath": null,
+      "TimeoutSecondsPath": "$.probe.poll_seconds",
+      "Type": "Task"
     },
     "WriteFailureManifest": {
       "Catch": [

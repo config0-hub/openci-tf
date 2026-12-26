@@ -70,6 +70,7 @@ def render_run_folder_definition_via_terraform(
         main_tf = Path(temp_dir) / "main.tf"
         main_tf.write_text(
             f'variable "lane" {{\n  type    = string\n  default = "{lane}"\n}}\n'
+            'variable "project_name" {\n  type    = string\n  default = "openci-tf"\n}\n'
             "locals {\n"
             f"  allowed_actions = {actions}\n"
             f"  mutation_lane = {mutation_lane}\n"

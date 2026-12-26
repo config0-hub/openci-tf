@@ -18,6 +18,7 @@ from src.core.errors import (
     MalformedResultError,
     TriggerMismatchError,
 )
+from src.core.models import DEFAULT_POLL_SECONDS
 from src.core.terminal_evidence import redact_and_bound_terminal_evidence
 from src.domain.deadlines import deadline_epoch
 from src.domain.engine.artifact_limits import MAX_DONE_MARKER_BYTES
@@ -33,6 +34,7 @@ from src.platform.aws.s3 import ObjectTooLargeError, get_bounded_json_with_meta
 logger = get_logger(__name__)
 
 _CLOCK_SKEW = timedelta(seconds=5)
+_WAKE_ROW_MARGIN_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -142,6 +144,9 @@ def _pending(probe: ProbeInput, *, reason: str, codebuild_build_id: str | None) 
         "attempt": probe.attempt,
         "submitted_at": probe.submitted_at,
         "pending_reason": reason,
+        # WaitForWake reads these two. DynamoDB takes a number as text.
+        "poll_seconds": DEFAULT_POLL_SECONDS,
+        "wake_expire_ttl": str(int(probe.deadline_at) + _WAKE_ROW_MARGIN_SECONDS),
     }
     if codebuild_build_id is not None:
         payload["codebuild_build_id"] = codebuild_build_id

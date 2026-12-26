@@ -154,6 +154,7 @@ resource "aws_iam_role_policy" "sfn" {
   role = aws_iam_role.sfn.id
   policy = jsonencode({ Version = "2012-10-17", Statement = [
     { Effect = "Allow", Action = "lambda:InvokeFunction", Resource = [for function in aws_lambda_function.this : function.arn] },
+    { Effect = "Allow", Action = "dynamodb:PutItem", Resource = "arn:aws:dynamodb:${data.aws_region.current.name}:${data.aws_caller_identity.current.account_id}:table/${var.project_name}-run-registry" },
     # Step Functions logging to CloudWatch requires log-delivery permissions (resource-level scoping unsupported).
     { Effect = "Allow", Action = ["logs:CreateLogDelivery", "logs:GetLogDelivery", "logs:UpdateLogDelivery", "logs:DeleteLogDelivery", "logs:ListLogDeliveries", "logs:PutResourcePolicy", "logs:DescribeResourcePolicies", "logs:DescribeLogGroups"], Resource = "*" }
   ] })

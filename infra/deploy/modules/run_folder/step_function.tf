@@ -62,6 +62,17 @@ resource "aws_sfn_state_machine" "this" {
               And = [
                 { Variable = "$.probe.probe_status", IsPresent = true },
                 { Variable = "$.probe.probe_status", StringEquals = "pending" },
+                # Every path that WaitForWake reads: Catch cannot catch a missing one.
+                { Variable = "$.probe.exec_id", IsPresent = true },
+                { Variable = "$.probe.poll_seconds", IsPresent = true },
+                { Variable = "$.probe.wake_expire_ttl", IsPresent = true },
+              ]
+              Next = "WaitForWake"
+            },
+            {
+              And = [
+                { Variable = "$.probe.probe_status", IsPresent = true },
+                { Variable = "$.probe.probe_status", StringEquals = "pending" },
               ]
               Next = "WaitBeforeProbe"
             },
@@ -99,6 +110,28 @@ resource "aws_sfn_state_machine" "this" {
             },
           ]
           Default = "WriteFailureManifest"
+        }
+        # The wake Lambda ends this wait when the done marker lands. Without a wake-up
+        # it times out. Either way ProbeDone looks again, with the same input.
+        WaitForWake = {
+          Type     = "Task"
+          Resource = "arn:aws:states:::aws-sdk:dynamodb:putItem.waitForTaskToken"
+          Parameters = {
+            TableName = "${var.project_name}-run-registry"
+            Item = {
+              pk         = { "S.$" = "States.Format('wake#{}', $.probe.exec_id)" }
+              sk         = { S = "meta" }
+              task_token = { "S.$" = "$$.Task.Token" }
+              expire_ttl = { "N.$" = "$.probe.wake_expire_ttl" }
+            }
+          }
+          TimeoutSecondsPath = "$.probe.poll_seconds"
+          ResultPath         = null
+          Catch = [
+            { ErrorEquals = ["States.Timeout"], ResultPath = null, Next = "ProbeDone" },
+            { ErrorEquals = ["States.ALL"], ResultPath = null, Next = "WaitBeforeProbe" },
+          ]
+          Next = "ProbeDone"
         }
         WaitBeforeProbe = {
           Type    = "Wait"
@@ -203,4 +236,6 @@ resource "aws_sfn_state_machine" "this" {
       } if lane == "read"]...)
     )
   })
+
+  depends_on = [aws_iam_role_policy.sfn]
 }
