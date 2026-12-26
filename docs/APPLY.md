@@ -38,13 +38,25 @@ Apply and destroy progress comments are transient. They include Step Functions a
 | `tf apply <folders>` | 1 | Creates an apply intent and posts a confirmation token |
 | `tf apply confirm <token>` | 2 | Executes the pinned plan for each folder sequentially |
 | `tf apply pipeline <name> [step <n>]` | 1 | Creates one apply intent for checkpoint `<n>` (one folder) |
-| `tf destroy <folder>` | 1 | Creates a destroy intent against the newest successful `plan_destroy` run |
+| `tf destroy <folder>` | 1 | Creates a destroy intent using the folder's latest fresh destroy plan |
 | `tf destroy confirm <token>` | 2 | Applies the pinned destroy plan sequentially |
 | `tf destroy pipeline <name> [step <n>]` | 1 | Creates one destroy intent for checkpoint `<n>` in reverse order |
 
 Multi-folder `tf destroy <csv>` is rejected. Use `tf destroy pipeline <name>` for ordered destroy.
 
-Pipeline apply and destroy use flattened per-folder checkpoints. Each checkpoint requires its own fresh pinned plan and single-use confirmation token. A plan from before the prior checkpoint's successful mutation cannot be confirmed. See [docs/PIPELINES.md](PIPELINES.md) for preview order, reverse destroy order, and blast-radius safeguards.
+A plain apply checks only the folders it names, one folder or a list. Their
+fresh plans must come from one run. A folder can succeed even if the run fails.
+Without policy rules, its plan can still qualify.
+
+The pipeline preview keeps the listed folder order. The registry stores each
+folder's step number, so a parallel group shares one number. A destroy preview
+reverses the steps and keeps the listed order within each group.
+
+Pipeline apply visits one folder per checkpoint. Destroy reverses the folder
+order. Each checkpoint needs fresh plans from one run for its folder and all
+later folders. From checkpoint 2 onward, its own plan must be newer than the
+previous checkpoint's successful completion. Each checkpoint pins one plan
+and uses a single-use confirmation token. See [Pipelines](PIPELINES.md).
 
 ## Ask-if tree (step 1)
 
@@ -53,7 +65,7 @@ Every failure posts a PR comment and ends the run in `IntentFailed`:
 1. Account `enable_apply` flag on the folder's `account_alias` registration (DynamoDB; default false)
 2. Folder `.openci_tf/config.yaml` declares `apply.allow: true` or `destroy.allow: true` (default false)
 3. `require_approval` repo flag: PR must have an approved review when enabled at repository registration
-4. Newest successful `plan` / `plan_destroy` run exists for this PR and folder
+4. Each required folder has a fresh, successful `plan` or `plan_destroy` for this PR
 5. PR head SHA still matches the plan run `commit_hash`
 6. On success: persist a single-use token (600s TTL) and post `tf <action> confirm <token>`
 
