@@ -42,7 +42,7 @@ from src.domain.intent.plan_lookup import (
 from src.platform.aws.run_registry.keys import folder_summary_sk
 from src.platform.aws.s3 import get_object_bytes, head_object
 from src.platform.github.client import GitHubClient
-from src.services.intent import create
+from src.services.intent import confirm, create
 from src.services.resolve import validate_and_resolve
 
 _REPO = "org/repo"
@@ -144,10 +144,16 @@ class _World:
         row = self.rows.get((Key["pk"], Key["sk"]))
         return {} if row is None else {"Item": row}
 
-    def put_item(self, **_kwargs: Any) -> dict[str, Any]:
+    def put_item(self, *, Item: dict[str, Any], **_kwargs: Any) -> dict[str, Any]:
+        if Item["pk"].startswith("intent#"):
+            self.rows[(Item["pk"], Item["sk"])] = Item
         return {}
 
-    def update_item(self, **_kwargs: Any) -> dict[str, Any]:
+    def update_item(self, *, Key: dict[str, str], **kwargs: Any) -> dict[str, Any]:
+        if Key["pk"].startswith("intent#"):
+            row = self.rows[(Key["pk"], Key["sk"])]
+            row["used"] = kwargs["ExpressionAttributeValues"][":used"]
+            return {"Attributes": row}
         return {}
 
     def transact_write_items(self, **_kwargs: Any) -> None:
@@ -224,13 +230,13 @@ class _World:
                 "expire_ttl": _FAR,
             }
 
-    def add_plan(self, folders: list[str]) -> None:
+    def add_plan(self, folders: list[str], *, pipeline_plan_focus: bool = False) -> None:
         """Store one finished plan run: rows, artifacts, manifests and PR pointers."""
         self.add_run(_run_row(_PLAN_CREATED_AT, 0xA, "plan"), folders)
         for folder in folders:
-            self._store_folder_plan(folder)
+            self._store_folder_plan(folder, pipeline_plan_focus=pipeline_plan_focus)
 
-    def _store_folder_plan(self, folder: str) -> None:
+    def _store_folder_plan(self, folder: str, *, pipeline_plan_focus: bool) -> None:
         execution_id = f"exec-{folder[-1]}"
         scope: dict[str, Any] = {"pr_number": _PR, "pointer_type": "plan"}
         keys = build_folder_artifact_keys_for_run(
@@ -256,10 +262,12 @@ class _World:
             "metadata_s3_uri": uris.metadata,
             "sha256": digest,
         }
-        for key in (keys.init_out, keys.validate_out, keys.plan_out, keys.tfsec_output):
+        for key in (keys.init_out, keys.validate_out, keys.plan_out):
             self.objects[("tmp", key)] = (b"text", "text/plain")
-        for key in (keys.tfsec_json, keys.infracost_json):
-            self.objects[("tmp", key)] = (b"{}", "application/json")
+        if not pipeline_plan_focus:
+            self.objects[("tmp", keys.tfsec_output)] = (b"text", "text/plain")
+            for key in (keys.tfsec_json, keys.infracost_json):
+                self.objects[("tmp", key)] = (b"{}", "application/json")
         self.objects[("tmp", keys.plan_tfplan)] = (_PLAN_BODY, "application/octet-stream")
         self.objects[("tmp", keys.plan_sha256)] = (f"{digest}\n".encode(), "text/plain")
         self.objects[("tmp", keys.plan_metadata)] = (
@@ -300,6 +308,7 @@ class _World:
             },
             folder_keys=keys,
             manifest_object_key=key,
+            pipeline_plan_focus=pipeline_plan_focus,
         )
         self.objects[("tmp", key)] = (json.dumps(manifest).encode(), "application/json")
         row = self.rows[(f"run#{_PLAN_RUN}", folder_summary_sk(folder))]
@@ -354,6 +363,7 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _World:
     for module in (create, validate_and_resolve):
         monkeypatch.setattr(module, "shallow_clone", lambda *_a, **_k: str(tmp_path))
         monkeypatch.setattr(module, "cleanup_clone", lambda *_a: None)
+    for module in (create, confirm, validate_and_resolve):
         monkeypatch.setattr(module, "resolve_rules", lambda *_a, **_k: (None, None))
     return fake
 
@@ -444,23 +454,51 @@ def test_checkpoint_lookups_for_a_four_folder_pipeline(world: _World) -> None:
     assert world.pointer_reads == ["infra/d", "infra/d"]
 
 
+def _confirm_apply(world: _World, record: dict[str, Any], command: str) -> None:
+    token = record["token"]
+    stored = world.rows[(f"intent#{token}", "meta")]
+    # The request and intent comments have been published.
+    stored.update(requested_comment_id=1, requested_comment_body=command, intent_comment_id=2)
+    failures, confirmed = confirm.confirm_intent(
+        token=token,
+        action="apply",
+        commit_hash=_COMMIT,
+        trigger_id="trigger-1",
+        pr_number=_PR,
+        repo_name=_REPO,
+        settings=world.rows[("repo", "trigger-1")],
+        github=lambda _token_path: ("clone-token", GitHubClient("clone-token")),
+    )
+
+    assert failures == []
+    assert confirmed is not None and confirmed["folders"] == record["folders"]
+    assert confirmed["pipeline"] == record.get("pipeline")
+    assert confirmed["step_index"] == record.get("step_index")
+    assert confirmed["source_plan_run_id"] == _PLAN_RUN
+    assert {folder: pin["source_run_id"] for folder, pin in confirmed["folder_pins"].items()} == {
+        folder: _PLAN_RUN for folder in record["folders"]
+    }
+    assert stored["used"] is True
+
+
 def test_next_apply_after_a_replan_in_which_one_folder_failed(world: _World) -> None:
     """A pipeline plan fails for infra/a and succeeds for the others. The repository has no rules.
 
-    A plain apply of infra/b, and step 2 after an earlier apply of step 1, do not look at
-    infra/a. Their own plan is fresh, so a person can confirm them. infra/a stays refused.
+    A plain apply of B or B,C,D and step 2 after step 1 can all be confirmed.
+    A has no fresh plan and stays refused.
     """
-    world.add_plan(_FOLDERS)
+    world.add_plan(_FOLDERS[1:], pipeline_plan_focus=True)
     [replan] = world.runs
-    replan["status"] = "failed"
-    failed = world.rows[(replan["pk"], folder_summary_sk("infra/a"))]
-    failed["status"] = "failed"
+    replan.update(status="failed", pipeline="release")
+    world.rows[(replan["pk"], folder_summary_sk("infra/a"))] = {"status": "failed", "expire_ttl": _FAR}
 
-    # Without the pipeline form the gate looks only at the folder that the command names.
-    failure, record = _apply_intent(["infra/b"])
-
-    assert failure is None
-    assert record is not None and record["source_run_id"] == _PLAN_RUN
+    # A plain apply checks only the named folders, even for a list.
+    for folders in (["infra/b"], _FOLDERS[1:]):
+        failure, record = _apply_intent(folders)
+        assert failure is None
+        assert record is not None and record["source_run_id"] == _PLAN_RUN
+        assert record["folders"] == folders
+        _confirm_apply(world, record, f"tf apply {','.join(folders)}")
 
     failure, record = _apply_intent(["infra/a"])
 
@@ -484,6 +522,8 @@ def test_next_apply_after_a_replan_in_which_one_folder_failed(world: _World) -> 
     assert failure is None
     assert record is not None and record["folders"] == ["infra/b"]
     assert record["source_run_id"] == _PLAN_RUN
+    assert record["step_index"] == 2
+    _confirm_apply(world, record, "tf apply pipeline release step 2")
 
     failure, record = _apply_intent([], pipeline="release", step=1)
 
