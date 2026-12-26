@@ -504,7 +504,7 @@ account-set-apply *ARGS:
     set -euo pipefail
     alias="${1:?Usage: just account-set-apply <alias> true|false}"
     value="${2:?Usage: just account-set-apply <alias> true|false}"
-    ./scripts/account_set_apply.sh --alias "$alias" --enable-apply "$value"
+    ./scripts/account_set_apply.sh --alias "$alias" --enable-apply "$value" --region "{{OPENCI_TF_REGION}}"
 
 # Target account: verify identity, existing state bucket, SSM tfvars, then readonly role.
 target-onboard *ARGS:
