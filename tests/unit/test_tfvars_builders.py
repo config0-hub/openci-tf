@@ -33,19 +33,6 @@ case "$1 $2" in
     exit 254
   fi
   ;;
-"ssm get-parameters-by-path")
-  for flag in "--path /openci-tf/install/openci-demo" --with-decryption "--output json"; do
-    [[ " $* " = *" $flag "* ]] || { echo "by-path read without $flag" >&2; exit 2; }
-  done
-  # The AWS CLI joins the pages of ten itself, unless a flag stops it after the first.
-  count=1000
-  if [[ " $* " = *" --no-paginate "* || " $* " = *" --max-items "* ]]; then count=10; fi
-  for file in "$SETTINGS_DIR"/*; do
-    [ -f "$file" ] || continue
-    jq -Rs --arg name "/openci-tf/install/openci-demo/${file##*/}" \
-      '{Name: $name, Type: "SecureString", Value: rtrimstr("\\n")}' "$file"
-  done | jq -s --argjson count "$count" '{Parameters: .[:$count]}'
-  ;;
 "ecr get-login-password") echo password ;;
 "s3api get-object")
   echo "An error occurred (NoSuchKey) when calling the GetObject operation: " >&2
@@ -214,25 +201,8 @@ def test_deploy_and_foundation_tfvars_bytes(
     assert (work / "infra" / root / "terraform.tfvars").read_bytes() == expected.encode()
 
 
-def test_get_all_reads_more_than_ten_keys(tmp_path: Path) -> None:
-    """A by-path page holds ten keys; a key on a later page is set, not unset."""
-    policy = '{\n  "role/console": {"actions": ["plan"]}\n}'
-    settings = _ALL_SET | {
-        "api_caller_policy_json": policy,
-        "console_token": "not-a-tfvar",
-        "engine_name": "not-a-tfvar",
-        "gitops_repo": "example/not-a-tfvar",
-    }
-
-    completed, work, _ = _run_recipe(tmp_path, "deploy", settings)
-
-    assert completed.returncode == 0, completed.stderr
-    expected = _DEPLOY_ALL_SET.replace(_ALL_SET["api_caller_policy_json"], policy)
-    assert (work / "infra/deploy/terraform.tfvars").read_bytes() == expected.encode()
-
-
 @pytest.mark.parametrize("recipe", ["foundation", "foundation-destroy", "deploy", "deploy-destroy"])
-def test_failed_bulk_read_stops(tmp_path: Path, recipe: str) -> None:
+def test_failed_read_stops(tmp_path: Path, recipe: str) -> None:
     """Only an unset key gives a default: a denied read writes no file and runs no terraform."""
     denied = "An error occurred (AccessDeniedException) when calling the operation: denied"
 
@@ -257,11 +227,3 @@ def test_missing_key_keeps_its_error(tmp_path: Path) -> None:
     ) in completed.stderr
     assert not (work / "infra/deploy/terraform.tfvars").exists()
     assert not [call for call in calls if call.startswith("terraform ")]
-
-
-@pytest.mark.parametrize("recipe", ["foundation", "foundation-destroy", "deploy", "deploy-destroy"])
-def test_each_recipe_reads_ssm_once(tmp_path: Path, recipe: str) -> None:
-    completed, _, calls = _run_recipe(tmp_path, recipe, _ALL_SET)
-
-    assert completed.returncode == 0, completed.stderr
-    assert len([call for call in calls if call.startswith("aws ssm ")]) == 1

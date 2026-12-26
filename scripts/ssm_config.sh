@@ -9,7 +9,6 @@ set -euo pipefail
 #   ssm_config.sh set-stdin <key>           # secret values (read from stdin)
 #   ssm_config.sh get <key>                 # fails if unset
 #   ssm_config.sh get-or <key> <default>    # default ONLY on ParameterNotFound
-#   ssm_config.sh get-all                   # all keys as one JSON object, secrets too
 #   ssm_config.sh delete-all                # removes the whole namespace
 #
 # Project namespace defaults to "openci-tf"; override with SSM_CONFIG_PROJECT.
@@ -17,8 +16,7 @@ set -euo pipefail
 # Fail-loud contract: only a genuine ParameterNotFound falls back to the
 # default. Expired credentials, AccessDenied, throttling, and network errors
 # always abort — silently defaulting on those could flip ownership or naming
-# decisions mid-install. A get-all caller uses a default only for a key that is
-# absent from a successful read.
+# decisions mid-install.
 
 PROJECT="${SSM_CONFIG_PROJECT:-openci-tf}"
 PREFIX="/openci-tf/install/${PROJECT}"
@@ -95,12 +93,6 @@ get-or)
     cat "$err_file" >&2
     exit 1
   fi
-  ;;
-get-all)
-  # The AWS CLI joins the pages of ten; pipefail passes on a failed read.
-  aws ssm get-parameters-by-path --path "$PREFIX" --with-decryption --output json |
-    jq --arg prefix "${PREFIX}/" \
-      '.Parameters | map({key: (.Name | ltrimstr($prefix)), value: .Value}) | from_entries'
   ;;
 delete-all)
   names="$(aws ssm get-parameters-by-path --path "$PREFIX" --recursive \
