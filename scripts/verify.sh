@@ -361,9 +361,12 @@ for f in init-job worker finalizer; do
 done
 if [ "$MODE" = clean ]; then
   engine_prefixes=("$PROJECT" "${PROJECT}-engine-${ACCOUNT_ID}")
-else
-  installed_prefix="$(engine_bucket_prefix "$PROJECT" "$ACCOUNT_ID")"
+elif installed_prefix="$(engine_bucket_prefix "$PROJECT" "$ACCOUNT_ID")"; then
   engine_prefixes=("$installed_prefix")
+else
+  echo "FAIL engine buckets (could not determine installed names)"
+  FAILURES=$((FAILURES + 1))
+  engine_prefixes=()
 fi
 for prefix in "${engine_prefixes[@]}"; do
   for b in internal done; do
