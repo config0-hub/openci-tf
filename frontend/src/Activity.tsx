@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { Link, useSearch } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
-import { pullRequest, execution, type Row } from "./registry";
+import { pullRequest, type Row } from "./registry";
 import { driftResultNote, runState, stateMarks, stateWords, type RunRecord } from "./types";
 
 export function Icon({ name, size = 16 }: { name: string; size?: number }) {
@@ -132,12 +132,13 @@ export function RunLink({
       to="/runs/$runId"
       params={{ runId: row.run.run_id }}
       search={search}
+      hash={row.hash}
       className={className}
       aria-label={[
         row.historical ? "Historical check" : verb(row.run),
         row.target,
         row.result,
-        execution(row.run),
+        row.execution,
         row.run.run_id,
       ]
         .filter(Boolean)
@@ -154,12 +155,12 @@ export function Checks({ checks, selected }: { checks: Row[]; selected?: string 
       {checks
         .slice(0, selected ? undefined : 4)
         .reverse()
-        .map(({ run, result, historical }) => {
+        .map(({ run, result, historical, execution, hash }) => {
           const label = [
             historical ? "Historical check" : "Latest drift check",
             utc(run.created_at),
             result,
-            execution(run),
+            execution,
           ].join(" · ");
           const [kind, icon] = looks[result!];
           return (
@@ -168,6 +169,7 @@ export function Checks({ checks, selected }: { checks: Row[]; selected?: string 
               to="/runs/$runId"
               search={search}
               params={{ runId: run.run_id }}
+              hash={hash}
               title={label}
               aria-label={label}
               data-latest={!historical || undefined}

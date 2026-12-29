@@ -65,7 +65,20 @@ export const execution = (run: Pick<RunRecord, "status">) =>
     }) as const
   )[runState(run)];
 
+export function folderLocked(run: RunRecord, folder: FolderRecord) {
+  // A skipped folder records the lock holder's status. Other folders may have run.
+  return folder.status === "in_progress" &&
+    (run.status === "skipped" || folder.execution_id === "skipped-" + folder.folder);
+}
+
+// The run URL scopes the fragment to a repository and trigger.
+export function folderAnchor(folder: FolderRecord) {
+  return `folder-${folder.account_id}-${folder.folder_id}`;
+}
+
 export interface Row {
+  execution: ReturnType<typeof execution>;
+  hash?: string;
   run: RunRecord;
   folders: FolderRecord[];
   target: string;
@@ -78,6 +91,19 @@ export function targetKey(run: RunRecord, f: FolderRecord) {
   return JSON.stringify([run.trigger_id, run.repo_name, f.account_id, f.folder]);
 }
 
+function checkRow(run: RunRecord, folder: FolderRecord, historical: boolean): Row {
+  return {
+    run,
+    key: targetKey(run, folder),
+    target: folder.folder,
+    folders: [folder],
+    hash: folderAnchor(folder),
+    execution: folderLocked(run, folder) ? "Skipped" : execution(folder),
+    result: finding(run, folder),
+    historical,
+  };
+}
+
 export function isConfigFailure(folder: FolderRecord) {
   return folder.folder === "config" && folder.status === "infrastructure_error" && folder.account_id === "";
 }
@@ -86,28 +112,21 @@ export function isConfigFailure(folder: FolderRecord) {
 export function indexRuns(runs: RunRecord[], foldersByRun: Map<string, FolderRecord[]>) {
   const histories = new Map<string, Row[]>();
   const rows: Row[] = [];
-  const unresolved: RunRecord[] = [];
+  const unresolved: Row[] = [];
   for (const run of runs) {
     const folders = (foldersByRun.get(run.run_id) ?? []).filter((folder) => !isConfigFailure(folder));
     const target =
       run.pipeline || (folders.length === 1 && (run.folder_count ?? 1) === 1 ? folders[0].folder : run.trigger_id);
-    const row: Row = { run, folders, target, key: run.run_id, result: finding(run) };
+    const row: Row = { run, folders, target, key: run.run_id, execution: execution(run), result: finding(run) };
     rows.push(row);
     if (run.action !== "drift") continue;
-    if (!folders.length) unresolved.push(run);
+    if (!folders.length) unresolved.push(row);
     let historical = folders.length > 0;
     for (const folder of folders) {
       const key = targetKey(run, folder);
       const checks = histories.get(key) ?? [];
       if (!checks.length) historical = false;
-      checks.push({
-        run,
-        key,
-        target: folder.folder,
-        folders: [folder],
-        result: finding(run, folder),
-        historical: !!checks.length,
-      });
+      checks.push(checkRow(run, folder, !!checks.length));
       histories.set(key, checks);
     }
     row.historical = historical;
@@ -121,17 +140,7 @@ export function indexRuns(runs: RunRecord[], foldersByRun: Map<string, FolderRec
 export function checksForSelection(checks: Row[] | undefined, run: RunRecord, folder: FolderRecord): Row[] | undefined {
   if (!checks?.length || run.action !== "drift" || checks.some((c) => c.run.run_id === run.run_id)) return checks;
   if (run.created_at >= checks.at(-1)!.run.created_at) return;
-  return [
-    ...checks,
-    {
-      key: targetKey(run, folder),
-      run,
-      target: folder.folder,
-      folders: [folder],
-      historical: true,
-      result: finding(run, folder),
-    },
-  ];
+  return [...checks, checkRow(run, folder, true)];
 }
 
 export function useRegistry(scope: RunsSearch, enabled: boolean) {

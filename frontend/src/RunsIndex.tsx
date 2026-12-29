@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { execution, pullRequest, useActivity, type Row, type RunsSearch } from "./registry";
+import { pullRequest, useActivity, type Row, type RunsSearch } from "./registry";
 import { Age, Checks, Icon, Result, RunIcon, RunLink, Source, Status, utc, verb } from "./Activity";
 import { needsAttention, openRow, RunMap } from "./RunMap";
 import { retreatCursor } from "./Pagination";
@@ -12,8 +12,8 @@ type Filter = [string, string, (row: Row) => boolean];
 const runFilters: Filter[] = [
   ["all", "All runs", () => true],
   ["attention", "Needs attention", needsAttention],
-  ["failed", "Failed", (row) => execution(row.run) === "Failed"],
-  ["busy", "In progress", (row) => execution(row.run) === "In progress"],
+  ["failed", "Failed", (row) => row.execution === "Failed"],
+  ["busy", "In progress", (row) => row.execution === "In progress"],
 ];
 const driftFilters: Filter[] = [
   ["all", "All targets", () => true],
@@ -110,7 +110,7 @@ function tableRow(row: Row, now?: number) {
         <Result row={row} />
       </td>
       <td className="exec">
-        <Status label={execution(run)} />
+        <Status label={row.execution} />
       </td>
       {checks && (
         <td className="trend">
@@ -149,11 +149,11 @@ export function RunsIndex() {
   const order = search.order ?? "time-desc";
   const terms = (search.q ?? "").trim().toLowerCase().split(/\s+/);
   const source = drift ? (pending || folderError || query.error || search.cursor ? [] : latest) : rows;
-  const base = source.filter(({ run, target, folders, result }) => {
+  const matches = ({ run, target, folders, result, execution }: Row) => {
     if (
       (search.repository && run.repo_name !== search.repository) ||
       (search.action && verb(run) !== search.action) ||
-      (search.execution && execution(run) !== search.execution)
+      (search.execution && execution !== search.execution)
     )
       return false;
     const pr = pullRequest(run);
@@ -165,14 +165,15 @@ export function RunsIndex() {
       pr ? "#" + pr.number : "",
       target,
       verb(run),
-      execution(run),
+      execution,
       result,
       ...folders.flatMap((f) => [f.folder, f.account_id]),
     ]
       .join(" ")
       .toLowerCase();
     return terms.every((term) => text.includes(term));
-  });
+  };
+  const base = source.filter(matches);
   const filtered = base.filter(match);
   if (order === "time-asc") filtered.reverse();
   if (order.startsWith("target"))
@@ -220,8 +221,8 @@ export function RunsIndex() {
       </th>
     );
   }
-  const options = (values: string[]) =>
-    Array.from(new Set(values))
+  const options = (values: string[], selected?: string) =>
+    Array.from(new Set(selected ? [...values, selected] : values))
       .sort()
       .map((v) => <option key={v}>{v}</option>);
   function go(n: number) {
@@ -273,7 +274,7 @@ export function RunsIndex() {
               onChange={(e) => update({ repository: e.target.value || undefined })}
             >
               <option value="">All repositories</option>
-              {options(rows.map((r) => r.run.repo_name))}
+              {options(rows.map((r) => r.run.repo_name), search.repository)}
             </select>
             <Icon name="chevron-down" size={14} />
           </label>
@@ -315,7 +316,7 @@ export function RunsIndex() {
             Run type
             <select value={search.action ?? ""} onChange={(e) => update({ action: e.target.value || undefined })}>
               <option value="">All</option>
-              {options(source.map((r) => verb(r.run)))}
+              {options(source.map((r) => verb(r.run)), search.action)}
             </select>
           </label>
         )}
@@ -326,7 +327,7 @@ export function RunsIndex() {
             onChange={(e) => update({ execution: e.target.value || undefined })}
           >
             <option value="">All</option>
-            {options(source.map((r) => execution(r.run)))}
+            {options((drift ? [...source, ...unresolved] : source).map((r) => r.execution), search.execution)}
           </select>
         </label>
         <label>
@@ -373,9 +374,9 @@ export function RunsIndex() {
       )}
       {drift &&
         !pending &&
-        unresolved.map((run) => (
+        unresolved.filter(matches).map(({ run, execution }) => (
           <Link className="link" key={run.run_id} to="/runs/$runId" params={{ runId: run.run_id }} search={search}>
-            {run.repo_name} · {run.run_id} · {execution(run)} · Folder unavailable
+            {run.repo_name} · {run.run_id} · {execution} · Folder unavailable
           </Link>
         ))}
       {query.error && (

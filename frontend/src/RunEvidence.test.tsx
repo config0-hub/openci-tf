@@ -4,17 +4,24 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { RunDetail, runManifestQueryOptions, runRegistryDetailQueryOptions } from "./RunDetail";
+import { RunsIndex } from "./RunsIndex";
+import { indexRuns, type RunsSearch } from "./registry";
 import type { FolderRecord, RunRecord } from "./types";
 
 vi.mock("@tanstack/react-router", () => ({
   useParams: () => ({ runId: "run" }),
-  useSearch: () => ({}),
+  useSearch: () => search,
+  useNavigate: () => vi.fn(),
+  useLocation: () => "",
   Link: "a",
 }));
 vi.mock("./registry", async (load) => ({
   ...await load<typeof import("./registry")>(),
-  useActivity: () => ({ histories: new Map(), rows: [], query: {} }),
+  useActivity: () => ({ ...activity, query: {} }),
 }));
+
+let search: RunsSearch = {};
+let activity = indexRuns([], new Map());
 
 const folder: FolderRecord = {
   folder: "infra/a", folder_id: "aW5mcmEvYQ", account_id: "123456789012",
@@ -44,7 +51,11 @@ function detail(status: string, folders: FolderRecord[], names: string[] = []) {
   client.clear();
   return html;
 }
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  search = {};
+  activity = indexRuns([], new Map());
+});
 
 it("distinguishes the skipped lock from a real attempt in evidence and timeline", () => {
   const locked = { ...folder, execution_id: "skipped-infra/a" };
@@ -77,4 +88,58 @@ it("only offers supported outputs and retains the structured checks", () => {
   for (const block of html.split("<details>").slice(1)) {
     expect(block.includes("View output")).toBe(/init\.out|tfsec\.json/.test(block));
   }
+});
+
+function driftIndex(filters: RunsSearch) {
+  const mixed: RunRecord = {
+    run_id: "mixed", repo_name: "org/alpha", trigger_id: "alpha", action: "drift",
+    commit_hash: "a".repeat(40), status: "skipped", created_at: 2, updated_at: 2, expire_ttl: 300,
+  };
+  const failed = { ...mixed, run_id: "failed-id", repo_name: "org/ops", trigger_id: "ops", status: "failed" };
+  const cache = {
+    ...folder, folder: "infra/cache", folder_id: "aW5mcmEvY2FjaGU", status: "succeeded", drift_detected: true,
+  };
+  const queue = {
+    ...folder, folder: "infra/queue", folder_id: "aW5mcmEvcXVldWU", account_id: "210987654321",
+    execution_id: "skipped-infra/queue",
+  };
+  const config = {
+    ...folder, folder: "config", account_id: "", status: "infrastructure_error", execution_id: "config-failed-id",
+  };
+  activity = indexRuns([mixed, failed], new Map<string, FolderRecord[]>([
+    ["mixed", [cache, queue]], ["failed-id", [config]],
+  ]));
+  search = { view: "drift", ...filters };
+  return renderToStaticMarkup(<RunsIndex />);
+}
+
+it("filters and links each drift check by folder while keeping the skipped run inconclusive", () => {
+  const completed = driftIndex({ execution: "Completed" });
+  expect(completed).toContain("1 target");
+  expect(completed).toContain("infra/cache · Unknown · Completed");
+  expect(completed).toMatch(/title="Latest drift check · [^"]+ · Unknown · Completed"/);
+  expect(completed.match(/hash="folder-123456789012-aW5mcmEvY2FjaGU"/g)).toHaveLength(2);
+  expect(completed).not.toMatch(/infra\/queue|Folder unavailable/);
+  expect(activity.rows[0].execution).toBe("Skipped");
+  const evidence = detail("skipped", activity.rows[0].folders);
+  expect(evidence).toContain('id="folder-123456789012-aW5mcmEvY2FjaGU" tabindex="-1">infra/cache');
+  expect(evidence).toContain('id="folder-210987654321-aW5mcmEvcXVldWU" tabindex="-1">infra/queue');
+  const skipped = driftIndex({ execution: "Skipped" });
+  expect(skipped).toContain("infra/queue · Unknown · Skipped");
+  expect(skipped).not.toContain("infra/cache");
+});
+
+it("filters unresolved drift links without counting them as targets", () => {
+  expect(driftIndex({})).toContain("org/ops · failed-id · Failed · Folder unavailable");
+  expect(driftIndex({ q: "failed-id" })).toContain("Folder unavailable");
+  expect(driftIndex({ execution: "Failed" })).toContain("0 targets");
+  expect(driftIndex({ repository: "org/alpha" })).not.toContain("Folder unavailable");
+  expect(driftIndex({ q: "infra/cache" })).not.toContain("Folder unavailable");
+});
+
+it("retains active selections after polling or a reload removes their last loaded match", () => {
+  const html = driftIndex({ view: undefined, layout: "list", repository: "org/archive", execution: "In progress" });
+  expect(html).toContain('<option selected="">org/archive</option>');
+  expect(html).toContain('<option selected="">In progress</option>');
+  expect(html).toContain("No matching runs");
 });

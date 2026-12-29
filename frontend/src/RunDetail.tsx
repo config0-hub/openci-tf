@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useEffect, useState } from "react";
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
-import { Link, useParams, useSearch } from "@tanstack/react-router";
+import { Link, useLocation, useParams, useSearch } from "@tanstack/react-router";
 import { getRunManifest, getRunRegistryDetail, readArtifact } from "./api";
 import type { ArtifactEntry, FolderRecord, RunRecord } from "./types";
 import { runState } from "./types";
 import { Checks, Copy, Icon, RunIcon, Source, Status, utc, verb } from "./Activity";
-import { checksForSelection, execution, finding, isConfigFailure, pullRequest, targetKey, useActivity } from "./registry";
+import {
+  checksForSelection, execution, finding, folderAnchor, folderLocked, isConfigFailure, pullRequest, targetKey, useActivity,
+} from "./registry";
 
 const dateTime = new Intl.DateTimeFormat("en-GB", {
   day: "2-digit",
@@ -58,12 +60,6 @@ const inlineFiles = new Set([
   "init.out", "validate.out", "drift.json", "tfsec.json", "tfsec.output",
   "infracost.json", "infracost.output", "plan.tfplan.sha256", "plan-metadata.json",
 ]);
-
-function folderLocked(run: RunRecord, folder: FolderRecord) {
-  // A skipped folder records the lock holder's status. Other folders may have run.
-  return folder.status === "in_progress" &&
-    (run.status === "skipped" || folder.execution_id === "skipped-" + folder.folder);
-}
 
 function Artifact({
   entry,
@@ -169,7 +165,13 @@ function FolderHistory({ run, folder }: { run: RunRecord; folder: FolderRecord }
           <h3>Drift history · older to latest</h3>
           <Checks checks={checks} selected={run.run_id} />
           {current.run.run_id !== run.run_id && (
-            <Link className="link" to="/runs/$runId" params={{ runId: current.run.run_id }} search={search}>
+            <Link
+              className="link"
+              to="/runs/$runId"
+              params={{ runId: current.run.run_id }}
+              hash={current.hash}
+              search={search}
+            >
               Latest drift check · {current.result}
               <Icon name="arrow-right" />
             </Link>
@@ -177,7 +179,13 @@ function FolderHistory({ run, folder }: { run: RunRecord; folder: FolderRecord }
         </>
       )}
       {newest && newest.run.run_id !== run.run_id && newest.run.run_id !== current?.run.run_id && (
-        <Link className="link" to="/runs/$runId" params={{ runId: newest.run.run_id }} search={search}>
+        <Link
+          className="link"
+          to="/runs/$runId"
+          params={{ runId: newest.run.run_id }}
+          hash={folderAnchor(folder)}
+          search={search}
+        >
           Latest run · {verb(newest.run)}
           <Icon name="arrow-right" />
         </Link>
@@ -195,6 +203,21 @@ export function RunDetail() {
   const byFolder = new Map(records.map((f, i) => [f.folder_id, manifests[i]]));
   const now = useServerClock(detail.data?.clockOffsetMs);
   const { histories, query, pending, folderError } = useActivity();
+  const hash = useLocation({ select: (location) => location.hash });
+  const anchor = detail.data?.folders.some((folder) => folderAnchor(folder) === hash) ? hash : undefined;
+  const loading = query.isPending || pending || manifests.some((manifest) => manifest.isPending);
+  useEffect(() => {
+    if (anchor) document.getElementById(anchor)?.focus({ preventScroll: true });
+  }, [runId, anchor]);
+  useEffect(() => {
+    if (!anchor) return;
+    // The shell resets scroll and earlier folders grow as history and manifests arrive.
+    const frame = requestAnimationFrame(() => {
+      const heading = document.getElementById(anchor);
+      if (heading && heading === document.activeElement) heading.scrollIntoView();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [runId, anchor, loading]);
   const back = (
     <Link className="link" to="/" search={search}>
       <Icon name="arrow-left" />
@@ -319,7 +342,7 @@ export function RunDetail() {
               return (
                 <article key={folder.folder_id} className="folder-evidence">
                   <div className={"summary" + (pastFolders.has(folder) ? " past-result" : "")}>
-                    <h2>{folder.folder}</h2>
+                    <h2 id={folderAnchor(folder)} tabIndex={-1}>{folder.folder}</h2>
                     <div>
                       {pastFolders.has(folder) && <small>Historical</small>}
                       {check && <Status label={check} />}

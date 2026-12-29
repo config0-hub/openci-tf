@@ -155,6 +155,6 @@ describe("registry writer records", () => {
     const index = indexRuns([failed, run], new Map([["failed", [placeholder]], [run.run_id, [real]]]));
     expect(index.latest.map((row) => row.folders)).toEqual([[real]]);
     expect(index.rows[0].run).toBe(failed);
-    expect(index.unresolved).toEqual([failed]);
+    expect(index.unresolved.map((row) => row.run)).toEqual([failed]);
   });
 });
