@@ -19,6 +19,7 @@ from src.domain.engine.artifact_limits import (
     ALLOWED_ARTIFACT_CONTENT_TYPES,
     MAX_ARTIFACT_BYTES,
 )
+from src.domain.engine.execution_id import compose_execution_id
 from src.domain.formatters.artifacts import (
     PRINTED_ARTIFACTS,
     folder_comment,
@@ -1012,6 +1013,19 @@ def _normalize_config_resolution_error(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _release_folder_lock(
+    table: Any, repo: str, event: dict[str, Any], outcome: dict[str, Any]
+) -> None:
+    folder = outcome.get("folder")
+    holder = outcome.get("execution_id") or outcome.get("exec_id")
+    if not isinstance(folder, str) or not isinstance(holder, str) or not holder:
+        return
+    if outcome.get("attempt") == 1:
+        # Resolution locks the folder once, before the inner workflow can retry.
+        holder = compose_execution_id(_resolve_run_id(event), folder, 0)
+    run_lock.release(table, repo, folder, holder)
+
+
 def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     logger.info("render handler invoked", extra={"action": event.get("action")})
     if event.get("normalize_config_error") is True:
@@ -1049,10 +1063,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         )
         repo = webhook["repo_name"]
         for outcome in outcomes:
-            folder = outcome.get("folder")
-            execution_id = outcome.get("execution_id", outcome.get("exec_id"))
-            if isinstance(folder, str) and isinstance(execution_id, str):
-                run_lock.release(table, repo, folder, execution_id)
+            _release_folder_lock(table, repo, event, outcome)
         _update_run_registry(event, outcomes, action, skipped=skipped_items)
         terminal = _terminal_status(outcomes, skipped_items)
         return {
@@ -1075,7 +1086,6 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     pipeline_mutation = _is_pipeline_mutation(event, action)
     for outcome in render_items:
         folder = outcome["folder"]
-        execution_id = outcome.get("execution_id", outcome.get("exec_id"))
         try:
             if _should_list_execution_artifacts(outcome):
                 prefix = _artifact_list_prefix(
@@ -1154,8 +1164,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 )
                 folder_urls[folder] = comment_url(repo, pr, comment_id)
         finally:
-            if isinstance(execution_id, str) and execution_id:
-                run_lock.release(table, repo, folder, execution_id)
+            _release_folder_lock(table, repo, event, outcome)
     if pipeline_mutation:
         aggregate_body, checkpoint_rows, existing_comment_id = _pipeline_mutation_aggregate_body(
             event,

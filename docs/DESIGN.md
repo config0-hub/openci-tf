@@ -40,6 +40,12 @@ request for expired credentials. The retry role reads the run registry's
 `run#` partition for metadata and records attempt zero before attempt one.
 The plan pin and absolute deadline stay unchanged.
 
+Resolution acquires the folder lock once under the attempt-zero execution ID.
+After a retry, both PR and registry-only rendering release that original holder
+with a conditional delete. The result and failure evidence identify attempt
+one. After acceptance, use that attempt's submission time and done marker for
+recovery. A late cleanup cannot release a subsequent run's lock.
+
 Read jobs also get that single retry after a terminal credential failure.
 The SDK sends each init invocation once. If the marker reader loses its
 connection or its credentials expire, all lanes keep polling the original

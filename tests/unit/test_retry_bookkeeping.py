@@ -113,7 +113,7 @@ def test_retry_handler_writes_no_manifest_and_pins_the_attempt(
             "deadline_at": "2027-01-15T08:30:00Z",
         }
     ]
-    expected = _state(attempt=1, submitted_at=submitted_at)
+    expected = _state(attempt=1, execution_id=f"{_RUN_ID}.d6f1589f8762.1", submitted_at=submitted_at)
     del expected["error"]
     assert returned == expected
 

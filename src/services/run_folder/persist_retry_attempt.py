@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.core.logging import get_logger
+from src.domain.engine.execution_id import compose_execution_id
 from src.platform.aws.run_registry import put_folder_attempt
 from src.services.run_folder import write_failure_manifest
 
@@ -50,9 +51,12 @@ class CredentialRetry:
 
     def resubmit_state(self) -> dict[str, Any]:
         state = deepcopy(self.state)
-        for transient in ("result", "probe", "error", "retry_manifest"):
+        for transient in ("result", "probe", "error", "retry_manifest", "exec_id"):
             state.pop(transient, None)
         state["attempt"] = self.attempt + 1
+        state["execution_id"] = compose_execution_id(
+            state["run_id"], state["folder"], state["attempt"]
+        )
         # Preserve deterministic evidence time if the resubmitted Prepare task itself
         # encounters credential expiry before it can produce a result envelope.
         state["submitted_at"] = self.submitted_at
