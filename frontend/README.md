@@ -11,14 +11,15 @@ serves `dist/`, and exports `handler` from `server-dist/lambda.js` for
 Use Node 22, npm and just. From the checkout root, load your existing
 short-lived AWS credentials into the environment (`AWS_ACCESS_KEY_ID`,
 `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` for temporary credentials).
-Use the region and stage URL of your installed core API. The signing role
-needs an entry in the [API caller policy](../docs/API.md#caller-policy).
+Use the region of your installed core API. Copy the installed `api_url` output
+verbatim into `OPENCI_TF_API_BASE`. The default stage has no path suffix.
+The signing role needs an entry in the [API caller policy](../docs/API.md#caller-policy).
 The console token is separate from the AWS credentials.
 
 ```bash
 unset CONSOLE_MOCK_API VITE_CONSOLE_MOCK
 export AWS_REGION='<API region>'
-export OPENCI_TF_API_BASE='https://<api-id>.execute-api.<region>.amazonaws.com/<stage>'
+export OPENCI_TF_API_BASE='https://<api-id>.execute-api.<region>.amazonaws.com'
 read -rsp 'Console token: ' CONSOLE_TOKEN && echo
 export CONSOLE_TOKEN
 just console-local

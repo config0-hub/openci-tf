@@ -7,7 +7,7 @@ import { getRunManifest, getRunRegistryDetail, readArtifact } from "./api";
 import type { ArtifactEntry, FolderRecord, RunRecord } from "./types";
 import { runState } from "./types";
 import { Checks, Copy, Icon, RunIcon, Source, Status, utc, verb } from "./Activity";
-import { checksForSelection, execution, finding, pullRequest, targetKey, useActivity } from "./registry";
+import { checksForSelection, execution, finding, isConfigFailure, pullRequest, targetKey, useActivity } from "./registry";
 
 const dateTime = new Intl.DateTimeFormat("en-GB", {
   day: "2-digit",
@@ -53,6 +53,18 @@ function bytes(value: number): string {
   return `${(value / 1_048_576).toFixed(1)} MB`;
 }
 
+// The artifact route rejects paths and only exposes these inline files.
+const inlineFiles = new Set([
+  "init.out", "validate.out", "drift.json", "tfsec.json", "tfsec.output",
+  "infracost.json", "infracost.output", "plan.tfplan.sha256", "plan-metadata.json",
+]);
+
+function folderLocked(run: RunRecord, folder: FolderRecord) {
+  // A skipped folder records the lock holder's status. Other folders may have run.
+  return folder.status === "in_progress" &&
+    (run.status === "skipped" || folder.execution_id === "skipped-" + folder.folder);
+}
+
 function Artifact({
   entry,
   runId,
@@ -67,7 +79,7 @@ function Artifact({
   const [open, setOpen] = useState(false);
   const expired = now !== undefined && Date.parse(entry.expires_at) <= now;
   const binary = entry.name.endsWith(".tfplan");
-  const inline = !binary && (entry.name.endsWith(".json") || entry.content_type.startsWith("text/"));
+  const inline = inlineFiles.has(entry.name) && (entry.name.endsWith(".json") || entry.content_type === "text/plain");
   const query = useQuery({
     queryKey: ["artifact", runId, folderId, entry.name, entry.checksum],
     queryFn: () => readArtifact(runId, folderId, entry.name),
@@ -209,7 +221,9 @@ export function RunDetail() {
         </section>
       </main>
     );
-  const { run, folders } = detail.data;
+  const { run } = detail.data;
+  const configFailure = detail.data.folders.find(isConfigFailure);
+  const folders = detail.data.folders.filter((folder) => !isConfigFailure(folder));
   const result = finding(run);
   const pastFolders = new Set(
     folders.filter((folder) => {
@@ -291,11 +305,15 @@ export function RunDetail() {
           </div>
           <div id="pane">
             {result === "Unknown" && <p className="banner warn">No conclusive drift result for this run.</p>}
+            {configFailure && (
+              <pre className="banner bad">{configFailure.outcome?.error ?? "Configuration resolution failed"}</pre>
+            )}
             {!folders.length && <p>No folder executions recorded.</p>}
             {folders.map((folder) => {
               const request = byFolder.get(folder.folder_id);
               const manifest = request?.data;
               const error = manifest?.failure_reason ?? folder.outcome?.error;
+              const locked = folderLocked(run, folder);
               const check = finding(run, folder);
               const output = run.action === "drift" ? "drift.json" : "tf/plan.out";
               return (
@@ -305,11 +323,12 @@ export function RunDetail() {
                     <div>
                       {pastFolders.has(folder) && <small>Historical</small>}
                       {check && <Status label={check} />}
-                      <Status label={execution(folder)} />
+                      <Status label={locked ? "Skipped" : execution(folder)} />
                     </div>
                   </div>
                   <p>
-                    {folder.account_id && "Account " + folder.account_id + " · "}Attempt {folder.attempt + 1}
+                    {folder.account_id && "Account " + folder.account_id + " · "}
+                    {locked ? "Folder locked" : "Attempt " + (folder.attempt + 1)}
                     {run.pipeline &&
                       folder.step_index &&
                       " · Step " + folder.step_index + (run.step_count ? " of " + run.step_count : "")}
@@ -380,7 +399,7 @@ export function RunDetail() {
               {[
                 [run.created_at, "Accepted"],
                 ...folders
-                  .map((f) => [f.updated_at, f.folder + " · " + execution(f)])
+                  .map((f) => [f.updated_at, f.folder + " · " + (folderLocked(run, f) ? "Skipped · Folder locked" : execution(f))])
                   .sort(([a], [b]) => Number(a) - Number(b)),
                 [run.updated_at, execution(run)],
               ].map(([at, name], i) => (

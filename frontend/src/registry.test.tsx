@@ -111,3 +111,18 @@ describe("registry HTTP boundary", () => {
     ]);
   });
 });
+
+describe("registry writer records", () => {
+  it("keeps configuration failure on the run without adding a drift target named config", () => {
+    const failed = { ...run, run_id: "failed", status: "failed" };
+    const placeholder = {
+      ...folder, folder: "config", account_id: "", status: "infrastructure_error",
+      execution_id: "config-failed", outcome: { error: "configuration resolution failed" },
+    };
+    const real = { ...folder, folder: "config" };
+    const index = indexRuns([failed, run], new Map([["failed", [placeholder]], [run.run_id, [real]]]));
+    expect(index.latest.map((row) => row.folders)).toEqual([[real]]);
+    expect(index.rows[0].run).toBe(failed);
+    expect(index.unresolved).toEqual([failed]);
+  });
+});

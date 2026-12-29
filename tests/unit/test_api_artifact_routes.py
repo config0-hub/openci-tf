@@ -15,11 +15,12 @@ import pytest
 from botocore.exceptions import ClientError
 
 from src.domain.engine.artifact_limits import MAX_BINARY_PLAN_BYTES
-from src.domain.engine.manifest import _canonical_manifest_digest
+from src.domain.engine.manifest import BucketSet, ManifestBinding, _canonical_manifest_digest, build_manifest
+from src.domain.engine.run_artifact_layout import resolve_run_artifact_layout
 from src.domain.run.folder_id import encode_folder_id
 from src.platform.aws import s3
 from src.services.api import artifact_access, handler as api
-from tests.unit.manifest_fixtures import committed_success_plan_manifest
+from tests.unit.manifest_fixtures import committed_success_plan_manifest, complete_plan_object_mocks
 
 _NOW = datetime(2099, 1, 1, tzinfo=timezone.utc)
 _LATER = "2099-01-02T00:00:00Z"
@@ -609,3 +610,76 @@ def test_artifact_route_errors_that_end_in_a_500(
     change(world)
     with pytest.raises(error, match=text):
         _call(world, monkeypatch, "artifacts", name)
+
+
+def _publish_pr(world: _World, monkeypatch: pytest.MonkeyPatch, action: str) -> None:
+    """Publish with the folder writer's layout and manifest builder."""
+    _run(action=action, notification_target={"type": "github_pr", "pr_number": 17})(world)
+    world.policy["actions"] = [action]
+    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
+    monkeypatch.setattr("src.domain.engine.run_artifact_layout.get_run", api.get_run)
+    layout = resolve_run_artifact_layout(
+        repo_name="org/repo", run_id=_RUN_ID, folder_path=_FOLDER, action=action,
+    )
+    dimensions = dict(
+        repo_name="org/repo", run_id=_RUN_ID, commit_hash=_COMMIT,
+        folder=_FOLDER, account_id="123456789012", attempt=0,
+    )
+    binding = ManifestBinding(**dimensions, pr_number=layout.pr_number, pointer_type=layout.pointer_type)
+    metadata, head, read = complete_plan_object_mocks(
+        **dimensions, execution_id=_EXECUTION_ID, last_modified=_NOW,
+        pr_number=layout.pr_number, pointer_type=layout.pointer_type,
+    )
+    metadata["action"] = action
+    world.manifest = build_manifest(
+        execution_id=_EXECUTION_ID, action=action, binding=binding,
+        buckets=BucketSet("tmp", _DONE, _PACKAGES, f"s3://{_DONE}/{_EXECUTION_ID}/done",
+                          f"s3://{_PACKAGES}/{_EXECUTION_ID}.zip"),
+        head_object=head, read_object_bytes=read, folder_keys=layout.folder_keys,
+        manifest_object_key=layout.folder_keys.manifest_json,
+        plan_metadata=None if action == "drift" else metadata, plan_dimensions=dimensions,
+    )
+    world.objects.clear()
+    world.put("init.out", _BODIES["init.out"])
+    world.put("drift.json" if action == "drift" else "tfsec.json", b'{"results":[]}')
+    if action != "drift":
+        world.put("plan.tfplan", b"x")
+        world.entry("plan.tfplan")["expires_at"] = _LATER
+    world.sign()
+    _folder(manifest_s3_uri=world.manifest["manifest_s3_uri"])(world)
+
+
+@pytest.mark.parametrize("action", ["plan", "drift", "report"])
+def test_pr_output_routes(world: _World, monkeypatch: pytest.MonkeyPatch, action: str) -> None:
+    _publish_pr(world, monkeypatch, action)
+    assert _call(world, monkeypatch, "manifest") == (200, world.manifest)
+    assert _call(world, monkeypatch, "artifacts", "init.out") == (
+        200, {"content_type": "text/plain", "body": "Initializing"},
+    )
+    name = "drift.json" if action == "drift" else "tfsec.json"
+    assert _call(world, monkeypatch, "artifacts", name) == (200, {"results": []})
+    assert _call(world, monkeypatch, "artifacts", "tf/plan.out")[0] == 400
+    world.policy["artifact_classes"] = ["manifest"]
+    assert _call(world, monkeypatch, "artifacts", "init.out")[0] == 403
+
+
+def test_pr_plan_stays_bound_to_registry_and_binary_grant(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    _publish_pr(world, monkeypatch, "plan")
+    status, body = _call(world, monkeypatch, "artifacts", "plan.tfplan")
+    assert status == 200
+    assert f"/pr-17/executions/{_RUN_ID}/plan/{_FOLDER}/tf/plan.tfplan?" in body["download_url"]
+    world.policy["binary_plan"] = False
+    assert _call(world, monkeypatch, "artifacts", "plan.tfplan")[0] == 403
+    _run(notification_target={"type": "github_pr", "pr_number": 18})(world)
+    assert _call(world, monkeypatch, "manifest")[0] == 404
+    assert _call(world, monkeypatch, "artifacts", "init.out")[0] == 404
+
+
+@pytest.mark.parametrize("change", [{"pr_number": 18}, {"pointer_type": "report"}])
+def test_pr_manifest_cannot_choose_its_own_binding(
+    world: _World, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any],
+) -> None:
+    _publish_pr(world, monkeypatch, "plan")
+    _manifest(**change)(world)
+    assert _call(world, monkeypatch, "manifest") == (404, {"error": "manifest invalid"})
+    assert _call(world, monkeypatch, "artifacts", "init.out") == (404, {"error": "manifest invalid"})

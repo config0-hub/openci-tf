@@ -24,6 +24,7 @@ from src.domain.engine.manifest import (
     validate_manifest_entry_name,
     validate_manifest_schema,
 )
+from src.domain.engine.run_artifact_layout import RunArtifactLayout
 from src.domain.run.api_authorization import (
     ApiAuthorizationError,
     authorize_admin_read,
@@ -33,7 +34,6 @@ from src.domain.run.api_authorization import (
     authorize_read_run,
 )
 from src.domain.run.folder_id import decode_folder_id, encode_folder_id, folder_matches
-from src.domain.engine.artifact_paths import manifest_key
 from src.domain.run.request import RunRequestValidationError, parse_run_request
 from src.platform.aws.admin_registry import (
     AdminCursorError,
@@ -60,8 +60,8 @@ from src.platform.aws.s3 import (
 )
 from src.services.api.artifact_access import (
     _artifact_expired,
+    _artifact_layout,
     _authorized_entry_uri,
-    _expected_manifest_uri,
     _presign_ttl,
     _s3_parts,
 )
@@ -330,10 +330,15 @@ def _manifest_error(
     run_id: str,
     folder: str,
     execution_id: str,
+    layout: RunArtifactLayout,
 ) -> dict[str, Any] | None:
     """Check a stored manifest against its run and folder rows. Returns the refusal, or None."""
     try:
-        validate_manifest_schema(manifest, execution_id=execution_id)
+        if manifest.get("pr_number") != layout.pr_number or manifest.get("pointer_type") != layout.pointer_type:
+            return _error_response(404, "manifest invalid")
+        validate_manifest_schema(
+            manifest, execution_id=execution_id, pr_number=layout.pr_number, pointer_type=layout.pointer_type,
+        )
         validate_manifest_binding(
             manifest,
             run_id=run_id,
@@ -414,14 +419,13 @@ def _get_manifest(event: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(manifest_uri, str) or not isinstance(execution_id, str):
         return _error_response(404, "manifest not available")
     tmp_bucket = os.environ["TMP_BUCKET_NAME"]
-    expected_uri = _expected_manifest_uri(tmp_bucket, str(run_record.get("repo_name") or ""), run_id, folder)
-    if manifest_uri != expected_uri:
+    layout = _artifact_layout(run_record, run_id, folder)
+    if manifest_uri != f"s3://{tmp_bucket}/{layout.folder_keys.manifest_json}":
         return _error_response(404, "manifest not available")
-    bucket, key = tmp_bucket, manifest_key(str(run_record.get("repo_name") or ""), run_id, folder)
-    manifest = get_bounded_json(bucket, key, MAX_MANIFEST_BYTES)
+    manifest = get_bounded_json(tmp_bucket, layout.folder_keys.manifest_json, MAX_MANIFEST_BYTES)
     if manifest is None:
         return _error_response(404, "manifest object missing")
-    refusal = _manifest_error(manifest, run_record, record, run_id, folder, execution_id)
+    refusal = _manifest_error(manifest, run_record, record, run_id, folder, execution_id, layout)
     if refusal is not None:
         return refusal
     return _response(200, manifest)
@@ -453,10 +457,11 @@ def _get_artifact(event: dict[str, Any]) -> dict[str, Any]:
         return _error_response(404, "manifest not available")
     tmp_bucket = os.environ["TMP_BUCKET_NAME"]
     done_bucket = os.environ["DONE_BUCKET_NAME"]
-    manifest = get_bounded_json(tmp_bucket, manifest_key(str(run_record.get("repo_name") or ""), run_id, folder), MAX_MANIFEST_BYTES)
+    layout = _artifact_layout(run_record, run_id, folder)
+    manifest = get_bounded_json(tmp_bucket, layout.folder_keys.manifest_json, MAX_MANIFEST_BYTES)
     if not manifest:
         return _error_response(404, "manifest missing")
-    refusal = _manifest_error(manifest, run_record, record, run_id, folder, execution_id)
+    refusal = _manifest_error(manifest, run_record, record, run_id, folder, execution_id, layout)
     if refusal is not None:
         return refusal
     entries = manifest.get("entries") or []
@@ -470,9 +475,7 @@ def _get_artifact(event: dict[str, Any]) -> dict[str, Any]:
         tmp_bucket=tmp_bucket,
         done_bucket=done_bucket,
         execution_id=execution_id,
-        run_id=run_id,
-        run_record=run_record,
-        folder_record=record,
+        keys=layout.folder_keys,
     ):
         return _error_response(404, "artifact not available")
     if _artifact_expired(str(match.get("expires_at") or "") or None):

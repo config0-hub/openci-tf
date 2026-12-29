@@ -78,17 +78,23 @@ export function targetKey(run: RunRecord, f: FolderRecord) {
   return JSON.stringify([run.trigger_id, run.repo_name, f.account_id, f.folder]);
 }
 
+export function isConfigFailure(folder: FolderRecord) {
+  return folder.folder === "config" && folder.status === "infrastructure_error" && folder.account_id === "";
+}
+
 // The API creation key is the tie breaker. Never rebuild history from sorted or filtered rows.
 export function indexRuns(runs: RunRecord[], foldersByRun: Map<string, FolderRecord[]>) {
   const histories = new Map<string, Row[]>();
   const rows: Row[] = [];
+  const unresolved: RunRecord[] = [];
   for (const run of runs) {
-    const folders = foldersByRun.get(run.run_id) ?? [];
+    const folders = (foldersByRun.get(run.run_id) ?? []).filter((folder) => !isConfigFailure(folder));
     const target =
       run.pipeline || (folders.length === 1 && (run.folder_count ?? 1) === 1 ? folders[0].folder : run.trigger_id);
     const row: Row = { run, folders, target, key: run.run_id, result: finding(run) };
     rows.push(row);
     if (run.action !== "drift") continue;
+    if (!folders.length) unresolved.push(run);
     let historical = folders.length > 0;
     for (const folder of folders) {
       const key = targetKey(run, folder);
@@ -107,7 +113,7 @@ export function indexRuns(runs: RunRecord[], foldersByRun: Map<string, FolderRec
     row.historical = historical;
   }
   const latest = Array.from(histories.values(), (checks) => ({ ...checks[0], checks }));
-  return { rows, latest, histories };
+  return { rows, latest, histories, unresolved };
 }
 
 // A bookmarked run can precede the oldest cursor page in memory. Include its
@@ -154,17 +160,14 @@ export function useRegistry(scope: RunsSearch, enabled: boolean) {
     })),
   });
   const byRun = new Map<string, FolderRecord[]>();
-  const unresolved: RunRecord[] = [];
   runs.forEach((run, i) => {
     const records = folders[i].data?.folders;
     if (records) byRun.set(run.run_id, records);
-    if (run.action === "drift" && !records?.length) unresolved.push(run);
   });
   return {
     ...indexRuns(runs, byRun),
     query,
     now,
-    unresolved,
     pending: folders.some((f) => f.isPending),
     folderError: folders.find((f) => f.error)?.error,
   };

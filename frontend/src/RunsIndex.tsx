@@ -92,13 +92,9 @@ function tableRow(row: Row, now?: number) {
         <td className="run">
           <div>
             <RunIcon run={run} />
-            <div>
-              <RunLink row={row}>{verb(run)}</RunLink>
-              <small className="mono" title={run.run_id}>
-                {run.run_id.slice(-9)}
-              </small>
-            </div>
+            <RunLink row={row}>{verb(run)}</RunLink>
           </div>
+          <small className="mono">{run.run_id}</small>
         </td>
       )}
       <td className="target">

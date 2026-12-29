@@ -6,15 +6,19 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
-from src.domain.engine.artifact_paths import (
-    build_folder_artifact_keys,
-    expected_plan_artifact_uris,
-    manifest_key,
-)
+from src.domain.engine.artifact_paths import FolderArtifactKeys
+from src.domain.engine.run_artifact_layout import RunArtifactLayout, build_run_artifact_layout
+from src.domain.run.pr_context import pr_number_from_run_record
 
 
-def _expected_manifest_uri(tmp_bucket: str, repo_name: str, run_id: str, folder: str) -> str:
-    return f"s3://{tmp_bucket}/{manifest_key(repo_name, run_id, folder)}"
+def _artifact_layout(run: dict[str, Any], run_id: str, folder: str) -> RunArtifactLayout:
+    return build_run_artifact_layout(
+        repo_name=str(run.get("repo_name") or ""),
+        run_id=run_id,
+        folder_path=folder,
+        action=str(run.get("action") or ""),
+        pr_number=pr_number_from_run_record(run),
+    )
 
 
 def _artifact_expired(expires_at: str | None) -> bool:
@@ -47,16 +51,11 @@ def _authorized_entry_uri(
     tmp_bucket: str,
     done_bucket: str,
     execution_id: str,
-    run_id: str,
-    run_record: dict[str, Any],
-    folder_record: dict[str, Any],
+    keys: FolderArtifactKeys,
 ) -> bool:
     if not uri.startswith("s3://"):
         return False
     bucket, key = _s3_parts(uri)
-    folder = str(folder_record.get("folder") or "")
-    repo_name = str(run_record.get("repo_name") or "")
-    keys = build_folder_artifact_keys(repo_name=repo_name, run_id=run_id, folder_path=folder)
     key_by_name = {
         "init.out": keys.init_out,
         "validate.out": keys.validate_out,
@@ -66,24 +65,14 @@ def _authorized_entry_uri(
         "tfsec.output": keys.tfsec_output,
         "infracost.json": keys.infracost_json,
         "infracost.output": keys.infracost_output,
+        "plan.tfplan": keys.plan_tfplan,
+        "plan.tfplan.sha256": keys.plan_sha256,
+        "plan-metadata.json": keys.plan_metadata,
     }
     if bucket == tmp_bucket and name in key_by_name and key == key_by_name[name]:
         return True
     if bucket == done_bucket and key == f"{execution_id}/done" and name == "done":
         return True
-    if name in {"plan.tfplan", "plan.tfplan.sha256", "plan-metadata.json"}:
-        expected = expected_plan_artifact_uris(
-            bucket=tmp_bucket,
-            repo_name=repo_name,
-            run_id=run_id,
-            folder_path=folder,
-        )
-        allowed = {
-            "plan.tfplan": expected.plan,
-            "plan.tfplan.sha256": expected.checksum,
-            "plan-metadata.json": expected.metadata,
-        }
-        return uri == allowed[name]
     return False
 
 

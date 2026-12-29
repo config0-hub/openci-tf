@@ -213,6 +213,7 @@ th:last-child{width:3.4%}
 td{border-top:1px solid var(--line);height:60px;line-height:1.45}
 td small{font-size:12.3px;gap:5px;margin-top:2px;font-weight:415}
 td .mono{font-size:11.8px;font-weight:450}
+td.run small{line-height:1.25}
 tbody tr{cursor:pointer}
 tbody tr:hover,tbody tr:focus-within{background:var(--faint)}
 tbody tr:hover .open,tbody tr:hover .go{color:var(--accent)}
@@ -535,8 +536,12 @@ dialog .sectionhead{padding-block:12px;position:sticky;top:0;background:var(--pa
  .target{grid-area:target}.target strong,.target .open{font-size:15px}
  .target small{font-size:12px;margin-top:1px}
  .time{grid-area:time;justify-self:end;align-self:start;color:var(--sub);font-size:12px;padding-top:1px}
- .time small,.run small,.go{display:none}
- td.run{grid-area:run}td.run .type-icon{display:flex;width:15px;height:18px}
+ .time small,.go{display:none}
+ .runs tbody tr{grid-template-areas:"target target time" "run out exec" "id id id" "source source source"}
+ td.run{display:contents}
+ td.run>div{grid-area:run}
+ td.run small{grid-area:id;margin:0}
+ td.run .type-icon{display:flex;width:15px;height:18px}
  .run .type-icon svg{width:16px;height:16px}
  .run>div{gap:5px;font-size:13px}
  .status{gap:4px;font-size:12px;padding:1px 5px}

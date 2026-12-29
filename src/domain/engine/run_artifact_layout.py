@@ -45,6 +45,15 @@ def resolve_run_artifact_layout(
             raise RunRegistryError(
                 f"invalid run record for {run_id}: {exc}"
             ) from exc
+    return build_run_artifact_layout(
+        repo_name=repo_name, run_id=run_id, folder_path=folder_path,
+        action=action, pr_number=pr_number,
+    )
+
+
+def build_run_artifact_layout(
+    *, repo_name: str, run_id: str, folder_path: str, action: str, pr_number: int | None,
+) -> RunArtifactLayout:
     pointer_type = None
     if pr_number is not None:
         pointer_type = pointer_type_for_action(action)
