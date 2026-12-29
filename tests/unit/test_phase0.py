@@ -92,8 +92,8 @@ def test_execution_id_and_ttl_boundaries():
 def test_malicious_config_rejected(config):
     with pytest.raises(ConfigValidationError): parse_folder_config(config)
 def test_folder_config_passes_flags_to_resolver():
-    config = parse_folder_config("account_alias: target\nextra_flags:\n  - -lock=false\n")
-    assert resolve_commands("plan", config).extra_flags == ("-lock=false",)
+    config = parse_folder_config("account_alias: target\nextra_flags:\n  - -lock-timeout=5m\n")
+    assert resolve_commands("plan", config).extra_flags == ("-lock-timeout=5m",)
 
 def test_lock_acquire_duplicate_and_release():
     table = Mock(); acquire(table, "o/r", "f", "exec", 10, 60)

@@ -81,10 +81,10 @@ def test_summary_plan_run_with_zero_delta_shows_clean_icons():
 def test_summary_drift_run_uses_report_columns():
     account = "123456789012"
     rendered = summary(
-        [{"folder": "infra/vpc", "succeeded": True, "account_id": account}],
+        [{"folder": "infra/vpc", "succeeded": True, "account_id": account, "drift_detected": True}],
         {
             "infra/vpc": {
-                "tf/plan.out": "Plan: 3 to add, 0 to change, 0 to destroy",
+                "tf/plan.out": "Plan: 0 to add, 0 to change, 0 to destroy",
                 "tfsec.json": '{"results":[]}',
                 "infracost.json": '{"totalMonthlyCost":"0"}',
             }
@@ -96,13 +96,13 @@ def test_summary_drift_run_uses_report_columns():
     assert "| `infra/vpc` | ⚠️ | ✅ | $0 |" in rendered
 
 
-def test_summary_drift_run_clean_when_no_delta():
+def test_summary_drift_run_clean_when_verified_false():
     account = "123456789012"
     rendered = summary(
-        [{"folder": "infra/vpc", "succeeded": True, "account_id": account}],
+        [{"folder": "infra/vpc", "succeeded": True, "account_id": account, "drift_detected": False}],
         {
             "infra/vpc": {
-                "tf/plan.out": "Plan: 0 to add, 0 to change, 0 to destroy",
+                "tf/plan.out": "Plan: 3 to add, 0 to change, 0 to destroy",
                 "tfsec.json": '{"results":[]}',
                 "infracost.json": '{"totalMonthlyCost":"0"}',
             }
@@ -110,6 +110,41 @@ def test_summary_drift_run_clean_when_no_delta():
         action="drift",
     )
     assert "| `infra/vpc` | ✅ | ✅ |" in rendered
+    assert "**1 clean**" in rendered
+
+
+@pytest.mark.parametrize(("result", "icon"), [
+    ({"drift_detected": True}, "⚠️"),
+    ({"drift_detected": False}, "✅"),
+    ({}, "❔"),
+    ({"drift_detected": 0}, "❔"),
+    ({"drift_detected": "false"}, "❔"),
+    ({"status": "unknown", "drift_detected": False}, "❔"),
+    ({"status": "failed", "drift_detected": False}, "❌"),
+    ({"credential_expired": True, "drift_detected": False}, "❌"),
+    ({"succeeded": False, "drift_detected": True}, "❌"),
+    ({"status": "infrastructure_error", "drift_detected": False}, "❌"),
+])
+def test_folder_and_pipeline_drift_use_collect_result_before_plan_text(result, icon):
+    folder = "infra/a"
+    outcome = {"folder": folder, "account_id": "123456789012", "succeeded": True, **result}
+    artifacts = {"tf/plan.out": "Plan: 0 to add, 0 to change, 0 to destroy",
+                 "drift.json": '{"drift":false}'}
+    comment = folder_comment(folder, outcome, artifacts, action="drift")
+    assert f"Drift {icon}" in comment
+    if icon != "❌":
+        assert f"<summary>Plan {icon}" in comment
+    table = summary([outcome], {folder: artifacts}, action="drift", steps=[[folder]])
+    assert f"| `{folder}` | {icon} |" in table
+    assert f"**{int(icon == '✅')} clean**" in table
+
+
+def test_drift_needs_no_text_and_report_still_uses_plan_counts():
+    outcome = {"folder": "infra/a", "account_id": "123456789012",
+               "succeeded": True, "drift_detected": True}
+    assert "| `infra/a` | ⚠️ |" in summary([outcome], action="drift")
+    artifacts = {"infra/a": {"tf/plan.out": "Plan: 0 to add, 0 to change, 0 to destroy"}}
+    assert "| `infra/a` | ✅ |" in summary([outcome], artifacts, action="report")
 
 
 def test_summary_table_uses_real_artifact_producer_shapes():
