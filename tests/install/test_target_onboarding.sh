@@ -75,6 +75,10 @@ case "\$*" in
   echo "ACTIVE"
   exit 0
   ;;
+*"dynamodb update-item"*)
+  printf '%s\n' "\$*" >"\$MOCK_CALLS/dynamodb-update-args"
+  exit 0
+  ;;
 *"dynamodb put-item"*)
   touch "\$MOCK_CALLS/dynamodb-put"
   printf '%s\n' "\$*" >"\$MOCK_CALLS/dynamodb-put-args"
@@ -346,6 +350,29 @@ SEQUENCE="$(tr '\n' ' ' <"$MOCK_CALLS/sequence" | sed 's/ $//')"
 	echo "FAIL register_target order got '$SEQUENCE'"
 	FAILURES=$((FAILURES + 1))
 }
+
+# Hub registration must follow the selected installation. Explicit flags win.
+(
+  cd "$REPO"
+  export AWS_REGION=eu-west-1 OPENCI_TF_PROJECT=acme SSM_CONFIG_PROJECT=acme
+  unset OPENCI_TF_ROLE_NAME
+  args=(--alias platform-target --account-id 222222222222)
+  for script in register_target register_account; do
+    "$SCRIPTS/$script.sh" "${args[@]}" >/dev/null
+    grep -Fq -- '--region eu-west-1 --table-name acme-settings' "$MOCK_CALLS/dynamodb-put-args"
+    jq -e '.role_name.S == "acme-executor-readonly" and .poweruser_role_name.S == "acme-executor-poweruser" and .enable_apply.BOOL == false' "$SSM_STORE/account-row" >/dev/null
+  done
+  OPENCI_TF_ROLE_NAME=custom-reader "$SCRIPTS/register_account.sh" "${args[@]}" --enable-apply true >/dev/null
+  jq -e '.role_name.S == "custom-reader" and .poweruser_role_name.S == "acme-executor-poweruser" and .enable_apply.BOOL' "$SSM_STORE/account-row" >/dev/null
+  "$SCRIPTS/register_account.sh" "${args[@]}" --region us-west-2 --table other --role-name reader --poweruser-role-name writer >/dev/null
+  grep -Fq -- '--region us-west-2 --table-name other' "$MOCK_CALLS/dynamodb-put-args"
+  jq -e '.role_name.S == "reader" and .poweruser_role_name.S == "writer"' "$SSM_STORE/account-row" >/dev/null
+  "$SCRIPTS/account_set_apply.sh" --alias platform-target --enable-apply false >/dev/null
+  grep -Fq -- '--region eu-west-1 --table-name acme-settings' "$MOCK_CALLS/dynamodb-update-args"
+  "$SCRIPTS/account_set_apply.sh" --alias platform-target --enable-apply false --region us-west-2 --table other >/dev/null
+  grep -Fq -- '--region us-west-2 --table-name other' "$MOCK_CALLS/dynamodb-update-args"
+)
+echo "PASS custom target, account and apply settings"
 
 # register_target: failed deploy must not publish alias row
 rm -rf "$MOCK_CALLS"/* "$SSM_STORE"/*

@@ -245,14 +245,14 @@ wake_notification_exists() { # <bucket> <function>
 }
 table_exists() { aws dynamodb describe-table --table-name "$1"; }
 ssm_params_exist() {
-  # Install/uninstall only manage the openci-tf and engine namespaces; smoke and
+  # Install/uninstall only manage the selected project and engine namespaces; smoke and
   # other operator namespaces under /openci-tf/install must not affect verify.
   local n total=0
-  for proj in openci-tf engine; do
+  for proj in "$PROJECT" engine; do
     n="$(aws ssm get-parameters-by-path --path "/openci-tf/install/${proj}" --recursive --query 'length(Parameters)' --output json)" || return 2
     total=$((total + n))
   done
-  [ "$total" != "0" ] || { echo "ParameterNotFound: no parameters under /openci-tf/install/{openci-tf,engine}" >&2; return 1; }
+  [ "$total" != "0" ] || { echo "ParameterNotFound: no parameters under /openci-tf/install/{${PROJECT},engine}" >&2; return 1; }
 }
 ssm_prefix_params_exist() { # <prefix>
   local prefix="$1" n
@@ -452,6 +452,8 @@ check "ECR repository ${PROJECT}" "$WANT" aws ecr describe-repositories --reposi
 check "SSM install parameters" "$WANT" ssm_params_exist
 
 if [ "$MODE" = "clean" ]; then
+  check "lambda ${PROJECT}-console" 0 lambda_exists "${PROJECT}-console"
+  check_role "role ${PROJECT}-console" 0 "${PROJECT}-console"
   for prefix in \
     /openci-tf/clone-token \
     /openci-tf/env \

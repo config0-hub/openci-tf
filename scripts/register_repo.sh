@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Register a repository in the openci-tf-settings DynamoDB table.
+# Register a repository in the project settings table.
 #
 # Usage:
 #   ./register_repo.sh \
@@ -17,8 +17,8 @@
 
 set -euo pipefail
 
-REGION="us-east-1"
-TABLE="openci-tf-settings"
+REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}"
+TABLE="${OPENCI_TF_PROJECT:-openci-tf}-settings"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in

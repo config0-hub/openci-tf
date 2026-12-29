@@ -55,6 +55,7 @@ write_aws_register_mock() {
   cat >"${MOCK_DIR}/aws" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s\n' "$*" >>"${MOCK_LOG:?}.args"
 if [[ "${1:-}" == "ssm" && "${2:-}" == "get-parameter" ]]; then
   printf '%s\n' "ssm" >>"${MOCK_LOG:?}"
   printf '%s\n' "${MOCK_SSM_TOKEN:?}"
@@ -156,3 +157,23 @@ if [[ -e "$LAST_ITEM" ]]; then
   echo "FAIL: DynamoDB item was written after verifier failure" >&2
   exit 1
 fi
+
+# The webhook and repository registration read secrets in the same region.
+export PATH="${MOCK_DIR}:${PATH}" PYTHONPATH="$ROOT" AWS_REGION=eu-west-1 OPENCI_TF_PROJECT=acme
+export REAL_PYTHON MOCK_LOG MOCK_VERIFIER_STDIN MOCK_VERIFIER_ARGV MOCK_SSM_TOKEN LAST_ITEM
+printf '#!/usr/bin/env bash\nexit 0\n' >"$MOCK_DIR/curl"
+chmod +x "$MOCK_DIR/curl"
+check_registration() {
+  local region="$1" table="$2"
+  shift 2
+  : >"$MOCK_LOG.args"
+  "$ROOT/scripts/create_webhook.sh" --repo org/repo --webhook-url https://example.org \
+    --secret-ssm /mock/secret --github-token-ssm /mock/token "${@:1:2}"
+  "$ROOT/scripts/register_repo.sh" "${COMMON_ARGS[@]}" "$@"
+  [[ $(grep -c "^ssm get-parameter .*--region $region " "$MOCK_LOG.args") == 3 ]]
+  grep -Fq -- "dynamodb put-item --region $region --table-name $table " "$MOCK_LOG.args"
+  [[ $(jq -r .aws_default_region.S "$LAST_ITEM") == "$region" ]]
+}
+check_registration eu-west-1 acme-settings
+check_registration us-west-2 other --region us-west-2 --table other
+echo "PASS custom repo and webhook settings"

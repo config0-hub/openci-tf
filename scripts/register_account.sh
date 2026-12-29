@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Register one target account alias used by folder configuration.
 set -euo pipefail
-REGION=us-east-1; TABLE=openci-tf-settings; ROLE_NAME="${OPENCI_TF_ROLE_NAME:-openci-tf-executor-readonly}"
+REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}"
+PROJECT="${OPENCI_TF_PROJECT:-openci-tf}"
+TABLE="${PROJECT}-settings"
+ROLE_NAME="${OPENCI_TF_ROLE_NAME:-${PROJECT}-executor-readonly}"
 POWERUSER_ROLE_NAME=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -18,6 +21,10 @@ for var in ALIAS ACCOUNT_ID; do [[ -n "${!var:-}" ]] || { echo "Error: --${var,,
 "$(dirname "$0")/validate_account_alias.sh" "$ALIAS"
 [[ "$ACCOUNT_ID" =~ ^[0-9]{12}$ ]] || { echo 'Error: account-id must be 12 digits' >&2; exit 1; }
 [[ "$ROLE_NAME" =~ ^[A-Za-z0-9+=,.@_-]{1,64}$ ]] || { echo 'Error: invalid role-name' >&2; exit 1; }
+# account-set-apply only flips the gate. An omitted role defaults to openci-tf at runtime.
+if [[ -z "$POWERUSER_ROLE_NAME" && ( "$PROJECT" != openci-tf || "${ENABLE_APPLY:-false}" == true ) ]]; then
+  POWERUSER_ROLE_NAME="${PROJECT}-executor-poweruser"
+fi
 if [[ -n "$POWERUSER_ROLE_NAME" ]]; then
   [[ "$POWERUSER_ROLE_NAME" =~ ^[A-Za-z0-9+=,.@_-]{1,64}$ ]] || { echo 'Error: invalid poweruser-role-name' >&2; exit 1; }
 fi
@@ -32,9 +39,6 @@ case "$ENABLE_APPLY" in
   true|false) ;;
   *) echo 'Error: --enable-apply must be true or false' >&2; exit 1 ;;
 esac
-if [[ "$ENABLE_APPLY" == "true" && -z "$POWERUSER_ROLE_NAME" ]]; then
-  POWERUSER_ROLE_NAME="${OPENCI_TF_PROJECT:-openci-tf}-executor-poweruser"
-fi
 HUB_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 [[ "$HUB_ACCOUNT_ID" =~ ^[0-9]{12}$ ]] || { echo 'Error: could not resolve a valid hub account id from caller identity' >&2; exit 1; }
 EXTERNAL_ID="$(./scripts/derive_external_id.sh "$HUB_ACCOUNT_ID" "$ACCOUNT_ID")"
@@ -63,4 +67,4 @@ echo "Registered account alias $ALIAS ($ACCOUNT_ID) with readonly role $ROLE_NAM
 if [[ -n "$POWERUSER_ROLE_NAME" ]]; then
   echo "Poweruser role name: $POWERUSER_ROLE_NAME"
 fi
-echo "Reminder: add $ACCOUNT_ID to target_account_ids and re-run just deploy before using this account."
+echo "Standalone only: if $ACCOUNT_ID is missing from target_account_ids, add it and run just deploy."

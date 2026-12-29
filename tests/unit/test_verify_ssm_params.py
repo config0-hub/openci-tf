@@ -16,9 +16,9 @@ _CHECK = "SSM install parameters"
 
 # Parameter names live in a JSON file. As the real CLI does, get-parameters-by-path
 # reads every page of ten. It applies --query to each page for text output, and once
-# to the merged pages for json output. Every other resource is absent.
+# to the merged pages for json output. Only the selected console resource can also be present.
 _STUB_AWS = """#!{python}
-import json, pathlib, sys
+import json, os, pathlib, sys
 
 args = sys.argv[1:]
 state = pathlib.Path(__file__).with_name("parameters.json")
@@ -48,6 +48,8 @@ elif command in ("s3api list-buckets", "kms list-keys", "logs describe-log-group
     pass
 elif command == "s3api head-object":
     fail("404", "HeadObject")
+elif "acme-console" in args and command == os.environ.get("CONSOLE_LEFTOVER"):
+    pass
 elif command == "iam get-role":
     fail("NoSuchEntity", "GetRole")
 elif command == "iam get-policy":
@@ -58,7 +60,8 @@ else:
 
 
 def _verify(
-    tmp_path: Path, mode: str, *, openci_tf: int, engine: int
+    tmp_path: Path, mode: str, *, openci_tf: int, engine: int,
+    project: str = "openci-tf", console: str = "",
 ) -> subprocess.CompletedProcess[str]:
     """Run verify.sh with this many install parameters under each namespace."""
     aws = tmp_path / "aws"
@@ -66,13 +69,14 @@ def _verify(
     aws.chmod(0o755)
     names = [
         f"/openci-tf/install/{namespace}/param-{number}"
-        for namespace, count in (("openci-tf", openci_tf), ("engine", engine))
+        for namespace, count in ((project, openci_tf), ("engine", engine))
         for number in range(count)
     ]
     (tmp_path / "parameters.json").write_text(json.dumps(names))
     env = os.environ | {
         "PATH": f"{tmp_path}:{os.environ['PATH']}",
-        "OPENCI_TF_PROJECT": "openci-tf",
+        "OPENCI_TF_PROJECT": project,
+        "CONSOLE_LEFTOVER": console,
         "OPENCI_TF_KEEP_STATE": "no",
     }
     return subprocess.run(
@@ -123,3 +127,21 @@ def test_ten_or_fewer_parameters_print_the_same_line(
         assert _check_lines(clean) == [f"OK   {_CHECK}"]
         assert clean.stdout.splitlines()[-1] == "verify clean: all checks passed"
         assert clean.returncode == 0
+
+
+@pytest.mark.parametrize("mode", ["present", "clean"])
+def test_custom_project_install_parameters(tmp_path: Path, mode: str) -> None:
+    result = _verify(tmp_path, mode, openci_tf=1, engine=0, project="acme")
+    if mode == "present":
+        assert _check_lines(result) == [f"OK   {_CHECK}"]
+    else:
+        assert _check_lines(result) == [f"FAIL {_CHECK} (expected absent)"]
+        assert result.returncode == 1
+
+
+@pytest.mark.parametrize("command", ["lambda get-function", "iam get-role"])
+def test_clean_detects_console_without_logs(tmp_path: Path, command: str) -> None:
+    result = _verify(tmp_path, "clean", openci_tf=0, engine=0, project="acme", console=command)
+    assert result.returncode == 1
+    assert "acme-console (expected absent)" in result.stdout
+    assert result.stdout.splitlines()[-1] == "verify clean: 1 failure(s)"

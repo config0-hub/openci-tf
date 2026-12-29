@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Update enable_apply on an existing account alias registration.
 set -euo pipefail
-REGION=us-east-1; TABLE=openci-tf-settings
+REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}"
+TABLE="${OPENCI_TF_PROJECT:-openci-tf}-settings"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --help|-h) echo 'Usage: account_set_apply.sh --alias ALIAS --enable-apply true|false [--region REGION] [--table TABLE]'; exit 0 ;;

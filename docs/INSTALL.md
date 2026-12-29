@@ -21,11 +21,18 @@ exists in either mode.
 
 - AWS credentials in the environment (e.g. `source /tmp/test.env`); admin in the
   hub account. Only AWS credentials are needed at runtime — no `TF_VAR_` exports.
-- `terraform`, `tofu`, `just`, `jq`, `docker`, and the `aws` CLI.
+- `terraform` and `tofu` 1.10 or later, `just`, `jq`, `curl`, `docker`, and the `aws` CLI.
+- Python 3 with the packages in [requirements.txt](../requirements.txt).
+  In an active virtual environment run `python3 -m pip install -r requirements.txt`.
+  Standalone repository verification uses `requests` and the add-on uses `boto3`.
 - Node 20+, npm, and `zip` when deploying the optional console component.
-- The engine repository checked out next door (default `../aws-execution-engine`,
+- For standalone, the engine repository checked out next door (default `../aws-execution-engine`,
   override with `ENGINE_REPO_PATH`).
-- Region defaults to `us-east-1`; override with `AWS_REGION`.
+- Export `AWS_REGION` and `OPENCI_TF_PROJECT` before configuration and keep them
+  set through registration, verification and teardown. Defaults are
+  `us-east-1` (or `AWS_DEFAULT_REGION` when set) and `openci-tf`.
+  Registration and `just account-set-apply` use `<project>-settings`.
+  Explicit region, table and role flags take precedence where supported.
 - Behind a TLS-intercepting proxy, export `EXTRA_CA_CERT=docker/certs/extra-ca.crt`
   (gitignored) containing the proxy CA for the Docker image builds.
 
@@ -33,7 +40,7 @@ exists in either mode.
 
 All install-time configuration lives in SSM Parameter Store (SecureString)
 under `/openci-tf/install/<project>/…` (`openci-tf` for this repo, `engine` for the
-engine repo). Manage it with:
+engine repo). For standalone, set the target list before installing.
 
 ```sh
 just config set target_account_ids '["<hub-account-id>"]'   # REQUIRED before deploy
@@ -94,10 +101,9 @@ install logs (for example `/tmp/openci-round2/install/phase1-install.log`).
 in each account that should allow apply/destroy. Deploy creates three outer state machines
 (`openci-tf`, `openci-tf-apply`, `openci-tf-destroy`) and three inner run-folder machines
 (`openci-tf-run-folder`, `openci-tf-run-folder-apply`, `openci-tf-run-folder-destroy`).
-`just account-set-apply` writes to hub DynamoDB (`openci-tf-settings`) and must run
-with hub credentials — not target credentials. Use it (or
-`just account-set-apply <alias> true` later) so apply/destroy intents are
-allowed for each registered account alias.
+After [registration](#after-install), use hub credentials for
+`just account-set-apply <alias> true` only for aliases that should allow
+apply/destroy intents. Standalone registration defaults to disabled.
 
 What each component does:
 
@@ -136,8 +142,8 @@ What each component does:
    from target credentials. Terraform derives the required `sts:ExternalId` as
    `openci-tf-` plus the first 16 lowercase hex chars of SHA-256 over
    `openci-tf:<hub-account-id>:<target-account-id>`. Target onboarding requires
-   only an existing S3 bucket for the role stack's own backend (pass
-   `--state-bucket` to use a shared bucket); openci-tf creates no per-target
+   an existing S3 bucket for the role stack's own backend (pass its name as
+   the second argument to `just target-onboard`). openci-tf creates no per-target
    state bucket and no lock table exists.
 6. **target-create-aws-poweruser** — optional mutation IAM for accounts that can
    run confirmed apply/destroy jobs. The role is separate from the readonly role
@@ -250,8 +256,11 @@ recipe exits nonzero naming the failed stage.
 
 In config0-addon mode the hub Lambda exec role trusts
 `arn:aws:iam::*:role/<project>-executor-*` by name pattern instead of an
-enumerated account list; each target role's own trust policy remains the gate
-(see [docs/ACCOUNTS.md](ACCOUNTS.md)).
+enumerated account list. Each target role's own trust policy remains the gate.
+For additional accounts follow [add-on registration](ACCOUNTS.md#recommended-journey).
+Keep the tenant's engine and state bucket under tenant management. The standalone
+`just register-target`, `just deploy`, console, verification and uninstall
+recipes assume a standalone backend.
 
 After apply, the deploy root exports the values an embedding platform records:
 `project_name`, `ecr_repository_url`, `settings_table_name`,
@@ -294,17 +303,16 @@ uses the default AWS-managed SSM key, which needs no customer-key KMS grant. The
 role must be present in `api_caller_policy_json` with `read_classes:["admin"]` or
 the core API rejects the signed admin requests even though IAM allows them.
 
-Because the console is outside the default install journey, destroy it before
-running `just uninstall` or deleting its token:
+Open the printed Function URL in a browser. The public static shell prompts for
+the shared token and keeps it in `sessionStorage`. Subsequent `/api/*` requests
+carry it as a bearer token. Static files never receive or require the token.
+
+Destroy the console while the core API and console token still exist.
 
 ```sh
 just console-destroy
 just uninstall       # when removing the rest of the installation too
 ```
-
-Open the printed Function URL in a browser. The public static shell prompts for
-the shared token and keeps it in `sessionStorage`; subsequent `/api/*` requests
-carry it as a bearer token. Static files never receive or require the token.
 
 ## Updating an existing install
 
@@ -361,9 +369,8 @@ For each cross-account target, split work by credential scope:
 2. **Hub account** — hub credentials (DynamoDB registration and intent flags):
 
    ```sh
-   just register-target prod <target-account-id>
-   # or: just register-account --alias prod --account-id <target-account-id> --enable-apply true
-   # or later: just account-set-apply prod true
+   # For a new alias, follow the registration instructions for your install mode first.
+   just account-set-apply prod true
    ```
 
 Then opt in each eligible folder in `.openci_tf/config.yaml`:
@@ -381,8 +388,8 @@ To require an approved PR review before an intent is created, register the
 repository with `just register-repo ... --require-approval` (per-repo DynamoDB flag).
 
 Mutation is always a two-step, single-use-token flow against a fresh plan at
-the unchanged PR head SHA. Run `tf plan <folder-or-csv>` before apply or
-`tf plan --destroy <folder-or-csv>` before destroy, then follow the posted
+the unchanged PR head SHA. Run `tf plan <folder-or-csv>` before `tf apply <folder-or-csv>`
+or `tf plan --destroy <folder>` before `tf destroy <folder>`, then follow the posted
 `tf apply confirm <token>` or `tf destroy confirm <token>` command. See
 [APPLY.md](APPLY.md) for all gates,
 commands, token lifetime, and artifact paths.
@@ -420,9 +427,14 @@ traversal segments.
 
 ## Uninstall
 
+For standalone, drain runs and handle the GitHub webhook separately. Uninstall
+and verification do not manage the repository hook. If you deployed the console,
+run `just console-destroy` first. Uninstall does not remove the console function
+or role. `just verify-clean` fails if either remains, even without a log group.
+
 ```sh
 just uninstall      # exact reverse: deploy -> engine -> foundation -> bootstrap (removes hub readonly via deploy-destroy)
-just verify-clean   # asserts no openci-tf footprint remains
+just verify-clean   # use OPENCI_TF_KEEP_STATE=yes here too if you kept the bucket
 ```
 
 `uninstall` prompts whether to keep the state bucket + source copies as the
@@ -442,7 +454,7 @@ then run the failed phase and each phase after it, in this order:
 4. foundation-destroy: `just foundation-destroy`
 5. bootstrap-destroy: `just bootstrap-destroy`, skipped when keeping the state
    bucket
-6. ssm-cleanup: `./scripts/ssm_config.sh delete-all`, then
+6. ssm-cleanup: `SSM_CONFIG_PROJECT="${OPENCI_TF_PROJECT:-openci-tf}" ./scripts/ssm_config.sh delete-all`, then
    `SSM_CONFIG_PROJECT=engine ./scripts/ssm_config.sh delete-all`
 7. operator-cleanup: `./scripts/cleanup_operator_footprint.sh`
 
@@ -480,7 +492,9 @@ Every component also has an individual `<name>-destroy` recipe.
 
 ## After install
 
-Store the webhook secret, the repository-scoped GitHub control PAT, and any
+The add-on registers the hub alias with `enable_apply` set to true, along with
+the repository and webhook. Folder and confirmation gates still apply.
+For standalone, store the webhook secret, the repository-scoped GitHub control PAT, and any
 private-module token as separate SSM/KMS SecureStrings, then run
 `just register-repo`, `just register-account`, and `just create-webhook`;
 register only private repositories (see [docs/GITHUB_WEBHOOK.md](GITHUB_WEBHOOK.md#private-repositories-only));
@@ -501,7 +515,7 @@ hub account. `just target-create-aws-readonly` **refuses same-account mode** —
 not use it on the hub. Add `just target-create-aws-poweruser` when mutation IAM
 is required.
 
-### Cross-account target (two-command journey)
+### Cross-account target
 
 1. **Target account** — with credentials for the target account:
 
@@ -516,17 +530,17 @@ is required.
    target-role ExternalId; onboarding creates no bucket. No lock table exists;
    state locking is the S3 native lock file.
 
-2. **Hub account** — with credentials for the hub account:
+2. **Hub account** — with hub credentials, use the
+   [add-on registration command](ACCOUNTS.md#recommended-journey) for
+   `config0-addon`. For standalone only, run
 
    ```sh
    just register-target <alias> <12-digit-target-account-id>
    ```
 
-   Resolves the hub account from the authenticated AWS identity, stores the same
-   derived ExternalId in the DynamoDB alias row, appends the account id to
-   `target_account_ids` (without duplicates), and runs `just deploy` to refresh
-   hub IAM. Runtime recomputes the value and fails loud if the stored row does
-   not match.
+   This appends the account ID to `target_account_ids` without duplicates,
+   runs `just deploy` to refresh hub IAM, then registers the alias with the
+   derived ExternalId. Runtime recomputes the value and rejects a mismatch.
 
 Lower-level recipes (`just register-account`, `just config set target_account_ids …`,
 `just target-create-aws-readonly`, `just target-create-aws-poweruser`) remain
@@ -550,8 +564,8 @@ in the same bucket are explicitly denied to executors.
 
 Open a same-repository PR and comment `tf plan <folder-or-csv>` or `tf report`
 for the first safe run. With the account and folder gates enabled, use `tf apply`
-or create a destroy plan with `tf plan --destroy <folder-or-csv>`; both mutation
-paths require the confirmation command posted by openci-tf. See [APPLY.md](APPLY.md).
+or create a destroy plan with `tf plan --destroy <folder>` and request `tf destroy <folder>`.
+Both require the confirmation command posted by openci-tf. See [APPLY.md](APPLY.md).
 (`just uninstall` destroying the installation itself remains operator tooling,
 not a CI verb.)
 
