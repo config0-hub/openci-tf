@@ -148,6 +148,17 @@ def render_target_session_policy(
         },
     ]
 
+    if action in _READ_ACTIONS:
+        # The role's targets/* grant can be in a different bucket from this
+        # folder's backend. Never pass that grant through the workload allow.
+        statements.append(
+            {
+                "Effect": "Deny",
+                "Action": ["s3:PutObject", "s3:DeleteObject"],
+                "NotResource": lock_object_arn,
+            }
+        )
+
     policy = {
         "Version": "2012-10-17",
         "Statement": statements,

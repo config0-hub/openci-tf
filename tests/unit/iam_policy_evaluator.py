@@ -15,7 +15,8 @@ from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _POWERUSER_MODULE = _REPO_ROOT / "infra/modules/executor-poweruser"
-_READONLY_MODULE = _REPO_ROOT / "infra/modules/executor-readonly"
+_REMOTE_READONLY = _REPO_ROOT / "infra/modules/executor-readonly/main.tf"
+_HUB_READONLY = _REPO_ROOT / "infra/modules/hub-setup/local_executor_readonly.tf"
 _LEGACY_REMOTE_MODULE = _REPO_ROOT / "infra/modules/target-connect"
 _STATE_BUCKET = "arn:aws:s3:::openci-tf-state-222222222222"
 _HUB_ACCOUNT_ID = "111111111111"
@@ -513,9 +514,9 @@ def boundary_without_state_exclusions(
 
 
 def _extract_policy_object_literal(
-    module_dir: Path, resource_type: str, resource_name: str
+    source: Path, resource_type: str, resource_name: str
 ) -> str:
-    text = (module_dir / "main.tf").read_text(encoding="utf-8")
+    text = source.read_text(encoding="utf-8")
     marker = f'resource "{resource_type}" "{resource_name}"'
     chunk = text.split(marker, 1)[1]
     start = chunk.index("policy = jsonencode(") + len("policy = jsonencode(")
@@ -714,7 +715,7 @@ locals {{
 def render_poweruser_inline_policy() -> dict[str, Any]:
     """Render executor-poweruser inline policy via terraform console evaluation."""
     block = _extract_policy_object_literal(
-        _POWERUSER_MODULE, "aws_iam_role_policy", "executor_poweruser"
+        _POWERUSER_MODULE / "main.tf", "aws_iam_role_policy", "executor_poweruser"
     )
     return _render_policy_block(block)
 
@@ -730,18 +731,18 @@ def render_poweruser_boundary_policy() -> dict[str, Any]:
     }
 
 
-def render_readonly_inline_policy() -> dict[str, Any]:
+def render_readonly_inline_policy(source: Path = _REMOTE_READONLY) -> dict[str, Any]:
     """Render executor-readonly inline policy via terraform console evaluation."""
     block = _extract_policy_object_literal(
-        _READONLY_MODULE, "aws_iam_role_policy", "executor_readonly"
+        source, "aws_iam_role_policy", "executor_readonly"
     )
     return _render_policy_block(block)
 
 
-def render_readonly_boundary_policy() -> dict[str, Any]:
+def render_readonly_boundary_policy(source: Path = _REMOTE_READONLY) -> dict[str, Any]:
     """Render executor-readonly permissions boundary via terraform console evaluation."""
     block = _extract_policy_object_literal(
-        _READONLY_MODULE,
+        source,
         "aws_iam_policy",
         "executor_readonly_permissions_boundary",
     )
@@ -751,6 +752,6 @@ def render_readonly_boundary_policy() -> dict[str, Any]:
 def render_legacy_remote_inline_policy() -> dict[str, Any]:
     """Render legacy executor-remote inline policy via terraform console evaluation."""
     block = _extract_policy_object_literal(
-        _LEGACY_REMOTE_MODULE, "aws_iam_role_policy", "executor_remote"
+        _LEGACY_REMOTE_MODULE / "main.tf", "aws_iam_role_policy", "executor_remote"
     )
     return _render_policy_block(block)

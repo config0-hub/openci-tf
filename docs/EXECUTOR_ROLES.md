@@ -22,8 +22,14 @@ targets.
 
 ## Lane binding
 
-- The read lane assumes the registered account row's `role_name`, normally
-  `openci-tf-executor-readonly`.
+- Plan, destroy preview, drift and report require an explicit `role_name`,
+  normally `<project>-executor-readonly`. The read lane rejects names ending
+  in `-executor-local`, `-executor-remote` or `-executor-poweruser`. The legacy
+  local and remote roles can carry PowerUserAccess even when the account
+  alias has `enable_apply` disabled.
+- Read and poweruser names must be distinct, ignoring case. A custom read
+  role requires separately configured trust and read-only grants. The
+  service checks the binding and cannot inspect the role's actual grants.
 - The apply and destroy lanes assume `poweruser_role_name` only. If that field is
   missing or the role is absent, mutation jobs fail loud before Terraform can run.
 - `enable_apply` on the account row gates mutation intent creation, but it does
@@ -33,17 +39,22 @@ targets.
 
 ## State access contract
 
-Executor roles can read and write Terraform backend state only under the
-`targets/` prefix of the state bucket. State locking is the S3 native lock file
-(`<key>.tflock`, written beside the state object); no DynamoDB lock table
-exists. A folder config with `state_bucket`/`state_key` narrows the run session
-policy to that exact registered state object instead.
+The supplied readonly roles have S3 object grants under `targets/` in their
+configured state bucket. Each read session further restricts those grants.
+It can read the selected state and read, create and delete its S3 native
+lock file (`<key>.tflock`). The session explicitly denies object puts and
+deletes everywhere else, including in a different bucket provisioned for
+the role. Confirmed apply and destroy sessions also allow writing the
+selected state. There is no DynamoDB lock table.
 
-Registered repositories must configure backend keys as:
+Use this conventional backend key for each registered folder.
 
 ```text
 targets/<repo>/<folder>.tfstate
 ```
 
-The install control-plane state, source snapshots, and engine artifacts in the
-same bucket are denied to executor roles.
+For a shared backend, [register the exact bucket and key](ACCOUNTS.md#shared-state-overrides-state_bucket--state_key)
+and set both overrides in the folder.
+
+Executor roles cannot access the install control-plane state, source snapshots
+or engine artifacts in the same bucket.

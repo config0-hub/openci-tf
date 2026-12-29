@@ -37,6 +37,19 @@ account, repository, folder, token, and pinned-plan gates pass.
 See [EXECUTOR_ROLES.md](EXECUTOR_ROLES.md) for role ownership and state-access
 rules.
 
+For an older alias, verify the split roles exist before re-registering it.
+Use the project's `-executor-readonly` role for reads. Missing read names,
+legacy `-executor-local` and `-executor-remote` roles, poweruser executors
+and identical read and mutation names are rejected. Restart previews that
+froze an unsafe role. If you supply custom names, verify their IAM permissions
+and trust separately.
+
+`just register-account` records both split role names by default. The
+`account-set-apply` command only changes the gate. If an existing row
+lacks `poweruser_role_name`, reads can still run, but mutations need
+re-registration with an explicit poweruser role. Preserve the alias's
+TTL and apply settings when replacing the row.
+
 ## Hub trust: enumerated accounts or the executor role pattern
 
 In standalone installs the hub Lambda exec role may assume executor roles only
@@ -52,13 +65,14 @@ stack's backend needs an existing bucket (conventionally
 `<project>-state-<target-account-id>`, or an existing shared bucket passed as
 the second argument to `just target-onboard`).
 
-## Why read-only executors write state
+## How read-only executors lock state
 
 Read-only executors attach AWS managed `ReadOnlyAccess` for infrastructure APIs,
 plus scoped permissions for Terraform backend state:
 
-- S3 object access under `targets/*` in the target state bucket, including the
-  S3 native lock file (`<key>.tflock`) written beside each state object.
+- The base role allows S3 object reads and writes under `targets/*`.
+- The read session allows state reads and restricts object puts and deletes
+  to the exact S3 lock file (`<key>.tflock`) beside the selected state.
 
 Explicit deny rules block install/control-plane prefixes such as `bootstrap/`,
 `deploy/`, `source/`, and `engine/`. Registered repositories should use backend
@@ -148,10 +162,11 @@ Use lower-level recipes only when the bundled journey cannot run.
 ## How `account_alias` selects the account
 
 Each reportable folder has `.openci_tf/config.yaml` with `account_alias: <name>`.
-At run time, `prepare-and-submit` loads the DynamoDB account row
+For reads, `validate-and-resolve` freezes the DynamoDB account row
 (`pk=account`, `sk=<alias>`) for `account_id`, `role_name`, optional
-`poweruser_role_name`, derived `external_id`, and `max_ttl`. It recomputes the
-ExternalId from the current hub account and target account, then assumes:
+`poweruser_role_name`, derived `external_id`, and `max_ttl`.
+`prepare-and-submit` checks the frozen role and recomputes the ExternalId
+from the current hub and target accounts before assuming the role.
 
 ```text
 arn:aws:iam::<account_id>:role/<role_name>
@@ -199,9 +214,10 @@ Both keys must be set together and must mirror the folder's committed
 pair, checks it against the repository's `allowed_state_pairs` settings item
 (`pk=allowed_state_pairs`, `sk=<repo>`, attribute `pairs` holding
 `<bucket>/<key>` strings), and refuses the run when the pair is not
-registered. The rendered session policy is scoped to the effective pair, so an
-unregistered pair also gets AccessDenied at the IAM layer. State locking is the
-S3 native lock file (`<key>.tflock`); no DynamoDB lock table exists.
+registered. If you omit both fields, the conventional pair still applies.
+Make sure the role's bucket, folder settings and committed backend agree.
+If they differ, locking can fail. Read sessions cannot put or delete objects
+in another bucket even if the role has state write permissions there.
 
 ## How `tf report` spans accounts
 

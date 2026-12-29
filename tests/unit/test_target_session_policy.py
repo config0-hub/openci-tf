@@ -286,12 +286,13 @@ def test_longest_gitops_folder_policy_stays_under_packed_quota_limit() -> None:
     assert len(rendered) <= MAX_SESSION_POLICY_CHARS
 
 
-def test_decision_26_shaped_override_policy_stays_under_packed_quota_limit() -> None:
+@pytest.mark.parametrize("action", ["plan", "apply"])
+def test_decision_26_shaped_override_policy_stays_under_packed_quota_limit(action) -> None:
     rendered = render_target_session_policy(
         account_id=_ACCOUNT_ID,
         repo_name="williaumwu/openci-test-gitops",
         folder=_LONGEST_GITOPS_FOLDER,
-        action="apply",
+        action=action,
         project_name="openci-tf",
         state_bucket="config0-tenant-state-bucket-123456789012",
         state_key=(

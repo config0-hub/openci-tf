@@ -5,7 +5,8 @@ REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}"
 PROJECT="${OPENCI_TF_PROJECT:-openci-tf}"
 TABLE="${PROJECT}-settings"
 ROLE_NAME="${OPENCI_TF_ROLE_NAME:-${PROJECT}-executor-readonly}"
-POWERUSER_ROLE_NAME=""
+# account-set-apply only flips the gate. Record both names at registration.
+POWERUSER_ROLE_NAME="${PROJECT}-executor-poweruser"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --help|-h) echo 'Usage: register_account.sh --alias ALIAS --account-id 12_DIGITS [--role-name NAME] [--poweruser-role-name NAME] [--max-ttl SECONDS] [--enable-apply true|false] [--region REGION] [--table TABLE]'; exit 0 ;;
@@ -20,14 +21,15 @@ done
 for var in ALIAS ACCOUNT_ID; do [[ -n "${!var:-}" ]] || { echo "Error: --${var,,} is required" | sed 's/_/-/g'; exit 1; }; done
 "$(dirname "$0")/validate_account_alias.sh" "$ALIAS"
 [[ "$ACCOUNT_ID" =~ ^[0-9]{12}$ ]] || { echo 'Error: account-id must be 12 digits' >&2; exit 1; }
-[[ "$ROLE_NAME" =~ ^[A-Za-z0-9+=,.@_-]{1,64}$ ]] || { echo 'Error: invalid role-name' >&2; exit 1; }
-# account-set-apply only flips the gate. An omitted role defaults to openci-tf at runtime.
-if [[ -z "$POWERUSER_ROLE_NAME" && ( "$PROJECT" != openci-tf || "${ENABLE_APPLY:-false}" == true ) ]]; then
-  POWERUSER_ROLE_NAME="${PROJECT}-executor-poweruser"
-fi
-if [[ -n "$POWERUSER_ROLE_NAME" ]]; then
-  [[ "$POWERUSER_ROLE_NAME" =~ ^[A-Za-z0-9+=,.@_-]{1,64}$ ]] || { echo 'Error: invalid poweruser-role-name' >&2; exit 1; }
-fi
+python3 - "$ROLE_NAME" "$POWERUSER_ROLE_NAME" <<'PY'
+import sys
+from src.domain.accounts.roles import validate_executor_roles
+
+try:
+    validate_executor_roles(sys.argv[1], sys.argv[2])
+except ValueError as error:
+    sys.exit(f"Error: {error}")
+PY
 MAX_TTL_INT=""
 if [[ -n "${MAX_TTL:-}" ]]; then
   [[ "$MAX_TTL" =~ ^[0-9]+$ ]] || { echo 'Error: max-ttl must be an integer >= 900' >&2; exit 1; }
@@ -52,11 +54,10 @@ item = {
     "sk": {"S": alias},
     "account_id": {"S": account_id},
     "role_name": {"S": role_name},
+    "poweruser_role_name": {"S": poweruser_role_name},
     "external_id": {"S": external_id},
     "enable_apply": {"BOOL": enable_apply == "true"},
 }
-if poweruser_role_name:
-    item["poweruser_role_name"] = {"S": poweruser_role_name}
 if max_ttl:
     item["max_ttl"] = {"N": str(int(max_ttl))}
 print(json.dumps(item, separators=(",", ":")))
