@@ -63,10 +63,17 @@ def wake_waiting_task(task_token: str) -> None:
 
 
 def invoke_init_job(function_name: str, payload: dict) -> dict:
-    response = _lambda_client().invoke(FunctionName=function_name, InvocationType="RequestResponse", Payload=json.dumps(payload).encode())
-    raw = response["Payload"].read()
+    response = _lambda_client().invoke(
+        FunctionName=function_name, InvocationType="RequestResponse", Payload=json.dumps(payload).encode()
+    )
+    # After Invoke returned, neither a handler error nor a lost response body
+    # can establish that Lambda rejected the request before dispatch.
+    if response.get("FunctionError"):
+        raise EngineAckError("engine init handler failed")
     try:
-        ack = json.loads(raw)
+        ack = json.loads(response["Payload"].read())
+    except ClientError:
+        raise EngineAckError("engine acknowledgement unavailable") from None
     except (TypeError, ValueError) as error:
         raise EngineAckError("malformed engine acknowledgement") from error
     if not isinstance(ack, dict) or ack.get("status") != "ok" or not ack.get("trigger_id"):

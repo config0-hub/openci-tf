@@ -47,12 +47,19 @@ one. After acceptance, use that attempt's submission time and done marker for
 recovery. A late cleanup cannot release a subsequent run's lock.
 
 Read jobs also get that single retry after a terminal credential failure.
-The SDK sends each init invocation once. If the marker reader loses its
-connection or its credentials expire, all lanes keep polling the original
-execution until the existing deadline. A failed apply or destroy can already
-have changed resources. Neither a lost acknowledgement nor expiry text in a
-failed step starts a new mutation. If the outcome is uncertain, check the
-original engine execution, marker and target state before repeating the change.
+The SDK sends each init invocation once. If Lambda explicitly rejects a read
+invocation with HTTP 429 `TooManyRequestsException` before the handler runs,
+the caller can repeat it after 1, 2 and 4 seconds. Each send checks the same
+absolute deadline and reuses the package, trigger ID and done marker. The
+submission time belongs to the accepted request. A timeout, lost response,
+5xx or handler error stops submission.
+
+If the marker reader loses its connection or its credentials expire, all
+lanes keep polling the original execution until the existing deadline.
+A failed apply or destroy can already have changed resources. Neither a lost
+acknowledgement nor expiry text in a failed step starts a new mutation. If the
+outcome is uncertain, check the original engine execution, marker and target
+state before repeating the change.
 
 Within the existing 256 KiB marker limit, a failed CodeBuild fallback retains
 its failure class and omits the build environment, even when the build itself
