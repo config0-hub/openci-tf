@@ -62,14 +62,37 @@ and uses a single-use confirmation token. See [Pipelines](PIPELINES.md).
 
 Every failure posts a PR comment and ends the run in `IntentFailed`:
 
-1. Account `enable_apply` flag on the folder's `account_alias` registration (DynamoDB; default false)
+1. Each required folder's account registration has `enable_apply` set to true
+   (default false) and an explicit `poweruser_role_name`. Enabling an older
+   account alone may leave the role unset. Reads can still run without it.
 2. Folder `.openci_tf/config.yaml` declares `apply.allow: true` or `destroy.allow: true` (default false)
-3. `require_approval` repo flag: PR must have an approved review when enabled at repository registration
+3. If the repository requires approval, a reviewer must have approved the current PR head
 4. Each required folder has a fresh, successful `plan` or `plan_destroy` for this PR
-5. PR head SHA still matches the plan run `commit_hash`
+5. The PR head still matches the request and the plan run `commit_hash`
 6. On success: persist a single-use token (600s TTL) and post `tf <action> confirm <token>`
 
 Set `enable_apply` when registering an account (`just register-account ... --enable-apply true`) or later with `just account-set-apply <alias> true`. Provision `openci-tf-executor-poweruser` separately with `just target-create-aws-poweruser` in the **target** account; confirmed apply/destroy runs on the dedicated mutation outer state machines (`openci-tf-apply`, `openci-tf-destroy`) and inner machines (`openci-tf-run-folder-apply`, `openci-tf-run-folder-destroy`), assuming only the registered poweruser role.
+
+## Review the intent before confirming
+
+Check the full pinned commit, source execution, folder, AWS account ID and
+state target in the intent comment. The state target is the S3 location
+selected by folder config or the deployment default. Check the repository's
+backend against it. A pipeline prompt covers just the current checkpoint.
+
+**An ordinary apply can delete or replace resources even when `destroy.allow`
+is false.** The prompt shows counts from the pinned execution's checksum-verified
+plan output. The destroy count includes the delete part of replacements.
+Missing, unreadable or unrecognized output gives an unknown-count warning.
+Review the source plan for the exact resources. The warning does not change
+which operations the saved plan performs.
+
+GitHub review is optional by default. With `require_approval` enabled, at
+least one reviewer's latest decision must approve this commit. A later comment
+leaves the decision in place. Dismissal or a request for changes withdraws
+that reviewer's approval. A review can predate the preview. An authorized
+writer can both request and confirm, including through automation.
+Confirmation alone does not establish human review.
 
 ## State machines and roles
 
@@ -79,7 +102,24 @@ Set `enable_apply` when registering an account (`just register-account ... --ena
 | Apply confirm | `openci-tf-apply` | `openci-tf-run-folder-apply` | `openci-tf-executor-poweruser` (`poweruser_role_name`) |
 | Destroy confirm | `openci-tf-destroy` | `openci-tf-run-folder-destroy` | `openci-tf-executor-poweruser` (`poweruser_role_name`) |
 
-Intent creation (`tf apply <folders>` / `tf destroy <folders>`) still enters the read outer machine only. Confirmation (`tf apply confirm <token>`) atomically revalidates token, head SHA, and pinned plan, then starts exactly one mutation outer machine.
+The read outer machine creates the intent. Before consuming the token, confirmation
+checks the open PR and pinned head, current review requirement, folder permissions,
+account authorization and frozen account binding. It rechecks the successful folder
+record, manifest, expiry, plan metadata, binary digest and any policy checks against
+the original source run. For pipelines this includes the remaining folders and
+the prior checkpoint requirement. Only the current checkpoint executes.
+
+Both issuance and confirmation check the bounded registry history for later
+mutations on this PR and head. If an apply succeeds for A and fails for B,
+older apply and destroy plans for A are stale even though the run failed.
+Only a successful mutation of the folder itself invalidates its plans this way.
+A failed or skipped folder does not invalidate its own plans.
+
+Without policy rules, a newer unchecked preview alone does not invalidate an
+existing token or replace its pin. With rules, the current checks must still
+admit the plan and a newer plan decision can invalidate it. Request a fresh plan and intent after
+a refusal. These checks run at confirmation. During the subsequent grace period,
+stop the outer execution to cancel before the folder starts.
 
 ## Terminal mutation comment structure
 
@@ -99,8 +139,9 @@ run ID, triggering and confirmation comment IDs) live only in the collapsed
 Metadata section; confirmation tokens remain redacted.
 
 Multi-folder pipeline apply and destroy update one stable managed PR comment after
-each checkpoint. The comment shows the fresh pinned plan, confirmation status, and
-the next required `tf apply pipeline` / `tf destroy pipeline` command before Metadata.
+each checkpoint. The comment shows the pinned plan and confirmation status.
+When another checkpoint remains, it asks for a full `tf plan pipeline <name>`
+or `tf plan --destroy pipeline <name>` before the next numbered step.
 The long IMPORTANT/CAUTION fresh-plan explanation appears only while the current
 checkpoint is waiting for confirmation; terminal checkpoint success or failure omits it.
 Aggregate destroy summaries for ad hoc single-folder destroy still list every folder

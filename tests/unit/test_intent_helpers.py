@@ -35,6 +35,7 @@ class _Aws:
         self.token_paths: list[str] = []
         self.tokens = {_TOKEN_PATH: "clone-token\n"}
         self.require_approval = False
+        self.enable_apply = False
 
     def resource(self, service: str, **_kwargs: Any) -> "_Aws":
         assert service == "dynamodb"
@@ -77,8 +78,9 @@ class _Aws:
             "Item": {
                 "account_id": "123456789012",
                 "role_name": "openci-tf-executor-readonly",
+                "poweruser_role_name": "openci-tf-executor-poweruser",
                 "external_id": "openci-tf-0123456789abcdef",
-                "enable_apply": False,
+                "enable_apply": self.enable_apply,
             }
         }
 
@@ -470,6 +472,27 @@ def clone_tokens(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     return tokens
 
 
+def test_missing_destroy_plan_reply_names_the_required_preview(
+    aws: _Aws, github: _GitHub, clone_tokens: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.domain.intent.plan_lookup import PlanLookupResult
+
+    aws.enable_apply = True
+    (tmp_path / "infra/a/.openci_tf/config.yaml").write_text(
+        "account_alias: target\ndestroy:\n  allow: true\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        "src.domain.intent.gates.find_newest_fresh_plan_run", lambda **kw: PlanLookupResult(match=None)
+    )
+    event = _event(action="destroy")
+    event["webhook_info"]["comment_body"] = "tf destroy infra/a"
+    result = create_handler(event, None)
+    assert result["intent_failed"] and not aws.puts
+    [response] = github.comments.values()
+    assert "## tf destroy refused" in response["body"]
+    assert "no fresh plan — run tf plan --destroy infra/a first" in response["body"]
+
+
 def test_one_token_read_per_create(
     aws: _Aws, github: _GitHub, clone_tokens: list[str]
 ) -> None:
@@ -497,9 +520,15 @@ def test_one_token_read_per_create(
 
 
 def test_one_token_read_per_confirm(
-    monkeypatch: pytest.MonkeyPatch, aws: _Aws, github: _GitHub
+    monkeypatch: pytest.MonkeyPatch, aws: _Aws, github: _GitHub, clone_tokens: list[str], tmp_path: Path
 ) -> None:
     """The PR check, the rules, the answer and the comment clean-up share one client."""
+    from src.domain.intent.plan_lookup import PlanLookupResult
+
+    aws.enable_apply = True
+    (tmp_path / "infra/a/.openci_tf/config.yaml").write_text(
+        "account_alias: target\napply:\n  allow: true\n", encoding="utf-8"
+    )
     record = replace(
         _MINIMAL,
         expires_at=4_000_000_000,
@@ -517,12 +546,13 @@ def test_one_token_read_per_confirm(
         return None, None
 
     monkeypatch.setattr(confirm, "resolve_rules", resolve_rules)
-    monkeypatch.setattr(confirm, "pinned_plan_has_rules", lambda **_kwargs: True)
+    monkeypatch.setattr("src.domain.intent.gates.find_pinned_plan_run", lambda **kw: PlanLookupResult(None))
 
     result = confirm_handler(_event(confirm_token=record.token), object())
 
     assert result["intent_failures"] == ["Pinned plan is no longer valid. Run a fresh plan."]
     assert rules_tokens == ["clone-token"]
+    assert clone_tokens == ["clone-token"]
     [answer] = github.comments.values()
     assert "Pinned plan is no longer valid" in answer["body"]
     assert aws.token_paths == [_TOKEN_PATH]

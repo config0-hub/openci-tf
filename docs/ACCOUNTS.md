@@ -37,6 +37,19 @@ account, repository, folder, token, and pinned-plan gates pass.
 See [EXECUTOR_ROLES.md](EXECUTOR_ROLES.md) for role ownership and state-access
 rules.
 
+For an older alias, verify the split roles exist before re-registering it.
+Use the project's `-executor-readonly` role for reads. Missing read names,
+legacy `-executor-local` and `-executor-remote` roles, poweruser executors
+and identical read and mutation names are rejected. Restart previews that
+froze an unsafe role. If you supply custom names, verify their IAM permissions
+and trust separately.
+
+`just register-account` records both split role names by default. The
+`account-set-apply` command only changes the gate. If an existing row
+lacks `poweruser_role_name`, reads can still run, but mutations need
+re-registration with an explicit poweruser role. Preserve the alias's
+TTL and apply settings when replacing the row.
+
 ## Hub trust: enumerated accounts or the executor role pattern
 
 In standalone installs the hub Lambda exec role may assume executor roles only
@@ -49,16 +62,17 @@ ExternalId) remains the gate on who can actually assume it.
 
 Target onboarding creates no per-target state bucket in either mode: the role
 stack's backend needs an existing bucket (conventionally
-`openci-tf-state-<target-account-id>`, or any shared bucket passed with
-`--state-bucket`).
+`<project>-state-<target-account-id>`, or an existing shared bucket passed as
+the second argument to `just target-onboard`).
 
-## Why read-only executors write state
+## How read-only executors lock state
 
 Read-only executors attach AWS managed `ReadOnlyAccess` for infrastructure APIs,
 plus scoped permissions for Terraform backend state:
 
-- S3 object access under `targets/*` in the target state bucket, including the
-  S3 native lock file (`<key>.tflock`) written beside each state object.
+- The base role allows S3 object reads and writes under `targets/*`.
+- The read session allows state reads and restricts object puts and deletes
+  to the exact S3 lock file (`<key>.tflock`) beside the selected state.
 
 Explicit deny rules block install/control-plane prefixes such as `bootstrap/`,
 `deploy/`, `source/`, and `engine/`. Registered repositories should use backend
@@ -72,6 +86,10 @@ targets/<repo>/<folder>.tfstate
 
 ### Recommended journey
 
+Use the [installation prerequisites](INSTALL.md#prerequisites) and export the
+installation's `AWS_REGION` and `OPENCI_TF_PROJECT` in both sessions. For a
+shared bucket, pass the same bucket name to subsequent target role recipes.
+
 1. **Target account credentials**
 
    ```sh
@@ -80,21 +98,31 @@ targets/<repo>/<folder>.tfstate
    # optional custom bucket: just target-onboard <hub-account-id> <state-bucket-name>
    ```
 
-   `target-onboard` checks the backend state bucket (pass `--state-bucket` to
-   use an existing shared bucket; openci-tf creates no per-target bucket),
+   `target-onboard` checks the existing backend state bucket,
    stores the hub trust inputs in target-account SSM, and creates the readonly
    executor role.
 
 2. **Hub account credentials**
 
+   Check the hub identity with `aws sts get-caller-identity`.
+
+   **Standalone** — `just register-target <alias> <target-account-id>` appends
+   the target to `target_account_ids`, redeploys hub IAM, then registers the alias.
+
+   **Config0 add-on** — for a new target use the tenant hub's project and region.
+   Replace the alias and target ID below. Skip `just register-target` and
+   `just deploy` because those recipes use the standalone backend.
+
    ```sh
-   aws sts get-caller-identity   # must show the hub account
-   just register-target <alias> <target-account-id>
+   project="${OPENCI_TF_PROJECT:-openci-tf}"
+   just register-account --alias prod --account-id 222222222222 \
+     --region "${AWS_REGION:?set the hub region}" --table "${project}-settings" \
+     --role-name "${project}-executor-readonly" \
+     --poweruser-role-name "${project}-executor-poweruser"
    ```
 
-   `register-target` writes the account alias row, appends the target account ID
-   to `target_account_ids`, and redeploys hub IAM so the hub may assume the target
-   role.
+   These new target aliases start with apply and destroy disabled. Registering a role
+   name does not create that role. See [Apply and destroy](APPLY.md).
 
 The ExternalId is derived in both accounts as `openci-tf-` plus the first 16
 lowercase hex characters of SHA-256 over:
@@ -126,18 +154,19 @@ Use lower-level recipes only when the bundled journey cannot run.
 
 **Hub account**
 
-1. Register or update the account row with `just register-account` or
-   `just register-target`.
-2. Ensure `target_account_ids` includes the target account ID.
-3. Run `just deploy` to refresh the hub assume-role allow list.
+1. For standalone only, ensure `target_account_ids` includes the target account
+   ID and run `just deploy` to refresh the hub assume-role allow list.
+2. Register the account with `just register-account` as above. Re-registration
+   replaces the row, so include any explicit role, TTL and apply settings.
 
 ## How `account_alias` selects the account
 
 Each reportable folder has `.openci_tf/config.yaml` with `account_alias: <name>`.
-At run time, `prepare-and-submit` loads the DynamoDB account row
+For reads, `validate-and-resolve` freezes the DynamoDB account row
 (`pk=account`, `sk=<alias>`) for `account_id`, `role_name`, optional
-`poweruser_role_name`, derived `external_id`, and `max_ttl`. It recomputes the
-ExternalId from the current hub account and target account, then assumes:
+`poweruser_role_name`, derived `external_id`, and `max_ttl`.
+`prepare-and-submit` checks the frozen role and recomputes the ExternalId
+from the current hub and target accounts before assuming the role.
 
 ```text
 arn:aws:iam::<account_id>:role/<role_name>
@@ -185,9 +214,10 @@ Both keys must be set together and must mirror the folder's committed
 pair, checks it against the repository's `allowed_state_pairs` settings item
 (`pk=allowed_state_pairs`, `sk=<repo>`, attribute `pairs` holding
 `<bucket>/<key>` strings), and refuses the run when the pair is not
-registered. The rendered session policy is scoped to the effective pair, so an
-unregistered pair also gets AccessDenied at the IAM layer. State locking is the
-S3 native lock file (`<key>.tflock`); no DynamoDB lock table exists.
+registered. If you omit both fields, the conventional pair still applies.
+Make sure the role's bucket, folder settings and committed backend agree.
+If they differ, locking can fail. Read sessions cannot put or delete objects
+in another bucket even if the role has state write permissions there.
 
 ## How `tf report` spans accounts
 
@@ -198,12 +228,13 @@ role and uses that folder's backend state configuration. The outer state machine
 fans out per folder and posts the summary comment last.
 
 Adding another account does not change the PR command surface: onboard the target,
-register an alias, update hub IAM, and point folders at the new `account_alias`.
+register an alias using the steps for your install mode, and point folders at
+the new `account_alias`.
 
 ## Teardown and recovery
 
 - Delete or disable account alias rows before removing target roles.
-- Remove the account ID from `target_account_ids` and redeploy hub IAM when the
+- For standalone only, remove the account ID from `target_account_ids` and redeploy hub IAM when the
   target should no longer be reachable.
 - Destroy target roles from the target account with the matching
   `target-delete-aws-readonly` / `target-delete-aws-poweruser` recipes.

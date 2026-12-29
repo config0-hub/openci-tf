@@ -115,6 +115,7 @@ class _World:
         self.rows[("account", _ALIAS)] = {
             "account_id": _ACCOUNT,
             "role_name": "openci-tf-executor-readonly",
+            "poweruser_role_name": "openci-tf-executor-poweruser",
             "external_id": "openci-tf-0123456789abcdef",
             "max_ttl": 3600,
             "enable_apply": True,
@@ -236,7 +237,7 @@ class _World:
         for folder in folders:
             self._store_folder_plan(folder, pipeline_plan_focus=pipeline_plan_focus)
 
-    def _store_folder_plan(self, folder: str, *, pipeline_plan_focus: bool) -> None:
+    def _store_folder_plan(self, folder: str, *, pipeline_plan_focus: bool, account: str = _ACCOUNT) -> None:
         execution_id = f"exec-{folder[-1]}"
         scope: dict[str, Any] = {"pr_number": _PR, "pointer_type": "plan"}
         keys = build_folder_artifact_keys_for_run(
@@ -250,7 +251,7 @@ class _World:
             "repo": _REPO,
             "run_id": _PLAN_RUN,
             "pinned_sha": _COMMIT,
-            "account_id": _ACCOUNT,
+            "account_id": account,
             "folder": folder,
             "action": "plan",
             "opentofu_runtime": "tofu:1.10.6",
@@ -290,7 +291,7 @@ class _World:
                 run_id=_PLAN_RUN,
                 repo_name=_REPO,
                 commit_hash=_COMMIT,
-                account_id=_ACCOUNT,
+                account_id=account,
                 folder=folder,
                 attempt=0,
                 **scope,
@@ -302,7 +303,7 @@ class _World:
             plan_dimensions={
                 "repo_name": _REPO,
                 "commit_hash": _COMMIT,
-                "account_id": _ACCOUNT,
+                "account_id": account,
                 "folder": folder,
                 "run_id": _PLAN_RUN,
             },
@@ -424,14 +425,14 @@ def _resolve_plan(**fields: Any) -> dict[str, Any]:
 
 
 def test_checkpoint_lookups_for_a_four_folder_pipeline(world: _World) -> None:
-    """Every folder from the step on is looked up, then the step's folder again."""
+    """Read every required folder once, including the checkpoint we pin."""
     world.add_plan(_FOLDERS)
 
     failure, record = _apply_intent([], pipeline="release", step=1)
 
     assert failure is None
     assert record is not None and record["folders"] == ["infra/a"]
-    assert world.pointer_reads == [*_FOLDERS, "infra/a"]
+    assert world.pointer_reads == _FOLDERS
 
     world.pointer_reads.clear()
     prior_run = _run_row(_PLAN_CREATED_AT - 600, 0xC, "apply")
@@ -451,7 +452,7 @@ def test_checkpoint_lookups_for_a_four_folder_pipeline(world: _World) -> None:
 
     assert failure is None
     assert record is not None and record["folders"] == ["infra/d"]
-    assert world.pointer_reads == ["infra/d", "infra/d"]
+    assert world.pointer_reads == ["infra/d"]
 
 
 def _confirm_apply(world: _World, record: dict[str, Any], command: str) -> None:
@@ -479,6 +480,44 @@ def _confirm_apply(world: _World, record: dict[str, Any], command: str) -> None:
         folder: _PLAN_RUN for folder in record["folders"]
     }
     assert stored["used"] is True
+
+
+@pytest.mark.parametrize("stage", ["issue", "confirm", "both_writers"])
+def test_multi_account_apply_requires_writer_in_second_folder(world: _World, tmp_path: Path, stage: str):
+    first, second = _FOLDERS[:2]
+    other = {**world.rows[("account", _ALIAS)], "account_id": "210987654321"}
+    world.rows[("account", "other")] = other
+    (tmp_path / second / ".openci_tf/config.yaml").write_text(
+        "account_alias: other\napply:\n  allow: true\n", encoding="utf-8"
+    )
+    world.add_run(_run_row(_PLAN_CREATED_AT, 0xA, "plan"), [first, second])
+    world._store_folder_plan(first, pipeline_plan_focus=False)
+    world._store_folder_plan(second, pipeline_plan_focus=False, account=other["account_id"])
+    if stage == "issue":
+        del other["poweruser_role_name"]
+    failure, record = _apply_intent([first, second])
+    if stage == "issue":
+        assert record is None and failure.folder == second and "poweruser_role_name" in failure.message
+        assert not any(pk.startswith("intent#") for pk, _ in world.rows)
+        return
+    assert failure is None and record is not None
+    command = f"tf apply {first},{second}"
+    if stage == "both_writers":
+        _confirm_apply(world, record, command)
+        return
+    del other["poweruser_role_name"]
+    token = record["token"]
+    stored = world.rows[(f"intent#{token}", "meta")]
+    stored.update(requested_comment_id=1, requested_comment_body=command, intent_comment_id=2)
+    # Simulate the matching missing binding stored by older issuers.
+    stored["folder_pins"][1]["account_binding"]["poweruser_role_name"] = None
+    failures, confirmed = confirm.confirm_intent(
+        token=token, action="apply", commit_hash=_COMMIT, trigger_id="trigger-1",
+        pr_number=_PR, repo_name=_REPO, settings=world.rows[("repo", "trigger-1")],
+        github=lambda _: ("clone-token", GitHubClient("clone-token")),
+    )
+    assert confirmed is None and not stored["used"]
+    assert failures[0].folder == second and "poweruser_role_name" in failures[0].message
 
 
 def test_next_apply_after_a_replan_in_which_one_folder_failed(world: _World) -> None:
@@ -528,21 +567,21 @@ def test_next_apply_after_a_replan_in_which_one_folder_failed(world: _World) -> 
     failure, record = _apply_intent([], pipeline="release", step=1)
 
     assert record is None
-    assert (failure.folder, failure.message) == ("infra/a", "no fresh plan — run tf plan first")
+    assert (failure.folder, failure.message) == ("infra/a", "no fresh plan — run tf plan pipeline release first")
 
     world.rows[(replan["pk"], folder_summary_sk("infra/c"))]["status"] = "failed"
 
     failure, record = _apply_intent([], pipeline="release", step=2)
 
     assert record is None
-    assert (failure.folder, failure.message) == ("infra/c", "no fresh plan — run tf plan first")
+    assert (failure.folder, failure.message) == ("infra/c", "no fresh plan — run tf plan pipeline release first")
 
     world.rows[(replan["pk"], folder_summary_sk("infra/b"))]["status"] = "failed"
 
     failure, record = _apply_intent([], pipeline="release", step=2)
 
     assert record is None
-    assert (failure.folder, failure.message) == ("infra/b", "no fresh plan — run tf plan first")
+    assert (failure.folder, failure.message) == ("infra/b", "no fresh plan — run tf plan pipeline release first")
 
 
 def test_message_when_two_folders_fail(world: _World) -> None:
@@ -555,7 +594,7 @@ def test_message_when_two_folders_fail(world: _World) -> None:
 
     assert record is None
     assert failure.folder == "infra/a"
-    assert failure.message == "stale plan — re-run tf plan infra/a"
+    assert failure.message == "stale plan — re-run tf plan pipeline release"
     assert world.pointer_reads == _FOLDERS
 
 
@@ -570,6 +609,8 @@ def test_alias_reads_for_three_folders(world: _World) -> None:
     assert world.alias_reads == [_ALIAS]
 
     world.alias_reads.clear()
+    # Read-only planning needs no writer.
+    del world.rows[("account", _ALIAS)]["poweruser_role_name"]
     resolved = _resolve_plan(folders=folders)
 
     assert resolved["folders"] == folders

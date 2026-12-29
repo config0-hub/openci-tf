@@ -9,11 +9,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionError, HTTPClientError
 
 from src.core.logging import get_logger
 from src.core.errors import (
-    CredentialExpiredError,
     DoneMarkerTooLargeError,
     MalformedResultError,
     TriggerMismatchError,
@@ -184,8 +183,11 @@ def handler(event: dict[str, Any], _context: object) -> dict[str, Any]:
         )
     except ClientError as error:
         if has_credential_expiry_signature(str(error)):
-            raise CredentialExpiredError("done-marker credentials expired") from error
+            # Only the observer lost access. The accepted execution may still finish.
+            return _pending(probe, reason="observer_credentials_expired", codebuild_build_id=codebuild_build_id)
         raise
+    except (ConnectionError, HTTPClientError):
+        return _pending(probe, reason="marker_unreachable", codebuild_build_id=codebuild_build_id)
 
     if marker is None or meta is None:
         return _pending(probe, reason="marker_absent", codebuild_build_id=codebuild_build_id)

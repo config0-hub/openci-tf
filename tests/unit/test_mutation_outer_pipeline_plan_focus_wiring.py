@@ -232,15 +232,17 @@ def test_mutation_credential_retry_preserves_pipeline_plan_focus_false():
         "result": {"attempt": 0, "exec_id": "run.infra.0", "submitted_at": 1.0},
         "attempt": 0,
     }
-    for event in (
-        {"event": {**base, "probe": {"attempt": 0, "exec_id": "run.infra.0", "submitted_at": 1.0}}},
-        {"event": {key: value for key, value in base.items() if key != "result"}, "execution_started_at": "2026-01-01T00:00:00Z"},
-    ):
-        retried = persist_retry_attempt.CredentialRetry.from_event(event).resubmit_state()
-        assert retried["pipeline_plan_focus"] is False
-        inner = {**retried, "probe": _probe_result()}
-        params = collect_task_parameters(inner, mutation=True)
-        assert params["pipeline_plan_focus"] is False
+    with pytest.raises(ValueError, match="submitted mutation"):
+        persist_retry_attempt.CredentialRetry.from_event({"event": base})
+    event = {
+        "event": {key: value for key, value in base.items() if key != "result"},
+        "execution_started_at": "2026-01-01T00:00:00Z",
+    }
+    retried = persist_retry_attempt.CredentialRetry.from_event(event).resubmit_state()
+    assert retried["pipeline_plan_focus"] is False
+    inner = {**retried, "probe": _probe_result()}
+    params = collect_task_parameters(inner, mutation=True)
+    assert params["pipeline_plan_focus"] is False
 
 
 @pytest.mark.parametrize("action", ["apply", "destroy"])

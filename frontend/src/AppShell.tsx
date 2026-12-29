@@ -28,7 +28,7 @@ export function AppShell() {
   const queryClient = useQueryClient();
 
   useEffect(() => {
-    document.title = `${titleFor(pathname)} · OPENCI-TF CONSOLE`;
+    document.title = `${titleFor(pathname)} · openci-tf CONSOLE`;
   }, [pathname]);
 
   function signOut() {
@@ -59,7 +59,7 @@ export function AppShell() {
         </nav>
         <div className="paper-ground">
           <header className="masthead">
-            <Link to="/" className="wordmark">OPENCI-TF · QUICK REFERENCE</Link>
+            <Link to="/" className="wordmark">openci-tf · QUICK REFERENCE</Link>
             <div className="masthead-meta">
               <span>RUN REGISTRY · BOUNDED RETENTION</span>
               <button type="button" className="text-action" onClick={signOut}>CLEAR TOKEN</button>

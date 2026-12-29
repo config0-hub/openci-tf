@@ -21,6 +21,7 @@ docker/certs/*.crt
 .memsearch
 
 # Agent scratch (local only — never commit)
+.rexhub/
 WORKLOG.md
 work-log
 REVIEW-*.md
@@ -37,6 +38,16 @@ PLANS
 .lavish
 .claude
 .claude/worktrees/
+# Track only the root guides and the generated pipeline skill.
+!/AGENTS.md
+!/CLAUDE.md
+!/.claude/
+/.claude/*
+!/.claude/skills/
+/.claude/skills/*
+!/.claude/skills/openci-tf-pipeline/
+/.claude/skills/openci-tf-pipeline/*
+!/.claude/skills/openci-tf-pipeline/SKILL.md
 .impeccable/
 .pi-skills
 .pi-skills/

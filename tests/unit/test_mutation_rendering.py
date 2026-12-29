@@ -227,29 +227,28 @@ def test_render_mutation_terminal_comment_includes_source_plan_run_id(
     assert "<summary>Metadata</summary>" in body
 
 
-def _pipeline_apply_render_event(
+def _pipeline_render_event(
     *,
     step_index: int,
     step_count: int,
+    action: str,
     confirm_token: str = "deadbee",
 ) -> dict:
     return {
-        "action": "apply",
+        "action": action,
         "run_id": "1787000000000.abc12345",
         "webhook_info": {
             "repo_name": "<REPO_ORG>/<REPO_NAME>",
             "pr_number": 22,
             "commit_hash": "a" * 40,
             "comment_id": 102,
-            "comment_body": (
-                f"tf apply pipeline data/primary step {step_index} confirm {confirm_token}"
-            ),
+            "comment_body": f"tf {action} confirm {confirm_token}",
             "pipeline": "data/primary",
             "pipeline_step_index": step_index,
             "pipeline_step_count": step_count,
         },
         "requested_comment_id": 101,
-        "requested_comment_body": f"tf apply pipeline data/primary step {step_index}",
+        "requested_comment_body": f"tf {action} pipeline data/primary step {step_index}",
         "intent_comment_id": 103,
         "consumed_confirm_token": confirm_token,
         "settings": {"ssm_openci_tf_github_token": "/token"},
@@ -257,7 +256,7 @@ def _pipeline_apply_render_event(
             {
                 "folder": "terraform/eu-west-1/02-ec2",
                 "account_id": "REPLACE_MAIN_ACCOUNT",
-                "execution_id": "inner.apply.0",
+                "execution_id": f"inner.{action}.0",
                 "status": "succeeded",
                 "succeeded": True,
             }
@@ -266,28 +265,30 @@ def _pipeline_apply_render_event(
     }
 
 
-def _capture_pipeline_apply_terminal_body(monkeypatch, *, step_index: int, step_count: int) -> str:
+def _capture_pipeline_terminal_body(
+    monkeypatch, *, step_index: int, step_count: int, action: str = "apply"
+) -> str:
     _stub_render_mutation_dependencies(monkeypatch)
     comments: list[str] = []
 
     def capture(_client, _repo, _pr, body, action, folder, **kwargs):
-        if action == "apply" and folder == "all":
+        if folder == "all":
             comments.append(body)
         return 1
 
     monkeypatch.setattr(render, "_delete_and_repost", capture)
     monkeypatch.setattr("src.services.render.handler._upsert_managed_comment", capture)
     render.handler(
-        _pipeline_apply_render_event(step_index=step_index, step_count=step_count),
+        _pipeline_render_event(action=action, step_index=step_index, step_count=step_count),
         None,
     )
     assert len(comments) == 1
     return comments[0]
 
 
-def _assert_pipeline_apply_body_order(body: str, *, note: str) -> None:
+def _assert_pipeline_body_order(body: str, *, note: str, action: str = "apply") -> None:
     assert "## openci-tf command" in body
-    assert "> **Pipeline apply · checkpoint" in body
+    assert f"> **Pipeline {action} · checkpoint" in body
     note_pos = body.index(note)
 
     assert note_pos > 0
@@ -295,12 +296,16 @@ def _assert_pipeline_apply_body_order(body: str, *, note: str) -> None:
     assert body.count(note) == 1
 
 
-def test_render_pipeline_apply_next_step_body_order(monkeypatch):
-    body = _capture_pipeline_apply_terminal_body(
-        monkeypatch, step_index=1, step_count=2
+@pytest.mark.parametrize("action,flag", [("apply", ""), ("destroy", " --destroy")])
+def test_render_pipeline_next_step_body_order(monkeypatch, action, flag):
+    body = _capture_pipeline_terminal_body(
+        monkeypatch, action=action, step_index=1, step_count=2
     )
-    note = "> [!NOTE]\n> Next step: `tf apply pipeline data/primary step 2`"
-    _assert_pipeline_apply_body_order(body, note=note)
+    note = (
+        f"> [!NOTE]\n> Replan with `tf plan{flag} pipeline data/primary`.\n"
+        f"> After reviewing the result, post `tf {action} pipeline data/primary step 2`."
+    )
+    _assert_pipeline_body_order(body, action=action, note=note)
     _assert_plan_in_collapsed_details(body)
 
 
@@ -504,9 +509,9 @@ def test_render_multi_folder_destroy_posts_summary_and_succeeds(monkeypatch):
 
 
 def test_render_pipeline_apply_completion_body_order(monkeypatch):
-    body = _capture_pipeline_apply_terminal_body(
+    body = _capture_pipeline_terminal_body(
         monkeypatch, step_index=2, step_count=2
     )
     note = "> [!NOTE]\n> Pipeline `data/primary` complete (2 folders applied)."
-    _assert_pipeline_apply_body_order(body, note=note)
+    _assert_pipeline_body_order(body, note=note)
     _assert_plan_in_collapsed_details(body)

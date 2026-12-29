@@ -87,7 +87,7 @@ def test_bad_ack_raises_and_short_circuits(monkeypatch):
     class Client:
         def invoke(self, **_kwargs):
             return {"Payload": SimpleNamespace(read=lambda: b'{"status":"bad"}')}
-    monkeypatch.setattr(engine.boto3, "client", lambda _: Client())
+    monkeypatch.setattr(engine.boto3, "client", lambda _, **kwargs: Client())
     with pytest.raises(EngineAckError):
         engine.invoke_init_job("engine", {"trigger_id": "run"})
 

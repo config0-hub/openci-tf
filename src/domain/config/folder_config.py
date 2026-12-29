@@ -21,6 +21,7 @@ from src.core.models import (
     MutationVerbConfig,
 )
 from src.domain.cmd_builder.installers import RUNTIME_PATTERN, require_runtime
+from src.domain.cmd_builder.plan_flags import validate_plan_flag
 from src.domain.engine.artifact_limits import (
     MAX_ACCOUNT_ALIAS_CHARS,
     MAX_EXTRA_FLAG_CHARS,
@@ -75,6 +76,7 @@ def _validate_extra_flags(extra_flags: object) -> tuple[str, ...]:
             raise ConfigValidationError(
                 f"extra_flags entry exceeds {MAX_EXTRA_FLAG_CHARS} characters"
             )
+        validate_plan_flag(flag)
         normalized.append(flag)
     serialized = json.dumps(normalized, separators=(",", ":")).encode()
     if len(serialized) > MAX_EXTRA_FLAGS_SERIALIZED_BYTES:

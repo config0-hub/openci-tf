@@ -14,10 +14,12 @@ import requests
 from src.core.logging import get_logger
 from src.core.models import DEFAULT_APPLY_GRACE_SECONDS, DEFAULT_DESTROY_GRACE_SECONDS
 from src.core.terminal_evidence import redact_and_bound_terminal_evidence
+from src.domain.command.grammar import pipeline_plan_command
 from src.domain.engine.artifact_limits import (
     ALLOWED_ARTIFACT_CONTENT_TYPES,
     MAX_ARTIFACT_BYTES,
 )
+from src.domain.engine.execution_id import compose_execution_id
 from src.domain.formatters.artifacts import (
     PRINTED_ARTIFACTS,
     folder_comment,
@@ -205,8 +207,9 @@ def _pipeline_mutation_footer(
         return None
     if step_index < step_count:
         return (
-            f"> [!NOTE]\n"
-            f"> Next step: `tf {action} pipeline {pipeline} step {step_index + 1}`"
+            "> [!NOTE]\n"
+            f"> Replan with `{pipeline_plan_command(action, pipeline)}`.\n"
+            f"> After reviewing the result, post `tf {action} pipeline {pipeline} step {step_index + 1}`."
         )
     verb = "applied" if action == "apply" else "destroyed"
     return f"> [!NOTE]\n> Pipeline `{pipeline}` complete ({step_count} folders {verb})."
@@ -418,12 +421,15 @@ def _pipeline_mutation_aggregate_body(
         cumulative_succeeded=cumulative_succeeded,
         cumulative_failed=cumulative_failed,
     )
+    header = _with_command_context(event, "", include_metadata=False)
+    marker = _managed_comment_marker(webhook["repo_name"], webhook["pr_number"], action, "all")
     body = pipeline_mutation_aggregate_comment(
         action=action,
         pipeline=pipeline,
         checkpoint_count=step_count,
         checkpoint_rows=checkpoint_rows,
         footer=footer,
+        reserved_text=f"{header}\n\n{marker}",
         metadata_lines=[
             f"- Run ID: `{event.get('run_id')}`",
             f"- Source plan run ID: `{_source_plan_run_id(outcome) or event.get('run_id') or 'unknown'}`",
@@ -431,7 +437,7 @@ def _pipeline_mutation_aggregate_body(
         cumulative_succeeded=cumulative_succeeded,
         cumulative_failed=cumulative_failed,
     )
-    return body, checkpoint_rows, existing_comment_id
+    return header + body, checkpoint_rows, existing_comment_id
 
 
 def _append_footer(body: str, footer: str | None) -> str:
@@ -1007,6 +1013,19 @@ def _normalize_config_resolution_error(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _release_folder_lock(
+    table: Any, repo: str, event: dict[str, Any], outcome: dict[str, Any]
+) -> None:
+    folder = outcome.get("folder")
+    holder = outcome.get("execution_id") or outcome.get("exec_id")
+    if not isinstance(folder, str) or not isinstance(holder, str) or not holder:
+        return
+    if outcome.get("attempt") == 1:
+        # Resolution locks the folder once, before the inner workflow can retry.
+        holder = compose_execution_id(_resolve_run_id(event), folder, 0)
+    run_lock.release(table, repo, folder, holder)
+
+
 def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     logger.info("render handler invoked", extra={"action": event.get("action")})
     if event.get("normalize_config_error") is True:
@@ -1044,10 +1063,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         )
         repo = webhook["repo_name"]
         for outcome in outcomes:
-            folder = outcome.get("folder")
-            execution_id = outcome.get("execution_id", outcome.get("exec_id"))
-            if isinstance(folder, str) and isinstance(execution_id, str):
-                run_lock.release(table, repo, folder, execution_id)
+            _release_folder_lock(table, repo, event, outcome)
         _update_run_registry(event, outcomes, action, skipped=skipped_items)
         terminal = _terminal_status(outcomes, skipped_items)
         return {
@@ -1070,7 +1086,6 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     pipeline_mutation = _is_pipeline_mutation(event, action)
     for outcome in render_items:
         folder = outcome["folder"]
-        execution_id = outcome.get("execution_id", outcome.get("exec_id"))
         try:
             if _should_list_execution_artifacts(outcome):
                 prefix = _artifact_list_prefix(
@@ -1149,8 +1164,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 )
                 folder_urls[folder] = comment_url(repo, pr, comment_id)
         finally:
-            if isinstance(execution_id, str) and execution_id:
-                run_lock.release(table, repo, folder, execution_id)
+            _release_folder_lock(table, repo, event, outcome)
     if pipeline_mutation:
         aggregate_body, checkpoint_rows, existing_comment_id = _pipeline_mutation_aggregate_body(
             event,
@@ -1165,15 +1179,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             client,
             repo,
             pr,
-            _with_command_context(
-                event,
-                aggregate_body,
-                run_id=run_id,
-                comments_removed=True,
-                include_account=False,
-                include_source_plan_run_id=False,
-                include_metadata=False,
-            ),
+            aggregate_body,
             action,
             "all",
             report_all=False,

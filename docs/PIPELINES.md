@@ -57,11 +57,13 @@ Both pipeline previews run Terraform plan for every folder. They skip tfsec and
 Infracost. One PR comment shows the ordered summary and a collapsible plan for
 each folder. A regular single-folder `tf plan` includes security and cost analysis.
 
-Multi-folder `plan`, `report`, and pipeline read-only runs post a summary table on the
-pull request. The third column is **Plan** and shows each folder's plan delta as
-`+add ~change -destroy` counts, or `no changes` when the plan is empty. API
-`drift` and pipeline drift runs use **Drift Check** instead, with `clean` or `changes`
-from the authoritative drift result. Security and Cost columns are unchanged.
+For `tf drift pipeline` and API drift runs, each folder's **Drift** icon and
+the clean-folder count use the verified `drift_detected` result. Terraform and
+OpenTofu exit with 0 for clean (✅), 2 for changes (⚠️) and 1 for failure (❌).
+Execution failure takes precedence. Missing or invalid evidence cannot establish
+a clean result and appears as unknown (❔) unless the run failed. The plan text
+can show zero resource changes even when drift was detected. For `tf report`
+and ordinary folder plans the icons still use the resource counts in that text.
 
 Read-only runs (`plan`, `plan --destroy`, `drift`) validate the whole pipeline,
 lock every folder up front, then start all folders together, each in its own
@@ -69,6 +71,28 @@ execution, up to `run_folder_max_concurrency` at a time (default 40).
 Two pipeline folders that share a state file can now compete for its lock.
 If one folder fails, the run fails even when the other folders succeed.
 The other folders finish and show their own results.
+
+### Folder plan options
+
+For both single folders and pipelines, put native plan options in the folder's
+`extra_flags`, one argument per list item. For example, to use a variable file
+and wait for a busy state lock, add the following to `.openci_tf/config.yaml`.
+
+```yaml
+extra_flags:
+  - -var-file=prod.tfvars
+  - -lock-timeout=2m
+```
+
+OpenCI reserves `-destroy`, `-refresh-only`, `-detailed-exitcode`, `-state` and
+`-out`. It rejects options that turn off refresh or locking, or request help
+or version output. These checks include double-dash forms. SSM dotenv files
+cannot set `TF_CLI_ARGS` or its command-specific variants. The runner clears
+inherited `TF_CLI_ARGS*` before invoking either CLI. `TF_VAR_*` inputs still work.
+
+Use `tf plan --destroy` for a destroy preview. An ordinary plan can still
+delete a resource removed from configuration or replace one with `-replace`.
+Review those changes in the saved plan before confirming apply.
 
 ## Mutation checkpoints (apply and destroy)
 
@@ -95,16 +119,21 @@ Apply order:
    openci-tf checks all the plans. If the checks pass, it pins the first
    folder's plan and posts `tf apply confirm <token>`.
 3. After `tf apply confirm <token>` succeeds, the aggregate comment shows the
-   result and the next required command before Metadata:
-   `tf apply pipeline X step 2` (or completion on the last checkpoint).
-4. Plan again before requesting the next checkpoint.
+   result. If another checkpoint remains, run `tf plan pipeline X` again.
+4. Review the new result, then post `tf apply pipeline X step 2` and confirm
+   with its new token. Repeat for each remaining checkpoint.
 
 Destroy uses the same checkpoint model in reverse flattened order:
 
 1. Preview with `tf plan --destroy pipeline X`.
 2. `tf destroy pipeline X` starts at the last folder in apply order.
-3. Each checkpoint gets its own fresh destroy plan and `tf destroy confirm <token>`.
-4. Ad hoc multi-folder `tf destroy a,b` is rejected; use `tf destroy pipeline <name>`.
+3. After `tf destroy confirm <token>` succeeds, run `tf plan --destroy pipeline X`
+   again if another checkpoint remains.
+4. Review the result, then post `tf destroy pipeline X step 2` and confirm
+   with its new token. Repeat for each remaining checkpoint.
+
+Post each command in a separate comment. Planning just the next folder can
+leave the remaining folders with plans from different runs.
 
 ### Machine-readable intent block
 
@@ -152,9 +181,11 @@ Common messages are:
 - `pipeline <name> step <n> requires a completed destroy of step <n-1> first`
 - `pipeline <name> changed since step <n-1> was applied; restart from step 1`
 - `pipeline <name> changed since step <n-1> was destroyed; restart from step 1`
-- `no fresh plan — run tf plan first`
-- `plan predates prior pipeline checkpoint — create a fresh plan for this folder`
+- `no fresh plan — run tf plan pipeline <name> first`
+- `plan predates prior pipeline checkpoint — create a fresh plan with tf plan pipeline <name>`
 - `folder '<folder>' is locked during pipeline resolution`
+
+For destroy, the recovery command is `tf plan --destroy pipeline <name>`.
 
 ## API
 

@@ -27,6 +27,7 @@ from src.domain.accounts.binding import (
 )
 from src.domain.accounts.budget import compute_ttl
 from src.domain.accounts.external_id import derive_external_id
+from src.domain.accounts.roles import validate_executor_roles
 from src.domain.accounts.target_session import (
     render_target_session_policy,
     resolve_effective_state_location,
@@ -199,15 +200,16 @@ def _role_arn_for_lane(binding: AccountBinding, *, lane_mode: str) -> str:
     if lane_mode in _MUTATION_ACTIONS:
         if not binding.poweruser_role_name:
             raise ValueError(
-                f"poweruser role not frozen for target account; {lane_mode} is physically impossible"
+                "poweruser role not frozen for target account. Register poweruser_role_name "
+                f"and create a new {lane_mode} intent"
             )
         return (
             f"arn:aws:iam::{binding.account_id}:role/"
             f"{binding.poweruser_role_name}"
         )
-    return (
-        f"arn:aws:iam::{binding.account_id}:role/{binding.readonly_role_name}"
-    )
+    # Previously frozen runs can carry a legacy role without another alias lookup.
+    validate_executor_roles(binding.readonly_role_name, binding.poweruser_role_name)
+    return f"arn:aws:iam::{binding.account_id}:role/{binding.readonly_role_name}"
 
 
 def _account_binding(event: dict) -> AccountBinding:
@@ -309,8 +311,8 @@ def handler(event: dict, _context: object) -> dict:
     )
     package_key = f"{execution_id}.zip"
     binding = _account_binding(event)
-    external_id = _validated_external_id(binding.external_id, binding.account_id)
     role_arn = _role_arn_for_lane(binding, lane_mode=lane_mode)
+    external_id = _validated_external_id(binding.external_id, binding.account_id)
     effective_state_bucket, effective_state_key = resolve_effective_state_location(
         account_id=binding.account_id,
         repo_name=str(event["repo_name"]),

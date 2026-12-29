@@ -21,6 +21,7 @@ from src.domain.engine.outer_execution_id import validate_outer_run_id
 from src.domain.formatters.console_urls import s3_object_console_url
 from src.domain.formatters.comment_bounds import (  # noqa: F401  (re-exported)
     _MAX_COMMENT_CHARS,
+    _TRUNCATION_NOTE,
     bound_comment,
 )
 from src.domain.github.comment_object_id import body_has_status_comment_marker_prefix
@@ -650,6 +651,8 @@ class _ReportRow:
     status: str
     succeeded: bool | None
     plan_counts: tuple[int, int, int] | None
+    drift_detected: bool | None
+    is_drift_check: bool
     security: str
     finding_count: int | None
     cost: str
@@ -676,8 +679,8 @@ class _ReportRow:
             and not self.skipped
             and (
                 self.status == "unknown"
-                or self.plan_counts is None
-                or self.security == "unknown"
+                or self.drift_detected is None
+                or (not self.is_drift_check and self.security == "unknown")
             )
         )
 
@@ -696,8 +699,12 @@ class _ReportRow:
             and not self.pending
             and not self.skipped
             and self.status != "unknown"
-            and self.plan_counts == (0, 0, 0)
-            and self.security == "clean"
+            and self.drift_detected is False
+            # Drift skips tfsec, so a missing scan is expected.
+            and (
+                self.security == "clean"
+                or (self.is_drift_check and self.security == "unknown")
+            )
         )
 
     @property
@@ -706,7 +713,7 @@ class _ReportRow:
             return 0
         if self.security in {"critical", "high"} or self.destroy_count > 0:
             return 1
-        if self.security in {"medium", "low"} or self.delta_count > 0:
+        if self.security in {"medium", "low"} or self.drift_detected:
             return 2
         return 3
 
@@ -740,6 +747,9 @@ class _ReportRow:
     def needs_attention(self) -> bool:
         return not self.clean
 
+    def folder_summary(self) -> str:
+        return f"{self.folder} · Drift {self.drift_icon()} · Security {self.security_icon()}"
+
     def drift_cell(self) -> str:
         if self.failed:
             return _REPORT_DRIFT_LABELS["failed"]
@@ -747,11 +757,13 @@ class _ReportRow:
             return _REPORT_DRIFT_LABELS["pending"]
         if self.skipped:
             return _REPORT_DRIFT_LABELS["skipped"]
-        if self.status == "unknown" or self.plan_counts is None:
+        if self.status == "unknown" or self.drift_detected is None:
             return _REPORT_DRIFT_LABELS["unknown"]
-        add, change, destroy = self.plan_counts
-        if add == 0 and change == 0 and destroy == 0:
+        if not self.drift_detected:
             return _REPORT_DRIFT_LABELS["clean"]
+        if self.plan_counts is None:
+            return _REPORT_DRIFT_LABELS["drift"]
+        add, change, destroy = self.plan_counts
         return f"{_REPORT_DRIFT_LABELS['drift']} +{add} ~{change} -{destroy}"
 
     def security_cell(self) -> str:
@@ -772,12 +784,9 @@ class _ReportRow:
             return "⏳"
         if self.skipped:
             return "⏭️"
-        if self.status == "unknown" or self.plan_counts is None:
+        if self.status == "unknown" or self.drift_detected is None:
             return "❔"
-        add, change, destroy = self.plan_counts
-        if add == 0 and change == 0 and destroy == 0:
-            return "✅"
-        return "⚠️"
+        return "⚠️" if self.drift_detected else "✅"
 
     def security_icon(self) -> str:
         if self.failed:
@@ -821,12 +830,26 @@ def _report_row(
     )
     account_id = "-" if folder == "config" else _account_cell(outcome, folder)
     security, finding_count = tfsec_summary_line(artifacts.get("tfsec.json", ""))
+    if action == "drift":
+        # Only Collect verifies drift.json against the manifest. Text counts
+        # can be absent or zero even when the detailed exit code was 2.
+        counts = None
+        detected = outcome.get("drift_detected")
+        if outcome.get("credential_expired"):
+            status = "failed"
+        if status != "succeeded" or type(detected) is not bool:
+            detected = None
+    else:
+        counts = _plan_counts(_human_plan_text(action, artifacts))
+        detected = any(counts) if counts is not None else None
     return _ReportRow(
         folder=folder,
         account_id=account_id,
         status=status,
         succeeded=outcome.get("succeeded"),
-        plan_counts=_plan_counts(_human_plan_text(action, artifacts)),
+        plan_counts=counts,
+        drift_detected=detected,
+        is_drift_check=action == "drift",
         security=security,
         finding_count=finding_count,
         cost=_cost_cell(artifacts.get("infracost.json", "{}")),
@@ -847,17 +870,6 @@ def _report_rows(
         )
         for outcome in outcomes
     ]
-
-
-def _report_folder_summary_line(
-    folder: str,
-    outcome: dict[str, Any],
-    artifacts: dict[str, str],
-    *,
-    action: str = "report",
-) -> str:
-    row = _report_row({**outcome, "folder": folder}, artifacts, action=action)
-    return f"{folder} · Drift {row.drift_icon()} · Security {row.security_icon()}"
 
 
 def _indent_blockquote(text: str) -> str:
@@ -931,7 +943,7 @@ def _highlight_plan(text: str) -> str:
     )
 
 
-def _report_plan_collapsible(text: str) -> str:
+def _report_plan_collapsible(text: str, *, drift_icon: str | None = None) -> str:
     clean = _neutralize_comment_identity_lines(_strip_ansi(text))
     bounded = _bound_plan_display_text(clean, max_chars=_REPORT_PLAN_CHARS)
     counts = _plan_counts(clean)
@@ -956,7 +968,7 @@ def _report_plan_collapsible(text: str) -> str:
         )
     )
     return _report_child_collapsible(
-        f"Plan {_plan_status_icon(text)}",
+        f"Plan {drift_icon or _plan_status_icon(text)}",
         "\n".join(parts),
     )
 
@@ -1334,12 +1346,16 @@ def _report_folder_comment(
         _require_account_id(outcome, folder)
     names = existing_names or frozenset(artifacts)
     plan_text = _human_plan_text(action, artifacts)
+    row = _report_row({**outcome, "folder": folder}, artifacts, action=action)
     parts = [
         plan_check_section([outcome]),
         _report_setup_collapsible(
             artifacts.get("init.out", ""), artifacts.get("validate.out", "")
         ),
-        _report_plan_collapsible(plan_text),
+        _report_plan_collapsible(
+            plan_text,
+            drift_icon=row.drift_icon() if row.is_drift_check else None,
+        ),
         _report_tfsec_collapsible(
             artifacts.get("tfsec.json", ""),
             artifacts.get("tfsec.output", ""),
@@ -1365,7 +1381,7 @@ def _report_folder_comment(
         ),
     ]
     return _wrap_collapsed(
-        _report_folder_summary_line(folder, outcome, artifacts, action=action),
+        row.folder_summary(),
         "\n\n".join(part for part in parts if part),
     )
 
@@ -1763,10 +1779,8 @@ def _terminal_failure_comment(
     execution = _report_execution_collapsible(console_url=console_url)
     if execution:
         body = f"{body}\n\n{execution}"
-    return _wrap_collapsed(
-        _report_folder_summary_line(folder, outcome, artifacts, action=action),
-        body,
-    )
+    row = _report_row({**outcome, "folder": folder}, artifacts, action=action)
+    return _wrap_collapsed(row.folder_summary(), body)
 
 
 def folder_comment(
@@ -1809,10 +1823,8 @@ def folder_comment(
 
     if outcome.get("status") == "in_progress":
         body = f"{_action_heading(action)}\n\n{outcome.get('reply', 'Run already in progress.')}"
-        return _wrap_collapsed(
-            _report_folder_summary_line(folder, outcome, artifacts, action=action),
-            body,
-        )
+        row = _report_row({**outcome, "folder": folder}, artifacts, action=action)
+        return _wrap_collapsed(row.folder_summary(), body)
     if outcome.get("status") == "infrastructure_error":
         return _terminal_failure_comment(
             folder=folder,
@@ -2092,6 +2104,7 @@ def pipeline_mutation_aggregate_comment(
     metadata_lines: list[str] | None = None,
     cumulative_succeeded: int | None = None,
     cumulative_failed: int | None = None,
+    reserved_text: str = "",
 ) -> str:
     """Render one stable aggregate pipeline apply/destroy checkpoint comment."""
     if not checkpoint_rows:
@@ -2133,7 +2146,8 @@ def pipeline_mutation_aggregate_comment(
             f"| {row['checkpoint_index']}/{checkpoint_count} | `{row['folder']}` | "
             f"{plan_label} | {row['confirmation_status']} | {row['result_label']} |"
         )
-    lines.append("")
+    summary = "\n".join(lines) + "\n"
+    details = []
     for row in checkpoint_rows:
         collapsible = _wrap_collapsed(
             f"Step {row['checkpoint_index']}/{checkpoint_count} · `{row['folder']}` · "
@@ -2149,12 +2163,21 @@ def pipeline_mutation_aggregate_comment(
                 if part
             ),
         )
-        lines.extend(["", collapsible])
-    if footer:
-        lines.extend(["", footer])
+        details.append("\n\n" + collapsible)
+    suffix = f"\n\n{footer}" if footer else ""
     if metadata_lines:
-        lines.extend(["", _wrap_collapsed("Metadata", "\n".join(metadata_lines))])
-    return bound_comment("\n".join(lines))
+        suffix += "\n\n" + _wrap_collapsed("Metadata", "\n".join(metadata_lines))
+
+    # Leave room for the command header and managed marker added at posting.
+    # Omit older plans whole so nested details cannot swallow the next commands.
+    max_chars = _MAX_COMMENT_CHARS - len(reserved_text)
+    body_chars = max_chars - len(suffix)
+    body_bytes = 65_536 - len((reserved_text + suffix).encode())
+    body = summary + "".join(details)
+    while details and (len(body) > body_chars or len(body.encode()) > body_bytes):
+        details.pop(0)
+        body = summary + _TRUNCATION_NOTE + "".join(details)
+    return bound_comment(body, max_chars=max_chars, suffix=suffix)
 
 
 def summary(

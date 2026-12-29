@@ -22,10 +22,8 @@ are the primary user interface for pull request results.
 
 ## Product Purpose
 
-openci-tf provides authenticated `tf plan` and `tf report` commands
-over Terraform/OpenTofu folders in GitHub pull requests. Apply and destroy are
-blocked by default and require the explicit gated flow documented in
-[docs/APPLY.md](docs/APPLY.md).
+openci-tf checks Terraform and OpenTofu changes in GitHub pull requests.
+Apply and destroy are disabled by default.
 
 GitHub PR comments are the primary result view. They summarize folder status,
 drift, security findings, and cost, with detailed output kept behind collapsed
@@ -52,7 +50,8 @@ resources first.
   retention; run registry rows use a 90-day default DynamoDB TTL.
 - Core concepts: runs, folder executions, manifests, artifacts, locks,
   registered repos/accounts/targets, and apply/destroy gates.
-- The supported PR verbs are `plan`, `drift`, and `report`.
+- PR comments support `tf plan`, `tf drift pipeline <name>` and `tf report`.
+  `tf apply` and `tf destroy` require [confirmation](docs/APPLY.md).
 
 ## Capabilities and Constraints
 

@@ -78,7 +78,7 @@ def aws(monkeypatch: pytest.MonkeyPatch) -> _Aws:
         pytest.param([dynamo_resource.dynamo_client] * 2, ("dynamodb", {}), id="dynamodb"),
         pytest.param(
             [lambda: engine.invoke_init_job("init", {"trigger_id": "run"})] * 2,
-            ("lambda", {}),
+            ("lambda", {"config": engine._INIT_CONFIG}),
             id="lambda",
         ),
         pytest.param(

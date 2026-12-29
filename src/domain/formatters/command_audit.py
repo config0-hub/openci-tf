@@ -115,7 +115,11 @@ def _usage_fragments() -> list[str]:
             ]
         )
     if "destroy" in verbs:
-        fragments.append("`tf destroy <folder-or-csv>`")
+        fragments.extend([
+            "`tf destroy <folder>`",
+            "`tf destroy pipeline <name>`",
+            "`tf destroy pipeline <name> step <n>`",
+        ])
     return fragments
 
 
@@ -123,8 +127,9 @@ def command_usage_line() -> str:
     return " · ".join(_usage_fragments())
 
 
-def unsupported_command_help_comment() -> str:
-    return f"## openci-tf: command not accepted\n\n{command_usage_line()}"
+def unsupported_command_help_comment(reason: str | None = None) -> str:
+    detail = f"`{reason}`\n\n" if reason else ""
+    return f"## openci-tf: command not accepted\n\n{detail}{command_usage_line()}"
 
 
 _TIMESTAMP_FORMAT = "%Y-%m-%d %H:%M UTC"

@@ -1,0 +1,6 @@
+type: skill
+name: openci-tf-pipeline
+description: .shared-llm/this_repo/layers/skills/this_repo/openci-tf-pipeline/description.md
+inputs:
+  - .shared-llm/this_repo/layers/skills/this_repo/openci-tf-pipeline/workflow.md
+output: .claude/skills/openci-tf-pipeline/SKILL.md

@@ -76,7 +76,7 @@ MAX_STEP_METADATA_STRING_CHARS = 256
 """Maximum length for done-marker step metadata strings retained in SFN state."""
 
 MAX_DONE_MARKER_ERROR_CHARS = 2_000
-"""Maximum top-level done-marker error string accepted before sanitization."""
+"""Above this length retain only a failure classification, never raw diagnostics."""
 
 MAX_INNER_STEP_COUNT = 1
 """Unmodified engine executes exactly one command per folder run."""

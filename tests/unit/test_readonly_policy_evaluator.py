@@ -3,11 +3,17 @@
 """Semantic evaluation tests for rendered executor-readonly IAM policy."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
+from src.domain.accounts.target_session import render_target_session_policy
 from tests.unit.iam_policy_evaluator import (
+    _HUB_READONLY,
+    _REMOTE_READONLY,
     _STATE_BUCKET,
     boundary_without_state_exclusions,
+    evaluate_inline_policy,
     evaluate_readonly_effective_policy,
     is_explicitly_denied,
     is_implicitly_denied_by_readonly_boundary,
@@ -30,14 +36,19 @@ _BROAD_LIST: dict[str, list[str]] = {}
 _WORKLOAD_BUCKET_KEY = "arn:aws:s3:::customer-workload-bucket/app/data.json"
 
 
-@pytest.fixture(scope="module")
-def readonly_inline_policy() -> dict:
-    return render_readonly_inline_policy()
+@pytest.fixture(scope="module", params=[_REMOTE_READONLY, _HUB_READONLY], ids=["remote", "hub"])
+def readonly_source(request):
+    return request.param
 
 
 @pytest.fixture(scope="module")
-def readonly_boundary_policy() -> dict:
-    return render_readonly_boundary_policy()
+def readonly_inline_policy(readonly_source) -> dict:
+    return render_readonly_inline_policy(readonly_source)
+
+
+@pytest.fixture(scope="module")
+def readonly_boundary_policy(readonly_source) -> dict:
+    return render_readonly_boundary_policy(readonly_source)
 
 
 def _effective(
@@ -306,3 +317,50 @@ def test_negative_control_boundary_target_allow_removal_denies_target_objects(
         action="s3:GetObject",
         resource=_TARGET_KEY,
     )
+
+
+@pytest.mark.parametrize("action", ["plan", "plan_destroy", "drift", "report"])
+@pytest.mark.parametrize(
+    "project,override,aligned",
+    [
+        ("openci-tf", "", True),
+        ("tenant", "", False),
+        ("tenant", "openci-tf-state-222222222222", True),
+        ("tenant", "other-bucket", False),
+    ],
+)
+def test_read_session_limits_role_writes_to_effective_lock(
+    readonly_inline_policy, readonly_boundary_policy, action, project, override, aligned
+):
+    key = "targets/org/repo/shared.tfstate" if override else "targets/org/repo/app.tfstate"
+    session = json.loads(
+        render_target_session_policy(
+            account_id=_ACCOUNT_ID,
+            repo_name="org/repo",
+            folder="app",
+            action=action,
+            project_name=project,
+            state_bucket=override,
+            state_key=key if override else "",
+        )
+    )
+    bucket = override or f"{project}-state-{_ACCOUNT_ID}"
+    selected = f"arn:aws:s3:::{bucket}/{key}"
+
+    def role_allows(operation, arn):
+        return _effective(
+            readonly_inline_policy, readonly_boundary_policy, action=operation, resource=arn
+        )
+
+    for operation in ("s3:PutObject", "s3:DeleteObject"):
+        for arn in (f"{_STATE_BUCKET}/{key}", _TARGET_KEY, _TARGET_KEY + ".tflock"):
+            assert role_allows(operation, arn)
+            assert is_explicitly_denied(session, action=operation, resource=arn)
+        assert not evaluate_inline_policy(session, action=operation, resource=selected)
+        lock = selected + ".tflock"
+        assert evaluate_inline_policy(session, action=operation, resource=lock)
+        assert role_allows(operation, lock) == aligned
+    for arn in (selected, selected + ".tflock", _WORKLOAD_BUCKET_KEY):
+        assert role_allows("s3:GetObject", arn)
+        assert evaluate_inline_policy(session, action="s3:GetObject", resource=arn)
+    assert evaluate_inline_policy(session, action="ec2:DescribeInstances", resource="*")

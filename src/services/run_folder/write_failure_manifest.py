@@ -286,9 +286,18 @@ def build_failure(event: dict, execution_started_at: object | None) -> FailureRe
     action = str(event.get("action") or "plan")
     account_id = str(event.get("account_id") or "")
     attempt = _attempt(event)
-    exec_id = _execution_id(event)
+    # A retry carries the previous timestamp as a fallback for preparation
+    # failures. Once accepted, use the actual submission for both ID and time.
+    execution = event.get("result")
+    if not (
+        isinstance(execution, dict)
+        and execution.get("submission_status") == "accepted"
+        and execution.get("attempt") == attempt
+    ):
+        execution = event
+    exec_id = _execution_id(execution)
     failure_reason = _failure_reason(event)
-    generated_at_source = _parse_submitted_at(event, execution_started_at)
+    generated_at_source = _parse_submitted_at(execution, execution_started_at)
     source_plan_run_id: str | None
     if action in {"apply", "destroy"}:
         raw_source_plan_run_id = event.get("source_plan_run_id")

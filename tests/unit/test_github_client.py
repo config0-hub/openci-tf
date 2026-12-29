@@ -96,6 +96,7 @@ def _listed_item(number: int, state: str) -> dict[str, Any]:
         "user": {"id": 5, "login": "alice"},
         "filename": f"{number}.tf",
         "state": state,
+        "commit_id": "a" * 40,
         "submitted_at": f"2026-01-01T00:00:{number:02d}Z",
     }
 
@@ -116,7 +117,7 @@ _LISTINGS = [
         id="changed-files",
     ),
     pytest.param(
-        lambda client: client.pr_has_approved_review("org/repo", 7),
+        lambda client: client.pr_has_approved_review("org/repo", 7, "a" * 40),
         False,
         True,
         id="reviews",

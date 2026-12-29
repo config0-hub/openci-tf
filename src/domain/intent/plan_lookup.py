@@ -21,6 +21,7 @@ from src.domain.engine.artifact_limits import (
     MAX_BINARY_PLAN_BYTES,
     MAX_MANIFEST_BYTES,
     MAX_PLAN_METADATA_BYTES,
+    MAX_RAW_ARTIFACT_BYTES,
 )
 from src.domain.engine.artifact_paths import pointer_type_for_action
 from src.domain.engine.artifact_paths import (
@@ -32,6 +33,7 @@ from src.domain.engine.artifact_paths import (
 from src.domain.engine.checks import MAX_CHECKS_JSON_BYTES, blocks_mutation, parse_plan_checks
 from src.domain.engine.outer_execution_id import parse_outer_run_epoch
 from src.domain.engine.plan_artifacts import validate_plan_artifact_metadata
+from src.domain.intent.models import FolderPlanPin
 from src.platform.aws.s3 import get_bounded_json, get_object_bytes, list_execution_prefixes
 from src.platform.aws.run_registry import get_folder_record, get_run, list_runs_for_repo
 
@@ -79,18 +81,6 @@ def _plan_action_for_mutation(action: str) -> str:
     if action == "destroy":
         return "plan_destroy"
     raise ValueError(f"unsupported mutation action: {action}")
-
-
-def pinned_plan_has_rules(
-    *, repo_name: str, pr_number: int, run_id: str, folder: str, mutation_action: str,
-) -> bool:
-    """Check for removed rules on the pinned run, independent of the current PR pointer."""
-    key = manifest_key(
-        repo_name, run_id, folder, pr_number=pr_number,
-        pointer_type=pointer_type_for_action(_plan_action_for_mutation(mutation_action)),
-    )
-    manifest = get_bounded_json(os.environ["TMP_BUCKET_NAME"], key, MAX_MANIFEST_BYTES)
-    return manifest is not None and "rules_tree" in manifest
 
 
 def _plan_artifact_name(action: str) -> str:
@@ -216,33 +206,10 @@ def validate_checked_plan(
     return not _newer_plan_committed(manifest, checked_plans)
 
 
-def _folder_plan_sha256(
-    run_id: str,
-    folder: str,
-    artifact_name: str,
-    *,
-    required_plan_action: str,
-    commit_hash: str,
-    account_id: str,
-    expected_tf_runtime: str,
-    repo_name: str,
-    pr_number: int | None = None,
-    checked_plans: CheckedPlans | None = None,
-    read_run: Callable[[str], dict[str, Any] | None] | None = None,
-) -> str | None:
-    record = get_folder_record(run_id, folder)
-    if not record or record.get("status") != "succeeded":
-        return None
-    manifest_sha256 = record.get("manifest_sha256")
-    if not isinstance(manifest_sha256, str):
-        return None
-    tmp_bucket = os.environ.get("TMP_BUCKET_NAME", "")
-    if not tmp_bucket:
-        return None
-    run = (read_run or get_run)(run_id)
-    if not run:
-        return None
-    resolved_repo = repo_name or str(run.get("repo_name") or "")
+def _bound_plan_manifest(
+    *, tmp_bucket: str, resolved_repo: str, run_id: str, folder: str, pr_number: int | None,
+    required_plan_action: str, commit_hash: str, account_id: str, manifest_sha256: str,
+) -> dict[str, Any] | None:
     key = manifest_key(
         resolved_repo, run_id, folder, pr_number=pr_number,
         pointer_type=pointer_type_for_action(required_plan_action) if pr_number is not None else None,
@@ -274,6 +241,71 @@ def _folder_plan_sha256(
     except (TypeError, ValueError):
         return None
     if manifest.get("manifest_sha256") != manifest_sha256:
+        return None
+    return manifest
+
+
+def pinned_plan_output(
+    *, pin: FolderPlanPin, repo_name: str, pr_number: int, action: str, commit_hash: str,
+) -> str:
+    """Read only bounded, checksum-matched display text from the exact pinned execution."""
+    bucket = os.environ["TMP_BUCKET_NAME"]
+    row = get_folder_record(pin.source_run_id, pin.folder)
+    if not row or row.get("status") != "succeeded":
+        return ""
+    manifest = _bound_plan_manifest(
+        tmp_bucket=bucket, resolved_repo=repo_name, run_id=pin.source_run_id, folder=pin.folder,
+        pr_number=pr_number, required_plan_action=_plan_action_for_mutation(action),
+        commit_hash=commit_hash, account_id=pin.account_id, manifest_sha256=row.get("manifest_sha256", ""),
+    )
+    if not manifest or _manifest_entry_checksum(manifest, pin.plan_artifact_name) != pin.plan_sha256:
+        return ""
+    entry = _manifest_entry(manifest, "destroy.plan.out" if action == "destroy" else "tf/plan.out")
+    if not entry or manifest["tmp_bucket"] != bucket:
+        return ""
+    key = entry["s3_uri"].removeprefix(f"s3://{bucket}/")
+    try:
+        body = get_object_bytes(bucket, key, MAX_RAW_ARTIFACT_BYTES)
+        if body and len(body) == entry["size"] and hashlib.sha256(body).hexdigest() == entry["checksum"]:
+            return body.decode("utf-8")
+    except ValueError:
+        return ""
+    return ""
+
+
+def _folder_plan_sha256(
+    run_id: str,
+    folder: str,
+    artifact_name: str,
+    *,
+    required_plan_action: str,
+    commit_hash: str,
+    account_id: str,
+    expected_tf_runtime: str,
+    repo_name: str,
+    pr_number: int | None = None,
+    checked_plans: CheckedPlans | None = None,
+    read_run: Callable[[str], dict[str, Any] | None] | None = None,
+) -> str | None:
+    record = get_folder_record(run_id, folder)
+    if not record or record.get("status") != "succeeded":
+        return None
+    manifest_sha256 = record.get("manifest_sha256")
+    if not isinstance(manifest_sha256, str):
+        return None
+    tmp_bucket = os.environ.get("TMP_BUCKET_NAME", "")
+    if not tmp_bucket:
+        return None
+    run = (read_run or get_run)(run_id)
+    if not run:
+        return None
+    resolved_repo = repo_name or str(run.get("repo_name") or "")
+    manifest = _bound_plan_manifest(
+        tmp_bucket=tmp_bucket, resolved_repo=resolved_repo, run_id=run_id, folder=folder,
+        pr_number=pr_number, required_plan_action=required_plan_action, commit_hash=commit_hash,
+        account_id=account_id, manifest_sha256=manifest_sha256,
+    )
+    if manifest is None:
         return None
     checksum = _manifest_entry_checksum(manifest, artifact_name)
     if not checksum:
@@ -431,7 +463,9 @@ def _plan_superseded(
         scanned += max(len(runs), 1)
         for run in runs:
             action = str(run.get("action") or "")
-            if action != required_plan_action and (action not in {"apply", "destroy"} or run.get("status") != "succeeded"):
+            # A later folder can fail after this folder has already changed.
+            # Only the selected folder's mutation result establishes success.
+            if action not in {required_plan_action, "apply", "destroy"}:
                 continue
             if _pr_number(run.get("notification_target")) != pr_number:
                 continue
@@ -475,6 +509,51 @@ def _with_plan_created_at(
     if type(created_at) is not int or created_at <= 0:
         return match
     return {**match, "created_at": created_at}
+
+
+def find_pinned_plan_run(
+    *,
+    source_run_id: str,
+    trigger_id: str,
+    repo_name: str,
+    pr_number: int,
+    folder: str,
+    mutation_action: str,
+    commit_hash: str,
+    account_id: str,
+    expected_tf_runtime: str,
+    checked_plans: CheckedPlans | None,
+) -> PlanLookupResult:
+    """Recheck the exact source. A newer unchecked preview alone does not revoke it."""
+    required_action = _plan_action_for_mutation(mutation_action)
+    artifact = _plan_artifact_name(mutation_action)
+    run = get_run(source_run_id)
+    if (
+        not run or run.get("run_id") != source_run_id
+        or run.get("trigger_id") != trigger_id or run.get("repo_name") != repo_name
+        or run.get("action") != required_action or run.get("commit_hash") != commit_hash
+        or _pr_number(run.get("notification_target")) != pr_number
+    ):
+        return PlanLookupResult(None)
+    checksum = _folder_plan_sha256(
+        source_run_id, folder, artifact, required_plan_action=required_action,
+        commit_hash=commit_hash, account_id=account_id, expected_tf_runtime=expected_tf_runtime,
+        repo_name=repo_name, pr_number=pr_number, checked_plans=checked_plans,
+        read_run=lambda _: run,
+    )
+    if not checksum or _plan_superseded(
+        trigger_id=trigger_id, pr_number=pr_number, folder=folder, plan_run_id=source_run_id,
+        commit_hash=commit_hash, required_plan_action=required_action, checked=checked_plans is not None,
+    ):
+        return PlanLookupResult(None, stale=True)
+    return PlanLookupResult({
+        "run_id": source_run_id,
+        "folder": folder,
+        "plan_sha256": checksum,
+        "plan_artifact_name": artifact,
+        "tf_runtime": expected_tf_runtime,
+        "created_at": run.get("created_at"),
+    })
 
 
 def find_newest_fresh_plan_run(

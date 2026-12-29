@@ -109,7 +109,8 @@ def test_account_alias_loader_contract(get_account_alias: Mock) -> None:
     get_account_alias.return_value = {"account_id": "123456789012", "role_name": "openci-tf-target"}
     assert load_account_alias("prod").account_id == "123456789012"
     get_account_alias.return_value = {"account_id": "123456789012"}
-    assert load_account_alias("prod").role_name == "openci-tf-executor-remote"
+    with pytest.raises(ConfigValidationError, match="role_name"):
+        load_account_alias("prod")
     get_account_alias.side_effect = ValueError("Unknown account alias: 'missing'")
     with pytest.raises(ConfigValidationError, match="Unknown account alias"):
         load_account_alias("missing")
@@ -146,14 +147,14 @@ def test_account_alias_loader_enable_apply_parses_true(get_account_alias: Mock) 
 
 
 @patch("src.domain.accounts.aliases.get_account_alias")
-def test_account_alias_loader_poweruser_role_defaults_when_enable_apply(get_account_alias: Mock) -> None:
+def test_account_alias_loader_does_not_invent_poweruser_when_enabled(get_account_alias: Mock) -> None:
     get_account_alias.return_value = {
         "account_id": "123456789012",
         "role_name": "openci-tf-target",
         "enable_apply": True,
     }
     alias = load_account_alias("prod")
-    assert alias.poweruser_role_name == "openci-tf-executor-poweruser"
+    assert alias.poweruser_role_name is None
     assert alias.enable_apply is True
 
 

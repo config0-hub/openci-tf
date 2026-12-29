@@ -2,13 +2,18 @@
 
 `openci-tf` is a safe-path GitHub PR automation service. Authentication requires a
 collaborator with write or admin permission, a pinned PR head SHA, and a non-fork
-pull request. The command surface is comment-driven: `tf plan <folder-or-csv>`,
-`tf plan --destroy <folder-or-csv>`, `tf plan [--destroy] pipeline <name>`,
-`tf drift pipeline <name>`, `tf report`, `tf apply <folder-or-csv>`,
-`tf apply pipeline <name> [step <n>]`, and `tf destroy <folder-or-csv>`. PR
-open/synchronize events do not start runs; only supported `tf ...` issue
-comments do. Apply and destroy run only through the confirm-token flow in
-APPLY.md; the read lane rejects them.
+pull request. The webhook starts runs only for
+[supported PR comments](GITHUB_WEBHOOK.md#command-set). Opening or
+synchronizing a PR does not start a run.
+
+- `tf plan [--destroy] <folder-or-csv>` previews changes to selected folders.
+  Use `tf plan [--destroy] pipeline <name>` for a pipeline.
+  `tf drift pipeline <name>` checks a pipeline. `tf report` covers all folders.
+- `tf apply <folder-or-csv>` and `tf destroy <folder>` request an intent.
+  For pipelines, use `tf apply pipeline <name> [step <n>]` or
+  `tf destroy pipeline <name> [step <n>]`.
+- Only `tf apply confirm <token>` or `tf destroy confirm <token>` can start
+  the matching mutation. See [Apply and destroy](APPLY.md) for the checks.
 
 Every `tf` comment is first written to one durable audit comment per PR
 (marker `comment_object_id: <repo>:::pr-<n>::commands-run`, `accepted` or
@@ -28,8 +33,38 @@ comments. Each webhook invocation derives a unique `run_id` from GitHub delivery
 or comment identity so synchronize replays and distinct comments never reuse S3
 execution keys. `PollDone` rejects done markers that predate engine submission.
 
-The inner run-folder state machine performs PrepareAndSubmit, PollDone, and Collect, with one credential-expiry
-retry using a fresh immutable execution id.
+The inner run-folder state machine prepares and submits a job, polls its done
+marker and collects the result. A folder can retry once with a fresh execution
+ID if credentials expire before dispatch or the service rejects the first
+request for expired credentials. The retry role reads the run registry's
+`run#` partition for metadata and records attempt zero before attempt one.
+The plan pin and absolute deadline stay unchanged.
+
+Resolution acquires the folder lock once under the attempt-zero execution ID.
+After a retry, both PR and registry-only rendering release that original holder
+with a conditional delete. The result and failure evidence identify attempt
+one. After acceptance, use that attempt's submission time and done marker for
+recovery. A late cleanup cannot release a subsequent run's lock.
+
+Read jobs also get that single retry after a terminal credential failure.
+The SDK sends each init invocation once. If Lambda explicitly rejects a read
+invocation with HTTP 429 `TooManyRequestsException` before the handler runs,
+the caller can repeat it after 1, 2 and 4 seconds. Each send checks the same
+absolute deadline and reuses the package, trigger ID and done marker. The
+submission time belongs to the accepted request. A timeout, lost response,
+5xx or handler error stops submission.
+
+If the marker reader loses its connection or its credentials expire, all
+lanes keep polling the original execution until the existing deadline.
+A failed apply or destroy can already have changed resources. Neither a lost
+acknowledgement nor expiry text in a failed step starts a new mutation. If the
+outcome is uncertain, check the original engine execution, marker and target
+state before repeating the change.
+
+Within the existing 256 KiB marker limit, a failed CodeBuild fallback retains
+its failure class and omits the build environment, even when the build itself
+succeeded. For other engine errors over 2,000 characters, the summary retains
+a known timeout or SOPS failure class or reports a generic engine failure.
 
 Step Functions caps serialized state at 262,144 bytes. The outer post-Map soft
 budget stays at 261,000 bytes, leaving 1,144 bytes of hard-limit headroom. A
@@ -56,12 +91,12 @@ object, checksum sidecar, and bounded metadata sidecar use the bucket's existing
 SSE-KMS encryption and the `plans/` lifecycle rule expires them after two days.
 The renderer reads only the small metadata sidecar to show the controlled S3
 pointer, expiry, and checksum. It never fetches the binary plan through the text
-artifact reader or emits a presigned/public download URL. After expiry, an
-operator must create a new plan before any later human-controlled apply outside
-openci-tf; openci-tf itself still cannot apply.
+artifact reader or emits a presigned/public download URL. If the plan expires,
+create a fresh plan before requesting apply or destroy.
 
 Private Terraform module credentials use hub SSM dotenv parameters documented in
 PRIVATE_MODULE_AUTH.md.
 
 Settings store `repo` and `account` row types under `pk`/`sk`; locks use their own
-TTL-backed table. See INSTALL.md and OPERATIONS.md for the canonical `just` recipes.
+TTL-backed table. See [Installation](INSTALL.md) and the [justfile](../justfile)
+for operator commands.

@@ -8,7 +8,9 @@ from dataclasses import dataclass
 from typing import Any
 
 from src.core.logging import get_logger
+from src.domain.engine.execution_id import compose_execution_id
 from src.platform.aws.run_registry import put_folder_attempt
+from src.platform.aws.run_registry.step_index import registry_step_index_from_state
 from src.services.run_folder import write_failure_manifest
 
 logger = get_logger(__name__)
@@ -50,9 +52,12 @@ class CredentialRetry:
 
     def resubmit_state(self) -> dict[str, Any]:
         state = deepcopy(self.state)
-        for transient in ("result", "probe", "error", "retry_manifest"):
+        for transient in ("result", "probe", "error", "retry_manifest", "exec_id"):
             state.pop(transient, None)
         state["attempt"] = self.attempt + 1
+        state["execution_id"] = compose_execution_id(
+            state["run_id"], state["folder"], state["attempt"]
+        )
         # Preserve deterministic evidence time if the resubmitted Prepare task itself
         # encounters credential expiry before it can produce a result envelope.
         state["submitted_at"] = self.submitted_at
@@ -100,6 +105,8 @@ def _validate_retry_state(state: dict[str, Any], attempt: int) -> None:
         raise ValueError(f"credential retry missing required fields: {', '.join(missing)}")
     action = state["action"]
     if action in {"apply", "destroy"}:
+        if "result" in state or "probe" in state:
+            raise ValueError("cannot retry a submitted mutation")
         source_plan_run_id = state.get("source_plan_run_id")
         if not isinstance(source_plan_run_id, str) or not source_plan_run_id:
             raise ValueError("mutation credential retry requires source_plan_run_id")
@@ -123,6 +130,7 @@ def handler(event: dict[str, Any], _context: object) -> dict[str, Any]:
         account_id=str(retry.state["account_id"]),
         execution_id=failure.exec_id,
         attempt=retry.attempt,
+        step_index=registry_step_index_from_state(retry.state.get("step_index")),
         status="failed",
         manifest_s3_uri=None,
         manifest_sha256=None,

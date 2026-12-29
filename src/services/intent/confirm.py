@@ -9,7 +9,8 @@ from typing import Any
 
 from src.domain.intent.gates import evaluate_confirm_gates
 from src.domain.intent.models import IntentGateFailure
-from src.domain.intent.plan_lookup import find_newest_fresh_plan_run, load_checked_plans, pinned_plan_has_rules
+from src.domain.intent.plan_lookup import load_checked_plans
+from src.services.intent import create
 from src.platform.git.clone import resolve_rules
 from src.platform.github.client import GitHubClient
 from src.platform.aws.intent_registry import IntentTokenConflictError, IntentTokenNotReadyError
@@ -50,31 +51,25 @@ def confirm_intent(
         return failures, None
     if not record.folder_pins or tuple(pin.folder for pin in record.folder_pins) != record.folders:
         return [IntentGateFailure("Missing pinned plans. Run a fresh plan.")], None
-    github_token, _client = github(settings["ssm_openci_tf_github_token"])
     try:
-        _, tree = resolve_rules(settings["git_url"], repo_name=repo_name, token=github_token)
+        current = create.get_repo_settings(trigger_id, with_webhook_secret=False)
+        if current.repo_name != repo_name or current.git_url != settings["git_url"]:
+            return [IntentGateFailure("Repository registration changed. Run a fresh plan.")], None
+        github_token, client = github(current.ssm_openci_tf_github_token)
+        _, tree = resolve_rules(current.git_url, repo_name=repo_name, token=github_token)
         checked_plans = load_checked_plans(
             trigger_id=trigger_id, repo_name=repo_name, pr_number=pr_number, rules_tree=tree,
         )
+        failure, validated = create.check_intent(
+            action=action, settings=current, token=github_token, approval_client=client,
+            checked_plans=checked_plans, folders=list(record.folders), pipeline_name=record.pipeline,
+            checkpoint_index=record.step_index, pr_number=pr_number, commit_hash=record.commit_hash,
+            confirming=record,
+        )
     except (ValueError, RuntimeError, TimeoutExpired):
         return [IntentGateFailure("Could not verify the current repository rules or plan history. Run a fresh plan.")], None
-    for pin in record.folder_pins:
-        if checked_plans is None:
-            if pinned_plan_has_rules(
-                repo_name=repo_name, pr_number=pr_number, run_id=pin.source_run_id,
-                folder=pin.folder, mutation_action=action,
-            ):
-                return [IntentGateFailure("Pinned plan is no longer valid. Run a fresh plan.", folder=pin.folder)], None
-            continue
-        lookup = find_newest_fresh_plan_run(
-            trigger_id=trigger_id, repo_name=repo_name, pr_number=pr_number, folder=pin.folder,
-            mutation_action=action, commit_hash=commit_hash, account_id=pin.account_id,
-            expected_tf_runtime=pin.tf_runtime, checked_plans=checked_plans,
-        )
-        match = lookup.match
-        if (not match or match["run_id"] != pin.source_run_id or match["plan_sha256"] != pin.plan_sha256
-                or match["plan_artifact_name"] != pin.plan_artifact_name):
-            return [IntentGateFailure("Pinned plan is no longer valid. Run a fresh plan.", folder=pin.folder)], None
+    if failure or validated is None:
+        return [failure or IntentGateFailure("intent gate failed")], None
     try:
         confirmed = mark_intent_used(token, trigger_id=trigger_id, pr_number=pr_number)
     except (IntentTokenConflictError, IntentTokenNotReadyError) as error:

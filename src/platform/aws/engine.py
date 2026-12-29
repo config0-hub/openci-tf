@@ -12,6 +12,7 @@ import uuid
 from functools import lru_cache
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from src.core.aws_ids import is_valid_codebuild_build_id
@@ -20,6 +21,8 @@ from src.core.errors import EngineAckError
 # Contract source: aws-execution-engine/aws_exe_sys/init_job/dispatcher.py at 78c2fcd
 _CODEBUILD_TIMEOUT_MARGIN_MINUTES = 3
 _SFN_TIMEOUT_MARGIN_SECONDS = 300 + 300
+# A lost synchronous response can follow a successful, non-idempotent dispatch.
+_INIT_CONFIG = Config(retries={"total_max_attempts": 1})
 _CODEBUILD_PAYLOAD_FIELDS = (
     "trigger_id",
     "s3_package_uri",
@@ -37,7 +40,7 @@ _CODEBUILD_PAYLOAD_FIELDS = (
 
 @lru_cache(maxsize=1)
 def _lambda_client():
-    return boto3.client("lambda")
+    return boto3.client("lambda", config=_INIT_CONFIG)
 
 
 @lru_cache(maxsize=1)
@@ -60,10 +63,17 @@ def wake_waiting_task(task_token: str) -> None:
 
 
 def invoke_init_job(function_name: str, payload: dict) -> dict:
-    response = _lambda_client().invoke(FunctionName=function_name, InvocationType="RequestResponse", Payload=json.dumps(payload).encode())
-    raw = response["Payload"].read()
+    response = _lambda_client().invoke(
+        FunctionName=function_name, InvocationType="RequestResponse", Payload=json.dumps(payload).encode()
+    )
+    # After Invoke returned, neither a handler error nor a lost response body
+    # can establish that Lambda rejected the request before dispatch.
+    if response.get("FunctionError"):
+        raise EngineAckError("engine init handler failed")
     try:
-        ack = json.loads(raw)
+        ack = json.loads(response["Payload"].read())
+    except ClientError:
+        raise EngineAckError("engine acknowledgement unavailable") from None
     except (TypeError, ValueError) as error:
         raise EngineAckError("malformed engine acknowledgement") from error
     if not isinstance(ack, dict) or ack.get("status") != "ok" or not ack.get("trigger_id"):

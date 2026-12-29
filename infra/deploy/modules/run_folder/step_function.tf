@@ -47,6 +47,9 @@ resource "aws_sfn_state_machine" "this" {
               And = [
                 { Variable = "$.error.Error", IsPresent = true },
                 { Variable = "$.error.Error", StringEquals = "CredentialExpiredError" },
+                # Only preparation can restart a mutation. Polling always has a result.
+                { Variable = "$.result", IsPresent = false },
+                { Variable = "$.probe", IsPresent = false },
                 { Variable = "$.attempt", IsPresent = true },
                 { Variable = "$.attempt", NumericLessThan = 1 },
               ]
@@ -78,6 +81,8 @@ resource "aws_sfn_state_machine" "this" {
             },
             {
               And = [
+                { Variable = "$.probe.probe_status", IsPresent = true },
+                { Variable = "$.probe.probe_status", StringEquals = "terminal" },
                 { Variable = "$.probe.succeeded", IsPresent = true },
                 { Variable = "$.probe.succeeded", BooleanEquals = false },
                 { Variable = "$.probe.credential_expired", IsPresent = true },
@@ -85,7 +90,8 @@ resource "aws_sfn_state_machine" "this" {
                 { Variable = "$.probe.attempt", IsPresent = true },
                 { Variable = "$.probe.attempt", NumericLessThan = 1 },
               ]
-              Next = "BookkeepCredentialRetry"
+              # A failed step can report expiry after making changes.
+              Next = local.mutation_lane ? "CollectMutation" : "BookkeepCredentialRetry"
             },
             {
               And = [

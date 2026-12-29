@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -11,11 +12,12 @@ import pytest
 from src.domain.command.grammar import ParseError, parse_command
 from src.domain.config.pipeline import Pipeline, Step, checkpoint_count, flatten_pipeline_folders
 from src.domain.formatters.artifacts import pipeline_mutation_aggregate_comment
-from src.domain.intent.gates import evaluate_intent_gates
 from src.domain.intent.models import IntentGateFailure, IntentRecord
 from src.domain.intent.plan_lookup import PlanLookupResult
 from src.platform.github.client import GitHubClient
+from src.services.intent.confirm import confirm_intent
 from src.services.intent.create import create_intent
+from src.services.render.handler import _pipeline_mutation_footer
 
 
 @pytest.fixture(autouse=True)
@@ -153,54 +155,102 @@ def test_apply_pipeline_intent_scopes_to_single_folder_checkpoint(monkeypatch):
     assert stored[0].step_count == 4
 
 
-def test_later_checkpoint_rejects_plan_before_prior_mutation(monkeypatch):
+@pytest.mark.parametrize("action,folder", [("apply", "infra/rds"), ("destroy", "infra/ec2")])
+def test_later_checkpoint_requires_the_printed_replan(monkeypatch, action, folder):
     from src.core.models import FolderConfig, MutationVerbConfig
 
-    folder = "infra/rds"
+    pipeline = _parallel_pipeline()
+    event = {"webhook_info": {
+        "pipeline": pipeline.name, "pipeline_step_index": 1, "pipeline_step_count": 4,
+    }}
+    footer = _pipeline_mutation_footer(event, action, [{"status": "succeeded", "succeeded": True}], [])
+    plan, step = footer.split("`")[1::2]
+    preview, request = parse_command(plan), parse_command(step)
+    assert preview.effective_action == ("plan_destroy" if action == "destroy" else "plan")
+    assert preview.pipeline == request.pipeline == pipeline.name
+    assert request.action == action and request.pipeline_step == 2
+
     configs = {
-        folder: FolderConfig(
-            account_alias="target", apply=MutationVerbConfig(allow=True)
-        )
+        name: FolderConfig(account_alias="target", **{action: MutationVerbConfig(allow=True)})
+        for name in flatten_pipeline_folders(pipeline)
     }
+    monkeypatch.setattr("src.services.intent.create.get_repo_settings", lambda *a, **kw: _intent_gate_settings())
+    monkeypatch.setattr("src.services.intent.create._pipeline_for_intent", lambda **kw: (pipeline, configs, "c" * 64))
+    monkeypatch.setattr("src.services.intent.create.find_latest_successful_pipeline_checkpoint", lambda **kw: {
+        "pipeline_sha256": "c" * 64, "run_id": "prior.run", "pipeline_checkpoint_completed_at": 100,
+    })
+    monkeypatch.setattr("src.domain.accounts.aliases.get_account_alias", lambda alias: {
+        "account_id": "123456789012", "enable_apply": True, "external_id": "openci-tf-0123456789abcdef",
+        "role_name": "openci-tf-executor-readonly", "poweruser_role_name": "openci-tf-executor-poweruser",
+    })
+    stored = []
+    monkeypatch.setattr("src.services.intent.create.put_intent", stored.append)
+    times = dict.fromkeys(configs, 99)
+    reads = []
 
-    def fake_lookup(**kwargs):
-        return PlanLookupResult(
-            match={
-                "run_id": "1787688123671.7e34ddd6",
-                "folder": folder,
-                "plan_sha256": "a" * 64,
-                "plan_artifact_name": "plan.tfplan",
-                "tf_runtime": "terraform",
-                "created_at": 1_600_000_000,
-            }
-        )
+    def fake_lookup(*, folder, **kwargs):
+        reads.append(folder)
+        run_id = "racing-plan" if reads.count(folder) > 1 else f"plan-{times[folder]}"
+        return PlanLookupResult(match={
+            "run_id": run_id, "folder": folder, "plan_sha256": "a" * 64,
+            "plan_artifact_name": "plan.tfplan" if action == "apply" else "destroy.plan.tfplan",
+            "tf_runtime": "terraform", "created_at": times[folder],
+        })
 
-    monkeypatch.setattr(
-        "src.domain.intent.gates.load_account_alias",
-        lambda alias: SimpleNamespace(
-            account_id="123456789012",
-            enable_apply=True,
-        ),
-    )
     monkeypatch.setattr("src.domain.intent.gates.find_newest_fresh_plan_run", fake_lookup)
 
-    result = evaluate_intent_gates(
-        action="apply",
-        folders=[folder],
-        folder_configs=configs,
-        settings=SimpleNamespace(
-            trigger_id="t",
-            repo_name="org/repo",
-            require_approval=False,
-        ),
-        pr_number=1,
-        commit_hash="a" * 40,
-        prior_checkpoint_completed_at=1_700_000_000,
-    )
+    def next_intent():
+        reads.clear()
+        return create_intent(
+            action=request.action, pipeline=request.pipeline, pipeline_step=request.pipeline_step,
+            folders=[], trigger_id="t", pr_number=1, commit_hash="a" * 40, github=_github,
+        )
 
-    assert not result.ok
-    assert result.failures
-    assert "fresh plan" in result.failures[0].message
+    failure, record = next_intent()
+    assert record is None and "predates" in failure.message and plan in failure.message
+    times[folder] = 101
+    failure, record = next_intent()
+    assert record is None and "different source" in failure.message and plan in failure.message
+    assert not stored
+    times.update(dict.fromkeys(configs, 102))
+    failure, record = next_intent()
+    assert failure is None and record["folders"] == [folder]
+    assert stored[0].source_run_id == "plan-102"
+    assert [pin.source_run_id for pin in stored[0].folder_pins] == ["plan-102"]
+    assert reads == list(flatten_pipeline_folders(pipeline, reverse=action == "destroy"))[1:]
+
+    # Losing evidence for even the last remaining folder blocks this checkpoint.
+    ready = replace(stored[0], requested_comment_id=1, requested_comment_body=step, intent_comment_id=2)
+    monkeypatch.setattr("src.services.intent.confirm.get_intent", lambda token: ready)
+    monkeypatch.setattr("src.services.intent.confirm.resolve_rules", lambda *a, **kw: (None, None))
+    consumed = []
+    monkeypatch.setattr("src.services.intent.confirm.mark_intent_used",
+                        lambda token, **kw: consumed.append(token) or ready)
+    required = reads.copy()
+    missing = required[-1]
+
+    def recheck(*, folder, source_run_id, **kwargs):
+        assert source_run_id == "plan-102"
+        if folder == missing:
+            return PlanLookupResult(None)
+        return fake_lookup(folder=folder)
+
+    monkeypatch.setattr("src.domain.intent.gates.find_pinned_plan_run", recheck)
+
+    def confirm():
+        reads.clear()
+        return confirm_intent(
+            action=action, trigger_id="t", pr_number=1, commit_hash=ready.commit_hash,
+            token=ready.token, github=_github, repo_name="org/repo",
+            settings={"git_url": "https://github.com/org/repo"},
+        )
+
+    failures, confirmed = confirm()
+    assert confirmed is None and failures[0].folder == missing and not consumed
+    missing = None
+    failures, confirmed = confirm()
+    assert not failures and confirmed["folders"] == [folder]
+    assert reads == required and consumed == [ready.token]
 
 
 def test_destroy_pipeline_intent_uses_reverse_checkpoint_order(monkeypatch):
@@ -257,7 +307,7 @@ def test_destroy_pipeline_intent_uses_reverse_checkpoint_order(monkeypatch):
     assert record["folders"] == ["infra/db"]
     assert calls == []
     assert listings == ["openci-tf/org/repo/pr-1/executions/"]
-    assert lookups[0] is lookups[1] and lookups[0].rules_tree == "c" * 40
+    assert len(lookups) == 1 and lookups[0].rules_tree == "c" * 40
 
 
 def test_aggregate_comment_is_bounded_balanced_and_redacts_tokens():
@@ -557,6 +607,58 @@ def test_pipeline_mutation_aggregate_handler_counts_add_up_over_checkpoints(monk
     )
     assert "**2 checkpoints** · **2 succeeded** · **0 failed**" in body
     assert "pending" not in body.split("**2 succeeded** · **0 failed**", 1)[1].split("\n", 1)[0]
+
+
+@pytest.mark.parametrize("action,flag", [("apply", ""), ("destroy", " --destroy")])
+@pytest.mark.parametrize("last_lines,value", [(170, "t3.micro"), (300, "t3.micro"), (100, "東京リージョン")])
+def test_large_checkpoint_post_keeps_commands_and_metadata(monkeypatch, action, flag, last_lines, value):
+    from src.platform.aws.run_registry import pipeline_aggregate
+    from src.services.render import handler as render
+
+    _stub_pipeline_mutation_render(monkeypatch)
+    state = {}
+    posted = []
+    monkeypatch.setattr(pipeline_aggregate, "get_pipeline_aggregate_state", lambda **kw: state)
+    monkeypatch.setattr(pipeline_aggregate, "save_pipeline_aggregate_state", lambda **kw: state.update(kw))
+
+    class Client:
+        def create_comment(self, repo, pr, body):
+            assert not posted
+            posted.append(body)
+            return 9001
+
+        def update_comment(self, repo, comment_id, body):
+            assert comment_id == 9001
+            posted.append(body)
+
+    monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
+    artifacts = {}
+    monkeypatch.setattr(render, "list_text_prefix", lambda *args: artifacts)
+    for step in range(1, 8):
+        event = _pipeline_mutation_render_event(step_index=step, step_count=10, folder=f"infra/f{step}")
+        event["action"] = action
+        event["requested_comment_body"] = f"tf {action} pipeline data/primary step {step}"
+        event["outcomes"][0]["source_plan_run_id"] = "1786000000000.abc12345"
+        lines = last_lines if step == 7 else 300
+        artifacts["plan-show.out"] = f'      + instance_type = "{value}"\n' * lines
+        render.handler(event, None)
+
+    assert len(posted) == 7
+    body = posted[-1]
+    plan = f"`tf plan{flag} pipeline data/primary`"
+    request = f"`tf {action} pipeline data/primary step 8`"
+    assert f"**Requested command:** `tf {action} pipeline data/primary step 7`" in body
+    assert "| 1/10 | `infra/f1` |" in body and "<summary>Step 7/10" in body
+    assert "Comment truncated for GitHub size limits" in body
+    assert len(state["checkpoint_rows"]) == 7
+    assert plan in body and request in body
+    assert body.index(plan) < body.index(request) < body.index("<summary>Metadata</summary>")
+    assert f"- Run ID: `{event['run_id']}`" in body
+    assert "- Source plan run ID: `1786000000000.abc12345`" in body
+    assert body.endswith(f"comment_object_id: org/repo:::pr-22::{action}:all")
+    assert body.count("<details>") == body.count("</details>")
+    assert body.count("```") % 2 == 0
+    assert len(body) <= 60_000 and len(body.encode()) <= 65_536
 
 
 def test_pipeline_mutation_render_deletes_plan_preview_placeholder(monkeypatch):

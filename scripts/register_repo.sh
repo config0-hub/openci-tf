@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Register a repository in the openci-tf-settings DynamoDB table.
+# Register a repository in the project settings table.
 #
 # Usage:
 #   ./register_repo.sh \
@@ -10,6 +10,7 @@
 #     --webhook-secret-ssm <ssm_path> \
 #     --github-token-ssm <ssm_path> \
 #     --upstream-urls-json <json_object> \
+#     [--require-approval] \
 #     [--github-capability-pr-number <existing_pr>] \
 #     [--github-capability-collaborator <github_user>] \
 #     [--region <aws_region>] \
@@ -17,8 +18,8 @@
 
 set -euo pipefail
 
-REGION="us-east-1"
-TABLE="openci-tf-settings"
+REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}"
+TABLE="${OPENCI_TF_PROJECT:-openci-tf}-settings"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -103,6 +104,20 @@ if ! aws ssm get-parameter \
     | python3 -m src.platform.github.capability_verifier "${verifier_args[@]}"; then
   echo "Error: GitHub control token capability verification failed; repository was not registered" >&2
   exit 1
+fi
+
+# Omitting --require-approval must not clear an existing review requirement.
+if [[ "${REQUIRE_APPROVAL:-false}" != true ]]; then
+  key="$(jq -nc --arg sk "$TRIGGER_ID" '{pk: {S: "repo"}, sk: {S: $sk}}')"
+  REQUIRE_APPROVAL="$(aws dynamodb get-item \
+    --region "$REGION" \
+    --table-name "$TABLE" \
+    --key "$key" \
+    --consistent-read \
+    --projection-expression 'repo_name, require_approval' \
+    --output json | jq --arg repo "$REPO_NAME" '
+      ((.Item.repo_name.S // "") | ascii_downcase) == ($repo | ascii_downcase)
+      and .Item.require_approval.BOOL == true')"
 fi
 
 item_json="$(jq -n \

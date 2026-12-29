@@ -110,7 +110,7 @@ def test_placeholder_render_failure_routes_to_read_step_gate_or_mutation_map():
     assert route_after_placeholder_failure("plan") == "NextStep"
 
 
-def test_both_credential_retry_branches_preserve_mutation_pins():
+def test_only_preparation_expiry_can_retry_with_mutation_pins():
     base = {
         "run_id": "r" * 32,
         "folder": "infra/vpc",
@@ -135,28 +135,17 @@ def test_both_credential_retry_branches_preserve_mutation_pins():
         "result": {"attempt": 0, "exec_id": "run.infra.0", "submitted_at": 1.0},
         "attempt": 0,
     }
-    from_probe = persist_retry_attempt.CredentialRetry.from_event(
-        {
-            "event": {
-                **base,
-                "probe": {
-                    "attempt": 0,
-                    "exec_id": "run.infra.0",
-                    "submitted_at": 1.0,
-                },
-            }
-        }
-    ).resubmit_state()
-    from_catch = persist_retry_attempt.CredentialRetry.from_event(
+    with pytest.raises(ValueError, match="submitted mutation"):
+        persist_retry_attempt.CredentialRetry.from_event({"event": {**base, "probe": base["result"]}})
+    retried = persist_retry_attempt.CredentialRetry.from_event(
         {
             "event": {key: value for key, value in base.items() if key != "result"},
             "execution_started_at": "2026-01-01T00:00:00Z",
         }
     ).resubmit_state()
-    for retried in (from_probe, from_catch):
-        assert retried["folder_pin"]["source_run_id"] == "plan-run"
-        assert retried["source_plan_run_id"] == "plan-run"
-        assert retried["attempt"] == 1
+    assert retried["folder_pin"]["source_run_id"] == "plan-run"
+    assert retried["source_plan_run_id"] == "plan-run"
+    assert retried["attempt"] == 1
 
 
 def test_safe_collect_lane_omits_source_plan_run_id():

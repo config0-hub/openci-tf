@@ -182,3 +182,42 @@ def test_webhook_invalid_tf_syntax_gets_audit_not_refusal(monkeypatch, command):
     assert any("## openci-tf commands" in text for text, _ in posted)
     assert not any("refused" in text for text, _ in posted)
     assert 42 in deleted
+
+
+@pytest.mark.parametrize("command,reason", [
+    ("tf destroy a,b", "multi-folder destroy is not supported; use tf destroy pipeline <name>"),
+    ("tf plan --destroy infra/a, infra/b", "expected: tf plan --destroy <folder-or-csv>"),
+    ("tf plan --destroy all", "use explicit folder CSV targets such as tf plan --destroy infra/a,infra/b"),
+    ("tf plan --destroy", "tf plan --destroy requires a folder target"),
+    ("tf plan --destroy infra/a,", "expected: tf plan --destroy <folder-or-csv>"),
+    ("tf plan --destroy pipeline", "expected: tf plan --destroy pipeline <name>"),
+    ("tf report pipeline data", "report is not supported for pipelines"),
+    ("tf apply pipeline data step 0", "pipeline step must be an integer >= 1"),
+    ("tf drift infra/vpc", "tf drift is only supported as tf drift pipeline <name>"),
+    ("tf apply confirm private-input", "confirm token must be 6-8 lowercase hex characters"),
+    ("tf plan pipeline @private-input", "invalid pipeline name"),
+    ("tf @private-input", "unknown verb"),
+])
+def test_transient_help_explains_syntax_without_echoing_input(monkeypatch, command, reason):
+    posted, deleted = _wire_webhook(monkeypatch)
+    response = webhook.handler(_event(command), None)
+    assert json.loads(response["body"])["reason"] == "invalid_command"
+    (audit, _), (help_body, _) = posted
+    assert "| not supported |" in audit
+    assert reason in help_body.splitlines()[2]
+    assert "private-input" not in help_body
+    assert "tf destroy <folder-or-csv>" not in help_body
+    assert help_body.endswith(f"<!-- openci-tf:transient-help delivery:{_GUID_A} -->")
+    assert deleted == [9002, 42]
+
+
+def test_unclassified_parse_error_stays_private(monkeypatch):
+    posted, _ = _wire_webhook(monkeypatch)
+
+    def fail(_info):
+        raise webhook.ParseError("private detail")
+
+    monkeypatch.setattr(webhook, "_parse_issue_comment", fail)
+    webhook.handler(_event("tf plan infra/vpc"), None)
+    assert "command not accepted" in posted[-1][0]
+    assert "private detail" not in posted[-1][0]

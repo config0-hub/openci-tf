@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
+from botocore.exceptions import ClientError, ReadTimeoutError
 
-from src.services.run_folder import persist_retry_attempt, write_failure_manifest
+from src.services.run_folder import persist_retry_attempt, poll_done, write_failure_manifest
 from tests.helpers.rendered_run_folder_asl import load_rendered_run_folder_definition
 
 
@@ -227,15 +230,15 @@ def test_mutation_bookkeeping_preserves_plan_pin(action: str) -> None:
     assert resubmit["folder_pin"]["plan_sha256"] == "b" * 64
 
 
-def _route_selected(state: dict[str, Any]) -> str:
-    route = load_rendered_run_folder_definition("read")["States"]["RouteProbeOutcome"]
+def _route_selected(state: dict[str, Any], lane: str = "read") -> str:
+    route = load_rendered_run_folder_definition(lane)["States"]["RouteProbeOutcome"]
     for rule in route["Choices"]:
         if _matches_choice_rule(rule, state):
             return rule["Next"]
     return route["Default"]
 
 
-def test_mid_loop_credential_expiry_retries_despite_stale_pending_probe() -> None:
+def test_caught_expiry_cannot_restart_a_pending_probe() -> None:
     """A freshly caught CredentialExpiredError must outrank a stale pending probe."""
     state = {
         **_state(attempt=0),
@@ -243,14 +246,10 @@ def test_mid_loop_credential_expiry_retries_despite_stale_pending_probe() -> Non
         "probe": {"probe_status": "pending", "exec_id": "e" * 32, "attempt": 0},
         "error": {"Error": "CredentialExpiredError", "Cause": "expired mid poll"},
     }
-    assert _route_selected(state) == "BookkeepCredentialRetry"
+    assert _route_selected(state) == "WriteFailureManifest"
 
 
 def test_stale_error_cannot_resubmit_a_completed_probe() -> None:
-    """Error rules consume the error immediately, so a complete probe can never
-    coexist with a live caught error; if it somehow did, the error path (which
-    terminates or books exactly one retry) must still win over resubmission of
-    completed work being misread as complete-collect."""
     state = {
         **_state(attempt=0),
         "attempt": 0,
@@ -262,9 +261,7 @@ def test_stale_error_cannot_resubmit_a_completed_probe() -> None:
         },
         "error": {"Error": "CredentialExpiredError", "Cause": "stale"},
     }
-    # error-first ordering: the caught error is handled (bookkeeping strips it)
-    # before any probe_status rule can be evaluated on the same state.
-    assert _route_selected(state) == "BookkeepCredentialRetry"
+    assert _route_selected(state) == "WriteFailureManifest"
 
 
 def test_exhausted_mid_loop_expiry_terminates_instead_of_polling_forever() -> None:
@@ -289,3 +286,96 @@ def test_error_free_probe_statuses_route_unchanged() -> None:
         state = {**_state(attempt=0), "probe": {"probe_status": status}}
         state.pop("error")
         assert _route_selected(state) == expected, status
+
+
+def _accepted(action: str) -> dict:
+    state = _state(action=action)
+    del state["error"]
+    state["deadline_at"] = "2099-01-01T00:00:00Z"
+    state["result"] = {
+        "exec_id": "run.infra.0", "attempt": 0, "submitted_at": 100,
+        "submission_status": "accepted", "done_baseline_version_id": "old",
+    }
+    return state
+
+
+def _marker(*, failed=False, version="new"):
+    status = "failed" if failed else "succeeded"
+    step = {"step_name": "step-0", "status": status, "duration_seconds": 1,
+            "exit_code": 1 if failed else 0, "output": "ExpiredToken"}
+    return (
+        {"trigger_id": "run.infra.0", "status": status, "steps": [step]},
+        {"last_modified": datetime.fromtimestamp(101, timezone.utc), "version_id": version},
+    )
+
+
+@pytest.mark.parametrize("lane", ["read", "apply", "destroy"])
+@pytest.mark.parametrize("previous_poll", [False, True])
+def test_expired_observer_reconciles_original_marker(monkeypatch, lane, previous_poll):
+    state = _accepted("plan" if lane == "read" else lane)
+    if previous_poll:
+        state["probe"] = {"probe_status": "pending", "attempt": 0, "exec_id": "run.infra.0"}
+    monkeypatch.setenv("DONE_BUCKET_NAME", "done")
+    read = Mock(side_effect=[
+        ClientError({"Error": {"Code": "ExpiredToken"}}, "GetObject"),
+        ReadTimeoutError(endpoint_url="https://example.invalid"),
+        _marker(version="old"), _marker(),
+    ])
+    monkeypatch.setattr(poll_done, "get_bounded_json_with_meta", read)
+    for _ in range(3):
+        state["probe"] = poll_done.handler(state, None)
+        assert _route_selected(state, lane) == "WaitForWake"
+    state["probe"] = poll_done.handler(state, None)
+    assert _route_selected(state, lane) == ("Collect" if lane == "read" else "CollectMutation")
+    assert state["probe"]["succeeded"]
+    assert [c.args[1] for c in read.call_args_list] == ["run.infra.0/done"] * 4
+    state["deadline_at"] = "2000-01-01T00:00:00Z"
+    state["probe"] = poll_done.handler(state, None)
+    assert _route_selected(state, lane) == "WriteFailureManifest"
+    assert read.call_count == 4
+
+
+@pytest.mark.parametrize("lane", ["read", "apply", "destroy"])
+def test_terminal_step_expiry_can_only_repeat_a_read(monkeypatch, lane):
+    state = _accepted("plan" if lane == "read" else lane)
+    monkeypatch.setenv("DONE_BUCKET_NAME", "done")
+    monkeypatch.setattr(poll_done, "get_bounded_json_with_meta", Mock(return_value=_marker(failed=True)))
+    state["probe"] = poll_done.handler(state, None)
+    assert state["probe"]["credential_expired"] and not state["probe"]["succeeded"]
+    if lane == "read":
+        assert _route_selected(state, lane) == "BookkeepCredentialRetry"
+        state["probe"]["attempt"] = 1
+        assert _route_selected(state, lane) == "Collect"
+    else:
+        assert _route_selected(state, lane) == "CollectMutation"
+
+
+@pytest.mark.parametrize("lane", ["apply", "destroy"])
+def test_caught_expiry_after_acceptance_never_resubmits(lane):
+    state = _accepted(lane)
+    state["error"] = {"Error": "CredentialExpiredError"}
+    assert _route_selected(state, lane) != "BookkeepCredentialRetry"
+    with pytest.raises(ValueError, match="submitted mutation"):
+        persist_retry_attempt.CredentialRetry.from_event(state)
+
+
+@pytest.mark.parametrize("lane", ["read", "apply", "destroy"])
+def test_only_first_preparation_expiry_retries(lane):
+    action = "plan" if lane == "read" else lane
+    assert _route_selected(_state(action=action), lane) == "BookkeepCredentialRetry"
+    assert _route_selected(_state(action=action, attempt=1), lane) == "WriteFailureManifest"
+
+
+@pytest.mark.parametrize("lane", ["read", "apply", "destroy"])
+def test_long_codebuild_failure_never_resubmits_or_returns_context(monkeypatch, lane):
+    state = _accepted("plan" if lane == "read" else lane)
+    monkeypatch.setenv("DONE_BUCKET_NAME", "done")
+    marker, meta = _marker(failed=True)
+    context = json.dumps({"Cause": "private ExpiredToken" + "z" * 2500, "Error": "States.Timeout"})
+    marker.update(steps=[], error=f"codebuild_timed_out_without_result: terminal_context={context}")
+    monkeypatch.setattr(poll_done, "get_bounded_json_with_meta", Mock(return_value=(marker, meta)))
+    state["probe"] = poll_done.handler(state, None)
+    assert state["probe"]["probe_status"] == "terminal"
+    assert state["probe"]["error"] == "codebuild_timed_out_without_result"
+    assert "private" not in json.dumps(state["probe"])
+    assert _route_selected(state, lane) == ("Collect" if lane == "read" else "CollectMutation")

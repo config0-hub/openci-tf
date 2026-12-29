@@ -11,6 +11,7 @@ from src.domain.cmd_builder.installers import (
     installers_for_run,
     render_installer,
 )
+from src.domain.cmd_builder.plan_flags import validate_plan_flag
 from src.domain.engine.artifact_paths import artifact_names
 
 _SAFE_VERBS = frozenset({"plan", "report", "drift", "plan_destroy", "apply", "destroy"})
@@ -74,6 +75,9 @@ curl_with_retry() {
 '''.strip()
 
 _RUN_SETUP = """
+# Native CLI arguments can change plan mode, state locking or the pinned input.
+unset "${!TF_CLI_ARGS@}"
+
 # A warm worker can still have another folder's files. Clear them before arming the upload trap.
 if [[ -n "${ARTIFACTS_DIR:-}" && ! "$ARTIFACTS_DIR" -ef /tmp ]]; then
   rm -rf -- "$ARTIFACTS_DIR"
@@ -417,8 +421,8 @@ def _render_plan_like(params: ScriptParams) -> str:
     command = "plan" if params.verb in {"report", "drift"} else params.verb
     plan_enabled = params.verb in {"plan", "report"}
     destroy_plan = params.verb == "plan_destroy"
-    if (plan_enabled or destroy_plan) and any(flag == "-out" or flag.startswith("-out=") for flag in params.extra_flags):
-        raise ValueError("extra_flags may not override the managed plan -out path")
+    for flag in params.extra_flags:
+        validate_plan_flag(flag)
     drift = params.normalize_drift or params.verb == "drift"
     detailed = " -detailed-exitcode" if drift else ""
     flags = " ".join(shlex.quote(flag) for flag in params.extra_flags)

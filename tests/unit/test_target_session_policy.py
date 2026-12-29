@@ -17,12 +17,17 @@ from src.domain.accounts.target_session import (
     target_state_key,
 )
 from src.services.run_folder import prepare_and_submit
-from tests.unit.iam_policy_evaluator import evaluate_inline_policy
+from tests.unit.iam_policy_evaluator import evaluate_inline_policy, is_explicitly_denied
 
 _ACCOUNT_ID = "123456789012"
 _BUCKET = f"arn:aws:s3:::openci-tf-state-{_ACCOUNT_ID}"
 _LONGEST_GITOPS_FOLDER = (
     "terraform/secondary/ap-northeast-1/04-cloudwatch-log-group"
+)
+_SHARED_PATH = (
+    "123456789012/ap-northeast-1/production-multi-account-observability/"
+    "centralized-application-monitoring/cloudwatch-cross-account-subscription/"
+    "12345678-1234-1234-1234-123456789012"
 )
 
 
@@ -196,13 +201,10 @@ def test_folder_a_session_does_not_allow_folder_b_state_or_lock() -> None:
 def test_read_session_has_no_state_object_write_but_locks() -> None:
     _, policy = _policy("plan")
     state_key = "targets/org/repo/infra/folder-a.tfstate"
-    exact_state = _state_object_statement(policy)
-    assert exact_state["Action"] == ["s3:GetObject"]
-    assert not evaluate_inline_policy(
-        policy,
-        action="s3:PutObject",
-        resource=f"{_BUCKET}/{state_key}",
-    )
+    state = f"{_BUCKET}/{state_key}"
+    assert evaluate_inline_policy(policy, action="s3:GetObject", resource=state)
+    for operation in ("s3:PutObject", "s3:DeleteObject"):
+        assert not evaluate_inline_policy(policy, action=operation, resource=state)
     # The S3 native lock file is created and removed by every locked run, so
     # the read lane may write the lock object (and only the lock object).
     for lock_action in ("s3:GetObject", "s3:PutObject", "s3:DeleteObject"):
@@ -250,10 +252,11 @@ def test_policy_interpolation_reuses_folder_validation_and_rejects_globs() -> No
         target_state_key("org/repo", "infra/*")
 
 
-def test_session_policy_limit_fails_loud() -> None:
+@pytest.mark.parametrize("action", ["plan", "apply"])
+def test_session_policy_limit_fails_loud(action) -> None:
     with pytest.raises(ConfigResolutionError, match="1800-character"):
         _policy(
-            "apply",
+            action,
             state_bucket="tenant-state-bucket",
             state_key="targets/" + "a" * 400 + "/terraform.tfstate",
         )
@@ -286,12 +289,13 @@ def test_longest_gitops_folder_policy_stays_under_packed_quota_limit() -> None:
     assert len(rendered) <= MAX_SESSION_POLICY_CHARS
 
 
-def test_decision_26_shaped_override_policy_stays_under_packed_quota_limit() -> None:
+@pytest.mark.parametrize("action", ["plan", "apply"])
+def test_decision_26_shaped_override_policy_stays_under_packed_quota_limit(action) -> None:
     rendered = render_target_session_policy(
         account_id=_ACCOUNT_ID,
         repo_name="williaumwu/openci-test-gitops",
         folder=_LONGEST_GITOPS_FOLDER,
-        action="apply",
+        action=action,
         project_name="openci-tf",
         state_bucket="config0-tenant-state-bucket-123456789012",
         state_key=(
@@ -301,6 +305,59 @@ def test_decision_26_shaped_override_policy_stays_under_packed_quota_limit() -> 
         ),
     )
     assert len(rendered) <= MAX_SESSION_POLICY_CHARS
+
+
+@pytest.mark.parametrize("action", ["plan", "plan_destroy", "drift", "report"])
+@pytest.mark.parametrize(
+    "repo,folder,override,key",
+    [
+        (
+            "org/repo",
+            f"prod/{_SHARED_PATH}",
+            "config0-tenant-state-bucket-123456789012",
+            f"targets/{_SHARED_PATH}/terraform.tfstate",
+        ),
+        (
+            "example-corporation/infrastructure-live-production",
+            "terraform/production/accounts/us-east-1/platform-shared-services/"
+            "observability/centralized-cloudwatch-log-forwarding/"
+            "cross-account-subscription-filters",
+            "",
+            "",
+        ),
+    ],
+    ids=["shared", "conventional"],
+)
+def test_long_read_policy_preserves_exact_state_and_lock(action, repo, folder, override, key):
+    rendered = render_target_session_policy(
+        account_id=_ACCOUNT_ID,
+        repo_name=repo,
+        folder=folder,
+        action=action,
+        project_name="openci-tf",
+        state_bucket=override,
+        state_key=key,
+    )
+    assert len(rendered) <= MAX_SESSION_POLICY_CHARS == 1800
+    policy = json.loads(rendered)
+    bucket = f"arn:aws:s3:::{override}" if override else _BUCKET
+    key = key or target_state_key(repo, folder)
+    state = f"{bucket}/{key}"
+    lock = f"{state}.tflock"
+    for operation in ("s3:GetBucketLocation", "s3:GetBucketVersioning"):
+        assert evaluate_inline_policy(policy, action=operation, resource=bucket)
+    for prefix in (key, key + ".tflock", key + ".bak", "targets/", ""):
+        assert evaluate_inline_policy(
+            policy, action="s3:ListBucket", resource=bucket, context={"s3:prefix": prefix}
+        ) == (prefix in (key, key + ".tflock"))
+    for arn in (state, lock):
+        assert evaluate_inline_policy(policy, action="s3:GetObject", resource=arn)
+    for arn in (state + ".bak", lock + ".bak"):
+        assert not evaluate_inline_policy(policy, action="s3:GetObject", resource=arn)
+    for operation in ("s3:PutObject", "s3:DeleteObject"):
+        assert evaluate_inline_policy(policy, action=operation, resource=lock)
+        for arn in (state, lock + ".bak", f"arn:aws:s3:::other/{key}.tflock"):
+            assert is_explicitly_denied(policy, action=operation, resource=arn)
 
 
 def test_unregistered_state_pair_refuses_run(monkeypatch) -> None:

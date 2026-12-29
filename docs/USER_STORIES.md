@@ -139,7 +139,7 @@ Expected behavior:
 
 | | |
 |---|---|
-| **Commands** | `tf plan pipeline <name>` → `tf apply pipeline <name>` → `tf apply confirm <token>`; repeat per step |
+| **Commands** | `tf plan pipeline <name>` → `tf apply pipeline <name> step <n>` → `tf apply confirm <token>` for each step |
 | **Accounts** | Target accounts with `enable_apply`, folder `apply.allow: true`, and poweruser roles |
 | **Preconditions** | Fresh successful plans on the same PR head SHA; approval gates satisfied; token within TTL |
 | **Mutation risk** | `intent` per step; `confirmed` after each confirmation |
@@ -147,7 +147,8 @@ Expected behavior:
 Expected behavior:
 
 - Each step creates its own intent and confirmation token.
-- A successful step comment names the next step command when another step remains.
+- When another step remains, the comment shows the full pipeline replan first,
+  then the next numbered step.
 - Pipeline aggregate comments show the fresh-plan safety explanation only while a
   checkpoint is waiting for confirmation, not on terminal success or failure.
 - No later step starts without its own confirmation.

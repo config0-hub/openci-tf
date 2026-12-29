@@ -19,7 +19,7 @@ ARG TERRAFORM_VERSION=1.12.2
 ARG TOFU_VERSION=1.12.6
 ARG JUST_VERSION=1.51.0
 ARG TARGETARCH
-RUN dnf install -y git jq tar unzip && dnf clean all \
+RUN dnf install -y diffutils git jq tar unzip && dnf clean all \
     && curl --fail --show-error --silent --location \
       "https://releases.hashicorp.com/terraform/${TERRAFORM_VERSION}/terraform_${TERRAFORM_VERSION}_linux_${TARGETARCH}.zip" \
       --output /tmp/terraform.zip \
