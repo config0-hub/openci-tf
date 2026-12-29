@@ -69,20 +69,33 @@ def resolve_effective_state_location(
     )
 
 
-def _state_actions(action: str) -> list[str]:
+def _backend_statements(
+    action: str, bucket_arn: str, object_arn: str, lock_arn: str
+) -> list[dict[str, object]]:
+    metadata = ["s3:GetBucketLocation", "s3:GetBucketVersioning"]
+    writes = ["s3:PutObject", "s3:DeleteObject"]
+    lock_actions = ["s3:GetObject", *writes]
     if action in _READ_ACTIONS:
-        return ["s3:GetObject"]
+        # Group the exact resources to fit long keys. The explicit deny overrides
+        # both allows for writes to state and to any other bucket the role covers.
+        return [
+            {
+                "Effect": "Allow",
+                "Action": [*metadata, *lock_actions],
+                "Resource": [bucket_arn, object_arn, lock_arn],
+            },
+            {"Effect": "Deny", "Action": writes, "NotResource": lock_arn},
+        ]
     if action in _MUTATION_ACTIONS:
-        return ["s3:GetObject", "s3:PutObject"]
-    raise ConfigResolutionError(f"unsupported target-session action: {action}")
-
-
-def _lock_object_actions(action: str) -> list[str]:
-    # The S3 native lock file lives beside the state object; every locked run
-    # creates and removes it, so the read lane also needs put/delete on the
-    # lock object (and only on the lock object).
-    if action in _READ_ACTIONS or action in _MUTATION_ACTIONS:
-        return ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
+        return [
+            {
+                "Effect": "Allow",
+                "Action": ["s3:GetObject", "s3:PutObject"],
+                "Resource": object_arn,
+            },
+            {"Effect": "Allow", "Action": lock_actions, "Resource": lock_arn},
+            {"Effect": "Allow", "Action": metadata, "Resource": bucket_arn},
+        ]
     raise ConfigResolutionError(f"unsupported target-session action: {action}")
 
 
@@ -123,21 +136,7 @@ def render_target_session_policy(
                 f"{bucket_arn}*",
             ],
         },
-        {
-            "Effect": "Allow",
-            "Action": _state_actions(action),
-            "Resource": object_arn,
-        },
-        {
-            "Effect": "Allow",
-            "Action": _lock_object_actions(action),
-            "Resource": lock_object_arn,
-        },
-        {
-            "Effect": "Allow",
-            "Action": ["s3:GetBucketLocation", "s3:GetBucketVersioning"],
-            "Resource": bucket_arn,
-        },
+        *_backend_statements(action, bucket_arn, object_arn, lock_object_arn),
         {
             "Effect": "Allow",
             "Action": "s3:ListBucket",
@@ -147,17 +146,6 @@ def render_target_session_policy(
             },
         },
     ]
-
-    if action in _READ_ACTIONS:
-        # The role's targets/* grant can be in a different bucket from this
-        # folder's backend. Never pass that grant through the workload allow.
-        statements.append(
-            {
-                "Effect": "Deny",
-                "Action": ["s3:PutObject", "s3:DeleteObject"],
-                "NotResource": lock_object_arn,
-            }
-        )
 
     policy = {
         "Version": "2012-10-17",

@@ -56,5 +56,12 @@ targets/<repo>/<folder>.tfstate
 For a shared backend, [register the exact bucket and key](ACCOUNTS.md#shared-state-overrides-state_bucket--state_key)
 and set both overrides in the folder.
 
+The runner checks the entire inline session policy against a local limit of
+1,800 characters before calling STS. Both bucket and key lengths count.
+Read sessions group the exact bucket, state and lock ARNs in one allow
+statement. A separate deny restricts writes to the lock, and listing still
+requires the exact state or lock prefix. If the policy is too long, the
+runner stops without shortening the key or widening permissions.
+
 Executor roles cannot access the install control-plane state, source snapshots
 or engine artifacts in the same bucket.
