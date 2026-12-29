@@ -566,7 +566,7 @@ dialog .sectionhead{padding-block:12px;position:sticky;top:0;background:var(--pa
  .source small{font-size:0;gap:0;flex-shrink:0;white-space:nowrap;margin:0}
  .source small svg{margin-right:4px}
  .source .mono{font-size:11.5px}
- .drift tr{grid-template-columns:1fr auto;grid-template-areas:"target time" "out trend" "exec trend" "source source";row-gap:5px}.drift .trend{justify-self:end}
+ .drift tr{grid-template-areas:"target target time" "out trend trend" "exec trend trend" "source source source";row-gap:5px}.drift .trend{justify-self:end}
  .trend{grid-area:trend}
  .strip a{height:var(--tile);border-radius:7px}
  .strip a svg{width:16px;height:16px}
@@ -719,7 +719,8 @@ td,.runid,.folder-evidence,.timeline li,.facts dd{overflow-wrap:anywhere}
 td>*{min-width:0}
 .run>div>div{min-width:0}
 .strip{justify-content:flex-end;max-width:calc(4 * var(--tile) + 3 * var(--tile-gap))}
-.strip a[data-selected]{outline:var(--ring);outline-offset:2px}
+.strip a[data-selected]{position:relative}
+.strip a[data-selected]::after{content:"";position:absolute;inset:auto 4px -6px;height:2px;border-radius:2px;background:var(--accent)}
 .filters label{min-width:0}
 .filters input{max-width:210px}
 .filters input:not([type]){height:36px}
