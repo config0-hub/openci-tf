@@ -1,0 +1,196 @@
+// SPDX-FileCopyrightText: 2026 Config0, Inc.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { Link, useSearch } from "@tanstack/react-router";
+import { useState, type ReactNode } from "react";
+import { pullRequest, execution, type Row } from "./registry";
+import { driftResultNote, runState, stateMarks, stateWords, type RunRecord } from "./types";
+
+export function Icon({ name, size = 16 }: { name: string; size?: number }) {
+  return (
+    <svg width={size} height={size} aria-hidden="true">
+      <use href={`/icons.svg#${name}`} />
+    </svg>
+  );
+}
+export function Brand() {
+  return (
+    <div className="brand">
+      <img src="/favicon.svg" alt="" />
+      OpenCI
+    </div>
+  );
+}
+export function Copy({ value, label }: { value: string; label: string }) {
+  const [message, set] = useState("");
+  if (!navigator.clipboard) return null;
+  return (
+    <>
+      <button
+        className="iconbtn copy"
+        title={message || "Copy " + label}
+        aria-label={"Copy " + label}
+        onClick={async () => {
+          try {
+            await navigator.clipboard.writeText(value);
+            set("Copied");
+          } catch {
+            set("Copy unavailable");
+          }
+        }}
+      >
+        <Icon name={message === "Copied" ? "clipboard-check" : "copy"} size={14} />
+      </button>
+      <span role="status" className={message === "Copy unavailable" ? "bad" : "sr"}>
+        {message}
+      </span>
+    </>
+  );
+}
+export const verb = (run: RunRecord) => run.action[0].toUpperCase() + run.action.slice(1).replaceAll("_", " ");
+export function RunIcon({ run }: { run: RunRecord }) {
+  const drift = run.action === "drift";
+  return (
+    <span className={"type-icon " + (drift ? "dr" : "pl")}>
+      <Icon name={drift ? "radar" : "file-diff"} size={19} />
+    </span>
+  );
+}
+export function Source({ run }: { run: RunRecord }) {
+  const pr = pullRequest(run);
+  return pr ? (
+    <a href={pr.url} className="link" target="_blank" rel="noopener noreferrer">
+      <Icon name="git-pull-request" size={14} />#{pr.number}
+    </a>
+  ) : null;
+}
+export const utc = (epoch: number) => new Date(epoch * 1000).toISOString().slice(0, 19).replace("T", " ") + " UTC";
+export function Age({ run, now }: { run: RunRecord; now?: number }) {
+  const minutes = now === undefined ? undefined : Math.floor((now / 1000 - run.created_at) / 60);
+  return (
+    <time title={utc(run.created_at)} dateTime={new Date(run.created_at * 1000).toISOString()}>
+      {minutes === undefined || minutes < 0
+        ? utc(run.created_at).slice(0, 10)
+        : minutes < 1
+          ? "Just now"
+          : minutes < 60
+            ? minutes + " min ago"
+            : minutes < 1440
+              ? Math.floor(minutes / 60) + " hr ago"
+              : Math.floor(minutes / 1440) + " d ago"}
+    </time>
+  );
+}
+const looks = {
+  Completed: ["done", "circle-check"],
+  Failed: ["bad", "x"],
+  "In progress": ["busy", "loader-circle"],
+  Unknown: ["neutral", "circle-question-mark"],
+  Skipped: ["neutral", "circle-slash"],
+  Clean: ["ok", "check"],
+  Drifted: ["warn", "triangle-alert"],
+};
+export function Status({ label }: { label: keyof typeof looks }) {
+  const [kind, icon] = looks[label];
+  return (
+    <span className={"status " + kind}>
+      <span className="sig">
+        <Icon name={icon} />
+      </span>
+      {label}
+    </span>
+  );
+}
+export function Result({ row }: { row: Row }) {
+  if (row.result)
+    return row.historical ? (
+      <span className="past-result">
+        <Status label={row.result} />
+        <small>Historical</small>
+      </span>
+    ) : (
+      <Status label={row.result} />
+    );
+  const count = row.run.folder_count ?? row.folders.length;
+  return count ? (
+    <span className="muted">
+      {count} folder{count === 1 ? "" : "s"}
+    </span>
+  ) : null;
+}
+export function RunLink({
+  row,
+  children,
+  className = "open",
+}: {
+  row: Row;
+  children: ReactNode;
+  className?: string;
+}) {
+  const search = useSearch({ strict: false });
+  return (
+    <Link
+      to="/runs/$runId"
+      params={{ runId: row.run.run_id }}
+      search={search}
+      className={className}
+      aria-label={[
+        row.historical ? "Historical check" : verb(row.run),
+        row.target,
+        row.result,
+        execution(row.run),
+        row.run.run_id,
+      ]
+        .filter(Boolean)
+        .join(" · ")}
+    >
+      {children}
+    </Link>
+  );
+}
+export function Checks({ checks, selected }: { checks: Row[]; selected?: string }) {
+  const search = useSearch({ strict: false });
+  return (
+    <div className="strip" role="group" aria-label="Checks, oldest to newest">
+      {checks
+        .slice(0, selected ? undefined : 4)
+        .reverse()
+        .map(({ run, result, historical }) => {
+          const label = [
+            historical ? "Historical check" : "Latest drift check",
+            utc(run.created_at),
+            result,
+            execution(run),
+          ].join(" · ");
+          const [kind, icon] = looks[result!];
+          return (
+            <Link
+              key={run.run_id}
+              to="/runs/$runId"
+              search={search}
+              params={{ runId: run.run_id }}
+              title={label}
+              aria-label={label}
+              data-latest={!historical || undefined}
+              className={kind}
+              data-selected={selected === run.run_id || undefined}
+            >
+              <Icon name={icon} size={14} />
+            </Link>
+          );
+        })}
+    </div>
+  );
+}
+export function RunStateEvidence({ run }: { run: Pick<RunRecord, "action" | "status" | "drift_detected"> }) {
+  const state = runState(run);
+  const note = driftResultNote(run);
+  return (
+    <span className="state-evidence">
+      <span className="state-word" aria-label={`Run state: ${stateWords[state]}`}>
+        <b aria-hidden="true">{stateMarks[state]}</b>
+        {stateWords[state]}
+      </span>
+      {note && <em className="drift-result-note">{note}</em>}
+    </span>
+  );
+}

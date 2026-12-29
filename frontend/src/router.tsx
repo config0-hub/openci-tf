@@ -4,7 +4,8 @@ import { createRootRoute, createRoute, createRouter } from "@tanstack/react-rout
 import { AppShell } from "./AppShell";
 import { NewRun } from "./NewRun";
 import { RunDetail } from "./RunDetail";
-import { RunsIndex, type RunsSearch } from "./RunsIndex";
+import { RunsIndex } from "./RunsIndex";
+import { validateRuns } from "./registry";
 import { AccountsPage, GatesPage, LocksPage, ReposPage } from "./AdminScreens";
 import { NotFoundProcedure, PipelinesPage } from "./PlaceholderScreens";
 import { validateCursorSearch } from "./Pagination";
@@ -14,11 +15,7 @@ const rootRoute = createRootRoute({ component: AppShell, notFoundComponent: NotF
 const runsRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  validateSearch: (search: Record<string, unknown>): RunsSearch => ({
-    trigger_id: typeof search.trigger_id === "string" ? search.trigger_id : undefined,
-    repo: typeof search.repo === "string" ? search.repo : undefined,
-    ...validateCursorSearch(search),
-  }),
+  validateSearch: validateRuns,
   component: RunsIndex,
 });
 
@@ -31,6 +28,7 @@ const newRunRoute = createRoute({
 const runDetailRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/runs/$runId",
+  validateSearch: validateRuns,
   component: RunDetail,
 });
 

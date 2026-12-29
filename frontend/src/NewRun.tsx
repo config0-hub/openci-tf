@@ -60,13 +60,13 @@ export function NewRun() {
 
   return (
     <main className="procedure-page new-run-page">
-      <Link to="/" className="back-link">← RUN PROCEDURES</Link>
+      <Link to="/" className="back-link">← Back to Runs</Link>
       <header className="page-heading">
         <div>
-          <div className="procedure-code">NORMAL PROCEDURE · SAFE RUN INGRESS</div>
-          <h1>NEW RUN PROCEDURE</h1>
+          <div className="procedure-code">Terraform</div>
+          <h1>New run</h1>
         </div>
-        <div className="retention-stamp">SAFE VERBS<br />ONLY</div>
+        <div className="retention-stamp">Read only</div>
       </header>
 
       <form
@@ -79,12 +79,12 @@ export function NewRun() {
           : mutation.isError ? "procedure-http-error" : undefined}
       >
         <div className="form-instruction memory-item">
-          <strong>CHALLENGE · FILE A PINNED PROCEDURE</strong>
-          <span>RESPONSE · API RETURNS 202 + RUN ID</span>
+          <strong>Plan, drift or report on a pinned commit.</strong>
+          <span>Apply and destroy stay on GitHub.</span>
         </div>
 
         <section className="form-section" aria-labelledby="run-identity-heading">
-          <h2 id="run-identity-heading">RUN IDENTITY</h2>
+          <h2 id="run-identity-heading">Run identity</h2>
           <div className="field-grid">
             <label>
               <span>TRIGGER ID</span>
@@ -92,7 +92,7 @@ export function NewRun() {
                 name="trigger_id"
                 value={triggerId}
                 onChange={(event) => setTriggerId(event.target.value)}
-                placeholder="payments-prod"
+                placeholder="Registered trigger ID"
                 required
                 aria-invalid={submitted && !checks[0].valid || undefined}
                 aria-describedby={submitted && !checks[0].valid ? "procedure-validation-error" : undefined}
@@ -104,7 +104,7 @@ export function NewRun() {
                 name="commit_hash"
                 value={commitHash}
                 onChange={(event) => setCommitHash(event.target.value)}
-                placeholder="4e8a4fb977e7fdf2bc891a1e21470c52aa44b634"
+                placeholder="Full commit SHA"
                 inputMode="text"
                 autoCapitalize="none"
                 autoCorrect="off"
@@ -120,7 +120,7 @@ export function NewRun() {
         </section>
 
         <section className="form-section" aria-labelledby="run-command-heading">
-          <h2 id="run-command-heading">PROCEDURE COMMAND</h2>
+          <h2 id="run-command-heading">Run type</h2>
           <fieldset className="procedure-fieldset">
             <legend>VERB</legend>
             <div className="choice-bank safe-verb-bank">
@@ -164,7 +164,7 @@ export function NewRun() {
                 name="folders"
                 value={folderText}
                 onChange={(event) => setFolderText(event.target.value)}
-                placeholder={"infra/api\ninfra/database"}
+                placeholder="One folder per line"
                 rows={5}
                 required
                 spellCheck={false}
@@ -176,14 +176,14 @@ export function NewRun() {
         </section>
 
         <section className="form-section" aria-labelledby="run-filing-heading">
-          <h2 id="run-filing-heading">FILING CONTROL</h2>
+          <h2 id="run-filing-heading">Request details</h2>
           <label className="idempotency-field">
             <span>IDEMPOTENCY KEY</span>
             <input
               name="idempotency_key"
               value={idempotencyKey}
               onChange={(event) => setIdempotencyKey(event.target.value)}
-              placeholder="console-run-482"
+              placeholder="Unique request key"
               minLength={8}
               required
               autoComplete="off"
@@ -195,7 +195,7 @@ export function NewRun() {
         </section>
 
         <section className="validation-checklist" aria-label="Procedure validation checklist" aria-live="polite">
-          <h2>PRE-FILE CHECKLIST</h2>
+          <h2>Validation</h2>
           <ol>
             {checks.map((check) => (
               <li key={check.key} data-valid={check.valid || undefined}>
@@ -211,15 +211,15 @@ export function NewRun() {
         {submitted && !ready && (
           <section id="procedure-validation-error" className="abnormal-block form-abnormal" role="alert">
             <div className="procedure-code">NON-NORMAL PROCEDURE · CHECKLIST OPEN</div>
-            <h2>PROCEDURE NOT FILED</h2>
-            <p>COMPLETE EVERY OPEN PRE-FILE ITEM, THEN FILE THE PROCEDURE AGAIN.</p>
+            <h2>Run not submitted</h2>
+            <p>Complete the missing fields and try again.</p>
           </section>
         )}
 
         {mutation.isError && (
           <section id="procedure-http-error" className="abnormal-block form-abnormal" role="alert">
             <div className="procedure-code">ABNORMAL PROCEDURE · HTTP FAILURE</div>
-            <h2>RUN PROCEDURE NOT ACCEPTED</h2>
+            <h2>Run not accepted</h2>
             <pre>{mutation.error.message}</pre>
             <p>VERIFY THE FILED VALUES, THEN RETRY THE SAME IDEMPOTENCY KEY.</p>
           </section>
@@ -228,7 +228,7 @@ export function NewRun() {
         <div className="form-submit-row">
           <span>{ready ? "✓ CHECKLIST COMPLETE" : "□ CHECKLIST OPEN"}</span>
           <button type="submit" disabled={mutation.isPending}>
-            {mutation.isPending ? "FILING PROCEDURE ▌" : mutation.isError ? "RETRY PROCEDURE" : "FILE PROCEDURE"}
+            {mutation.isPending ? "Submitting…" : mutation.isError ? "Retry" : "Create run"}
           </button>
         </div>
       </form>

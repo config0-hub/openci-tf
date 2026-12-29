@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Config0, Inc.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-export type RunState = "complete" | "in-progress" | "failed" | "drift";
+export type RunState = "complete" | "in-progress" | "failed" | "drift" | "unknown" | "skipped";
 export type SafeRunAction = "plan" | "drift" | "report";
 export type FolderMode = "all" | "explicit";
 
@@ -19,6 +19,10 @@ export interface CreateRunResponse {
 }
 
 export interface RunRecord {
+  notification_target?: { type: string; pr_number?: number };
+  pipeline?: string;
+  pipeline_step?: number;
+  step_count?: number;
   run_id: string;
   trigger_id: string;
   repo_name: string;
@@ -33,7 +37,9 @@ export interface RunRecord {
 }
 
 export interface FolderRecord {
-  run_id: string;
+  checks?: Array<{ kind: string; status: string; name?: string; message?: string; resource?: string }>;
+  step_index?: number;
+  run_id?: string;
   folder: string;
   folder_id: string;
   account_id: string;
@@ -85,22 +91,23 @@ export interface RunRegistryDetailData {
 export function runState(run: Pick<RunRecord, "status" | "drift_detected">): RunState {
   const status = run.status.toLocaleLowerCase();
   if (["failed", "infrastructure_error"].includes(status)) return "failed";
-  if (run.drift_detected === true) return "drift";
   if (["accepted", "running", "in_progress"].includes(status)) return "in-progress";
-  return "complete";
+  if (status === "skipped") return "skipped";
+  if (status !== "succeeded") return "unknown";
+  return run.drift_detected === true ? "drift" : "complete";
 }
 
-export function driftResultNote(
-  run: Pick<RunRecord, "action" | "status" | "drift_detected">,
-): string | undefined {
-  if (run.action !== "drift" || runState(run) === "failed" || runState(run) === "in-progress") return undefined;
+export function driftResultNote(run: Pick<RunRecord, "action" | "status" | "drift_detected">): string | undefined {
+  if (run.action !== "drift" || run.status !== "succeeded") return undefined;
   if (run.drift_detected === false) return "DRIFT RESULT · CLEAN";
-  if (run.drift_detected === undefined) return "DRIFT RESULT UNKNOWN · NO AUTHORITATIVE RESULT FILED";
+  if (typeof run.drift_detected !== "boolean") return "DRIFT RESULT UNKNOWN · NO AUTHORITATIVE RESULT FILED";
   return undefined;
 }
 
 export const stateWords: Record<RunState, string> = {
   complete: "COMPLETE",
+  unknown: "UNKNOWN",
+  skipped: "SKIPPED",
   "in-progress": "IN PROG",
   failed: "FAILED",
   drift: "DRIFT",
@@ -108,6 +115,8 @@ export const stateWords: Record<RunState, string> = {
 
 export const stateMarks: Record<RunState, string> = {
   complete: "✓",
+  unknown: "?",
+  skipped: "–",
   "in-progress": "▸",
   failed: "×",
   drift: "⚑",

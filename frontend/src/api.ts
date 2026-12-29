@@ -69,12 +69,12 @@ function pagedPath(path: string, cursor?: string): string {
   return `${path}?${search}`;
 }
 
-export function listRuns(triggerId: string, repo: string, cursor?: string): Promise<RunsResponse> {
+export function listRuns(triggerId: string, repo: string, cursor?: string, signal?: AbortSignal): Promise<RunsResponse> {
   const search = new URLSearchParams({ limit: PAGE_LIMIT });
   if (triggerId) search.set("trigger_id", triggerId);
   if (repo) search.set("repo", repo);
   if (cursor) search.set("cursor", cursor);
-  return apiFetch<RunsResponse>(`/runs?${search}`);
+  return apiFetch<RunsResponse>(`/runs?${search}`, { signal });
 }
 
 export async function probeAuthorization(): Promise<true> {
@@ -101,25 +101,36 @@ export async function getRunRegistryDetail(runId: string): Promise<RunRegistryDe
 
 export const MANIFEST_FETCH_CONCURRENCY = 4;
 
-let activeManifestFetches = 0;
-const pendingManifestFetches: Array<() => void> = [];
+let activeEvidenceFetches = 0;
+const pendingEvidenceFetches: Array<() => void> = [];
 
-function withManifestFetchSlot<T>(operation: () => Promise<T>): Promise<T> {
+function withEvidenceFetchSlot<T>(operation: () => Promise<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const start = () => {
-      activeManifestFetches += 1;
+      activeEvidenceFetches += 1;
       void operation().then(resolve, reject).finally(() => {
-        activeManifestFetches -= 1;
-        pendingManifestFetches.shift()?.();
+        activeEvidenceFetches -= 1;
+        pendingEvidenceFetches.shift()?.();
       });
     };
-    if (activeManifestFetches < MANIFEST_FETCH_CONCURRENCY) start();
-    else pendingManifestFetches.push(start);
+    if (activeEvidenceFetches < MANIFEST_FETCH_CONCURRENCY) start();
+    else pendingEvidenceFetches.push(start);
   });
 }
 
 export function getRunManifest(runId: string, folderId: string): Promise<Manifest> {
-  return withManifestFetchSlot(() => apiFetch<Manifest>(
+  return withEvidenceFetchSlot(() => apiFetch<Manifest>(
     `/runs/${encodeURIComponent(runId)}/folders/${encodeURIComponent(folderId)}/manifest`,
   ));
+}
+
+export function listFolders(runId: string, signal: AbortSignal) {
+  return withEvidenceFetchSlot(() => apiFetch<{ folders: FolderRecord[] }>(
+    `/runs/${encodeURIComponent(runId)}/folders`, { signal },
+  ));
+}
+
+export function readArtifact(runId: string, folderId: string, name: string) {
+  const query = new URLSearchParams({ name });
+  return apiFetch<unknown>(`/runs/${encodeURIComponent(runId)}/folders/${encodeURIComponent(folderId)}/artifacts?${query}`);
 }

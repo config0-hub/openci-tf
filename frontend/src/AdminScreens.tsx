@@ -25,7 +25,7 @@ function PageHeading({ code, title }: { code: string; title: string }) {
         <div className="procedure-code">{code}</div>
         <h1>{title}</h1>
       </div>
-      <div className="retention-stamp">REFERENCE<br />ONLY</div>
+      <div className="retention-stamp">Read only</div>
     </header>
   );
 }
@@ -49,7 +49,7 @@ function ReferenceState<T>({
     return (
       <div className="reference-list loading-list" role="status" aria-label="Drawing reference rows" aria-live="polite">
         {[1, 2, 3].map((row) => (
-          <div className="loading-row" key={row}><span>{String(row).padStart(2, "0")}</span><i /><span>DRAWING</span></div>
+          <div className="loading-row" key={row}><span>{String(row).padStart(2, "0")}</span><i /><span>Loading…</span></div>
         ))}
       </div>
     );
@@ -59,10 +59,10 @@ function ReferenceState<T>({
     const unavailable = query.error instanceof ApiError && query.error.status === 404;
     return (
       <section className="abnormal-block" role="alert">
-        <div className="procedure-code">ABNORMAL PROCEDURE · HTTP FAILURE</div>
-        <h2>{unavailable ? "REFERENCE ROUTE NOT YET AVAILABLE" : "REFERENCE PROCEDURE UNAVAILABLE"}</h2>
+        <div className="procedure-code">Request failed</div>
+        <h2>{unavailable ? "Reference route unavailable" : "Could not load records"}</h2>
         <pre>{query.error instanceof ApiError ? `HTTP ${query.error.status}\n${query.error.message}` : query.error.message}</pre>
-        <button type="button" onClick={() => void query.refetch()}>RETRY REFERENCE ITEM</button>
+        <button type="button" onClick={() => void query.refetch()}>Retry</button>
       </section>
     );
   }
@@ -70,7 +70,7 @@ function ReferenceState<T>({
   if (!hasItems(query.data)) {
     return (
       <section className="empty-procedure">
-        <strong>{partialEmpty ? "NO ROWS FILED ON THIS BOUNDED PAGE" : emptyTitle}</strong>
+        <strong>{partialEmpty ? "No records on this page" : emptyTitle}</strong>
         <span>{partialEmpty ? "THIS PAGE IS ONLY ONE CURSORED SLICE. REVIEW THE ADJACENT BOUNDED PAGES." : emptyNote}</span>
       </section>
     );
@@ -128,7 +128,7 @@ export function ReposPage() {
   const query = useQuery({ queryKey: ["repos", search.cursor], queryFn: () => listRepos(search.cursor) });
   return (
     <main className="procedure-page reference-page">
-      <PageHeading code="REGISTRATION REFERENCE" title="REGISTERED REPOS" />
+      <PageHeading code="GitHub" title="Repositories" />
       <ReferenceState
         query={query}
         hasItems={(data) => data.repos.length > 0}
@@ -163,7 +163,7 @@ export function AccountsPage() {
   const query = useQuery({ queryKey: ["accounts", search.cursor], queryFn: () => listAccounts(search.cursor) });
   return (
     <main className="procedure-page reference-page">
-      <PageHeading code="TARGET REFERENCE" title="ACCOUNTS / TARGETS" />
+      <PageHeading code="AWS" title="Accounts" />
       <ReferenceState
         query={query}
         hasItems={(data) => data.accounts.length > 0}
@@ -222,7 +222,7 @@ export function LocksPage() {
   const activeLocks = query.data?.locks.filter((lock) => now === undefined || lock.expires_at > now / 1_000) ?? [];
   return (
     <main className="procedure-page reference-page">
-      <PageHeading code="LIVE CONCURRENCY REFERENCE" title="ACTIVE LOCKS" />
+      <PageHeading code="Folder executions" title="Active locks" />
       <ReferenceState
         query={query}
         hasItems={() => activeLocks.length > 0}
@@ -243,8 +243,7 @@ export function GateLedger({ gates }: { gates: GatesResponse }) {
   return (
     <div className="gate-ledger" aria-label="Read-only mutation gate state">
       <section className="memory-item gate-memory">
-        <div><span>INSTALLATION CHALLENGE</span><strong>ENABLE_APPLY</strong></div>
-        <BoolState value={gates.enable_apply} trueWord="ENABLED" falseWord="DISABLED" />
+        {gates.enable_apply_scope==="per-account"?<strong>Apply is controlled per account</strong>:<><div><span>Installation</span><strong>ENABLE_APPLY</strong></div><BoolState value={gates.enable_apply} trueWord="ENABLED" falseWord="DISABLED" /></>}
       </section>
       <div className="gate-section-heading">
         <strong>PER-FOLDER STATE OBSERVED AT LAST RUN</strong>
@@ -278,7 +277,7 @@ export function GatesPage() {
   const query = useQuery({ queryKey: ["gates", search.cursor], queryFn: () => getGates(search.cursor) });
   return (
     <main className="procedure-page reference-page gates-page">
-      <PageHeading code="READ-ONLY MEMORY ITEMS" title="GATES" />
+      <PageHeading code="Apply and destroy" title="Gates" />
       <ReferenceState
         query={query}
         hasItems={() => true}

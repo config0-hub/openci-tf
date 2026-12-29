@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Brand } from "./Activity";
 import { ApiError, probeAuthorization, TOKEN_CHANGED, TOKEN_KEY, TOKEN_REJECTED } from "./api";
 
-export function AuthGate({ children }: { children: ReactNode }) {
+export function AuthGate({ children, theme }: { children: ReactNode; theme: ReactNode }) {
   const queryClient = useQueryClient();
   const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY) ?? "");
   const [tokenGeneration, setTokenGeneration] = useState(0);
@@ -71,28 +72,32 @@ export function AuthGate({ children }: { children: ReactNode }) {
     return (
       <main className="auth-procedure">
         <article className="auth-page" aria-labelledby="auth-title">
-          <header className="page-heading auth-heading">
-            <div>
-              <div className="procedure-code">ACCESS CONTROL MEMORY ITEM</div>
-              <h1 id="auth-title">VERIFYING CONSOLE ACCESS</h1>
-            </div>
-            <div className="retention-stamp">AUTH<br />PROBE</div>
+          <header className="titlebar">
+            <Brand />
+            {theme}
           </header>
+          <h1 id="auth-title">Verifying access</h1>
           {authorization.isError ? (
             <section className="abnormal-block auth-rejection" role="alert">
-              <div className="procedure-code">ABNORMAL PROCEDURE · AUTHORIZATION PROBE</div>
-              <h2>CONSOLE ACCESS NOT VERIFIED</h2>
-              <pre>{authorization.error instanceof ApiError
-                ? `HTTP ${authorization.error.status}\n${authorization.error.message}`
-                : authorization.error.message}</pre>
+              <h2>Could not verify access</h2>
+              <pre>
+                {authorization.error instanceof ApiError
+                  ? `HTTP ${authorization.error.status}\n${authorization.error.message}`
+                  : authorization.error.message}
+              </pre>
               <div className="auth-probe-actions">
-                <button type="button" onClick={() => void authorization.refetch()}>RETRY AUTHORIZATION PROBE</button>
-                <button type="button" onClick={clearToken}>CLEAR TOKEN</button>
+                <button type="button" onClick={() => void authorization.refetch()}>
+                  Retry
+                </button>
+                <button type="button" onClick={clearToken}>
+                  Clear token
+                </button>
               </div>
             </section>
           ) : (
             <div className="detail-loading" role="status" aria-live="polite">
-              <span aria-hidden="true" />VERIFYING TOKEN WITH THE RUN REGISTRY
+              <span aria-hidden="true" />
+              Checking the run registry…
             </div>
           )}
         </article>
@@ -103,32 +108,25 @@ export function AuthGate({ children }: { children: ReactNode }) {
   return (
     <main className="auth-procedure">
       <article className="auth-page" aria-labelledby="auth-title">
-        <header className="page-heading auth-heading">
-          <div>
-            <div className="procedure-code">ACCESS CONTROL MEMORY ITEM</div>
-            <h1 id="auth-title">CONSOLE ACCESS REQUIRED</h1>
-          </div>
-          <div className="retention-stamp">TAB<br />SESSION</div>
+        <header className="titlebar">
+          <Brand />
+          {theme}
         </header>
+        <h1 id="auth-title">Sign in to Terraform</h1>
 
         <p id="auth-guidance" className="fixed-measure auth-guidance">
-          PRESENT THE SHARED CONSOLE BEARER TOKEN. IT REMAINS IN THIS BROWSER TAB ONLY
-          AND IS NEVER PRINTED BACK TO THE PAGE.
+          Enter the shared console token. It stays in this browser tab.
         </p>
 
         {rejected && (
           <section id="auth-rejection" className="abnormal-block auth-rejection" role="alert">
-            <div className="procedure-code">ABNORMAL PROCEDURE · ACCESS DENIED</div>
-            <h2>TOKEN REJECTED</h2>
-            <p>VERIFY THE SHARED CONSOLE TOKEN, THEN COMPLETE THE MEMORY ITEM AGAIN.</p>
+            <h2>Token rejected</h2>
+            <p>Check the console token and try again.</p>
           </section>
         )}
 
         <form onSubmit={submit} className="memory-item auth-form" aria-label="Console token challenge">
-          <div className="auth-challenge">
-            <label htmlFor="console-token">CHALLENGE · CONSOLE TOKEN</label>
-            <strong>RESPONSE REQUIRED</strong>
-          </div>
+          <label htmlFor="console-token">Console token</label>
           <input
             ref={tokenInput}
             id="console-token"
@@ -139,10 +137,8 @@ export function AuthGate({ children }: { children: ReactNode }) {
             aria-invalid={rejected || undefined}
             aria-describedby={rejected ? "auth-rejection" : "auth-guidance"}
           />
-          <button type="submit">RESPONSE · ENTER CONSOLE</button>
+          <button type="submit">Sign in</button>
         </form>
-
-        <p className="auth-note">AUTHORIZATION IS VERIFIED BY THE FIRST API PROCEDURE · THE TOKEN IS NEVER ECHOED</p>
       </article>
     </main>
   );

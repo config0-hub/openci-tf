@@ -56,3 +56,9 @@ describe("documented admin response rendering", () => {
     expect(html).not.toContain("NO FOLDER OPT-INS");
   });
 });
+
+it("does not present the retired installation flag as an account decision",()=>{
+  const html=renderToStaticMarkup(<GateLedger gates={{enable_apply:false,enable_apply_scope:"per-account",folders_source:"latest-run-observation",folders:[]}}/>);
+  expect(html).toContain("per account");
+  expect(html).not.toContain("DISABLED");
+});

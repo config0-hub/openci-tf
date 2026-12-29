@@ -315,6 +315,10 @@ target-delete-aws-poweruser hub_account_id state_bucket="":
     if [ -n "$state_bucket" ]; then args+=(--state-bucket "$state_bucket"); fi
     ./scripts/target_aws_role.sh "${args[@]}"
 
+# Build and serve only the local console. console below is a deployment.
+console-local:
+    cd frontend && npm ci --no-audit --no-fund && npm run build && npm start
+
 # Public Function URL with application-level bearer auth. The Lambda role must
 # also be present in deploy's api_caller_policy_json before operators use it.
 console:

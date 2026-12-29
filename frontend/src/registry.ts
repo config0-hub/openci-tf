@@ -1,0 +1,173 @@
+// SPDX-FileCopyrightText: 2026 Config0, Inc.
+// SPDX-License-Identifier: AGPL-3.0-or-later
+import { createContext, useContext } from "react";
+import { useInfiniteQuery, useQueries } from "@tanstack/react-query";
+import { listFolders, listRuns, serverNow } from "./api";
+import { runState, type FolderRecord, type RunRecord } from "./types";
+import { validateCursorSearch, type CursorSearch } from "./Pagination";
+
+export interface RunsSearch extends CursorSearch {
+  trigger_id?: string;
+  repo?: string;
+  view?: "drift";
+  layout?: "list";
+  q?: string;
+  group?: string;
+  repository?: string;
+  order?: string;
+  action?: string;
+  execution?: string;
+  page?: number;
+}
+export function validateRuns(search: Record<string, unknown>): RunsSearch {
+  const result: RunsSearch = validateCursorSearch(search);
+  for (const key of ["trigger_id", "repo", "q", "group", "repository", "order", "action", "execution"] as const) {
+    if (typeof search[key] === "string") result[key] = search[key];
+  }
+  if (search.view === "drift") result.view = "drift";
+  if (search.layout === "list") result.layout = "list";
+  if (typeof search.page === "number" && Number.isSafeInteger(search.page) && search.page > 0)
+    result.page = search.page;
+  return result;
+}
+
+export function pullRequest(run: RunRecord) {
+  const target = run.notification_target;
+  const number = target?.pr_number;
+  if (
+    target?.type !== "github_pr" ||
+    !number ||
+    !Number.isSafeInteger(number) ||
+    number < 1 ||
+    !/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(run.repo_name) ||
+    /\/\.{1,2}$/.test(run.repo_name)
+  )
+    return;
+  return { number, url: `https://github.com/${run.repo_name}/pull/${number}` };
+}
+
+export function finding(run: RunRecord, folder?: FolderRecord) {
+  if (run.action !== "drift") return;
+  if (run.status !== "succeeded" || (folder && folder.status !== "succeeded")) return "Unknown";
+  const value = folder ? folder.drift_detected : run.drift_detected;
+  return value === true ? "Drifted" : value === false ? "Clean" : "Unknown";
+}
+
+export const execution = (run: Pick<RunRecord, "status">) =>
+  (
+    ({
+      complete: "Completed",
+      failed: "Failed",
+      "in-progress": "In progress",
+      unknown: "Unknown",
+      skipped: "Skipped",
+      drift: "Completed",
+    }) as const
+  )[runState(run)];
+
+export interface Row {
+  run: RunRecord;
+  folders: FolderRecord[];
+  target: string;
+  key: string;
+  result?: ReturnType<typeof finding>;
+  historical?: boolean;
+  checks?: Row[];
+}
+export function targetKey(run: RunRecord, f: FolderRecord) {
+  return JSON.stringify([run.trigger_id, run.repo_name, f.account_id, f.folder]);
+}
+
+// The API creation key is the tie breaker. Never rebuild history from sorted or filtered rows.
+export function indexRuns(runs: RunRecord[], foldersByRun: Map<string, FolderRecord[]>) {
+  const histories = new Map<string, Row[]>();
+  const rows: Row[] = [];
+  for (const run of runs) {
+    const folders = foldersByRun.get(run.run_id) ?? [];
+    const target =
+      run.pipeline || (folders.length === 1 && (run.folder_count ?? 1) === 1 ? folders[0].folder : run.trigger_id);
+    const row: Row = { run, folders, target, key: run.run_id, result: finding(run) };
+    rows.push(row);
+    if (run.action !== "drift") continue;
+    let historical = folders.length > 0;
+    for (const folder of folders) {
+      const key = targetKey(run, folder);
+      const checks = histories.get(key) ?? [];
+      if (!checks.length) historical = false;
+      checks.push({
+        run,
+        key,
+        target: folder.folder,
+        folders: [folder],
+        result: finding(run, folder),
+        historical: !!checks.length,
+      });
+      histories.set(key, checks);
+    }
+    row.historical = historical;
+  }
+  const latest = Array.from(histories.values(), (checks) => ({ ...checks[0], checks }));
+  return { rows, latest, histories };
+}
+
+// A bookmarked run can precede the oldest cursor page in memory. Include its
+// evidence without changing the latest check or the registry's display pages.
+export function checksForSelection(checks: Row[] | undefined, run: RunRecord, folder: FolderRecord): Row[] | undefined {
+  if (!checks?.length || run.action !== "drift" || checks.some((c) => c.run.run_id === run.run_id)) return checks;
+  if (run.created_at >= checks.at(-1)!.run.created_at) return;
+  return [
+    ...checks,
+    {
+      key: targetKey(run, folder),
+      run,
+      target: folder.folder,
+      folders: [folder],
+      historical: true,
+      result: finding(run, folder),
+    },
+  ];
+}
+
+export function useRegistry(scope: RunsSearch, enabled: boolean) {
+  const { trigger_id = "", repo = "", cursor } = scope;
+  const query = useInfiniteQuery({
+    queryKey: ["runs", trigger_id, repo, cursor],
+    enabled,
+    initialPageParam: cursor,
+    queryFn: ({ pageParam, signal }) => listRuns(trigger_id, repo, pageParam, signal),
+    getNextPageParam: (page) => page.cursor,
+    refetchInterval: (q) =>
+      q.state.data?.pages.some((page) => page.runs.some((r) => runState(r) === "in-progress")) ? 5000 : false,
+  });
+  const now = serverNow(query.data?.pages[0]);
+  const runs =
+    query.data?.pages
+      .flatMap((page) => page.runs)
+      .filter((run) => now === undefined || run.expire_ttl > now / 1000) ?? [];
+  const folders = useQueries({
+    queries: runs.map((run) => ({
+      queryKey: ["folders", run.run_id, run.updated_at, run.status],
+      queryFn: ({ signal }: { signal: AbortSignal }) => listFolders(run.run_id, signal),
+      staleTime: runState(run) === "in-progress" ? 0 : Infinity,
+      refetchInterval: runState(run) === "in-progress" ? 5000 : (false as const),
+      enabled,
+    })),
+  });
+  const byRun = new Map<string, FolderRecord[]>();
+  const unresolved: RunRecord[] = [];
+  runs.forEach((run, i) => {
+    const records = folders[i].data?.folders;
+    if (records) byRun.set(run.run_id, records);
+    if (run.action === "drift" && !records?.length) unresolved.push(run);
+  });
+  return {
+    ...indexRuns(runs, byRun),
+    query,
+    now,
+    unresolved,
+    pending: folders.some((f) => f.isPending),
+    folderError: folders.find((f) => f.error)?.error,
+  };
+}
+export const RegistryContext = createContext<ReturnType<typeof useRegistry> | null>(null);
+export const useActivity = () => useContext(RegistryContext)!;

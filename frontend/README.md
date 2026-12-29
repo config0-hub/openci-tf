@@ -6,81 +6,55 @@ the shared console bearer token, SigV4-signs those requests for API Gateway,
 serves `dist/`, and exports `handler` from `server-dist/lambda.js` for
 `hono/aws-lambda`.
 
-## Prerequisites
+## Run from the repository root
 
-- Node 20 or newer
-- npm
-- For real API mode, environment-provided AWS credentials authorized for the
-  existing openci-tf API Gateway routes
-
-Install once:
-
-```bash
-cd frontend
-npm install
-```
-
-## Local mock mode
-
-Run the API proxy and Vite in two terminals. The token below is fixture-only.
-
-Terminal 1:
+Use Node 22, npm and just. From the checkout root, load your existing
+short-lived AWS credentials into the environment (`AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` for temporary credentials).
+Use the region and stage URL of your installed core API. The signing role
+needs an entry in the [API caller policy](../docs/API.md#caller-policy).
+The console token is separate from the AWS credentials.
 
 ```bash
-cd frontend
-npm run build:server
-CONSOLE_TOKEN=local-console-token CONSOLE_MOCK_API=1 npm start
+unset CONSOLE_MOCK_API VITE_CONSOLE_MOCK
+export AWS_REGION='<API region>'
+export OPENCI_TF_API_BASE='https://<api-id>.execute-api.<region>.amazonaws.com/<stage>'
+read -rsp 'Console token: ' CONSOLE_TOKEN && echo
+export CONSOLE_TOKEN
+just console-local
 ```
 
-Terminal 2:
+Open <http://127.0.0.1:8787> and enter the same token. The command installs
+locked dependencies, builds the React client and Hono server, and listens on
+loopback. Set `PORT` to change the port. Stop with Ctrl+C and run
+`unset CONSOLE_TOKEN`. **`just console` deploys to AWS.** Use
+`just console-local` for a local server. The local server sends real requests
+to the configured API, including any run you explicitly submit.
 
-```bash
-cd frontend
-VITE_CONSOLE_MOCK=true npm run dev
-```
+### Check the console before a review
 
-Open <http://127.0.0.1:5173>, enter `local-console-token`, and use these fixture
-views:
+1. Open Runs. Compare a known run with its GitHub PR or API record. Expand
+   Info, fold a repository and switch to List. Press `/` to search by folder,
+   PR number, run ID or commit. Filters can narrow the API request by trigger
+   ID and repository substring. Search and counts cover loaded records.
+   Load older runs and checks follows the signed API cursor.
+2. Open Drift. For each trigger, repository, account and folder, the filled
+   tile shows the latest recorded check. Select an older tile and follow
+   Latest drift check back. Failed, incomplete and missing results stay
+   unknown. Use Refresh for new activity. Active runs poll every five seconds.
+3. Open a run and compare its pinned SHA, folders and manifest with the API.
+   View output reads a text or JSON artifact on demand when authorized.
+   Plan binaries stay in storage. Apply and destroy stay on GitHub.
+4. Use the phone menu to check the admin pages if the role has admin reads.
+   New run supports plan, drift and report only. Reviewing the console
+   requires no submission.
 
-- `/` — cross-trigger in-progress, complete, failed, detected/clean/unknown drift, and expired-plan runs
-- `/?trigger_id=empty` — empty registry
-- `/runs/run-progress` — polling/in-progress detail
-- `/runs/run-complete` — complete folders and artifacts
-- `/runs/run-failed` — failure with corrective diagnostics
-- `/runs/run-drift` — authoritative drift-detected procedure
-- `/runs/run-drift-clean` — authoritative clean drift procedure
-- `/runs/run-drift-unknown` — unknown drift result
-- `/runs/run-expired-plan` — explicit expired binary-plan state
-
-## Local real API mode
-
-The browser still runs through Vite, which proxies `/api` to Hono. Supply
-short-lived AWS environment credentials to the Hono process.
-
-Terminal 1:
-
-```bash
-cd frontend
-npm run build:server
-CONSOLE_TOKEN='<shared-console-token>' \
-OPENCI_TF_API_BASE='https://<api-id>.execute-api.<region>.amazonaws.com/<stage>' \
-AWS_REGION='<region>' \
-AWS_ACCESS_KEY_ID='<access-key-id>' \
-AWS_SECRET_ACCESS_KEY='<secret-access-key>' \
-AWS_SESSION_TOKEN='<session-token-if-present>' \
-npm start
-```
-
-Terminal 2:
-
-```bash
-cd frontend
-npm run dev
-```
-
-Open <http://127.0.0.1:5173> and enter the same shared console token. Runs lists
-all trigger partitions authorized by the caller policy; `trigger_id` and `repo`
-are optional server-side filters.
+For a local check without AWS, run
+`CONSOLE_MOCK_API=1 CONSOLE_TOKEN=local-console-token just console-local`
+and sign in with `local-console-token`. Only the local development server
+can serve these fixtures. The [offline design](../docs/console-preview/README.md)
+is a separate simulation. The production console uses
+the authenticated API and ships no preview data.
 
 ## Production build and checks
 
@@ -113,19 +87,22 @@ decrypts that exact SSM SecureString once at cold start. The Hono server serves
 static files without auth and enforces `Authorization: Bearer <token>` on every
 `/api/*` request.
 
-## Contract notes
+## Data and assets
 
-- Runs are listed across authorized trigger partitions with server-side trigger
-  and repository filtering plus stable cursor pagination.
-- Run records may omit folder count, and manifests do not expose authoritative
-  per-step outcomes. The UI renders an em dash for an unavailable count and
-  labels artifact presence as `FILED`; it never converts output existence into a
-  successful step outcome.
-- Drift classification comes only from `drift_detected`. A successful run
-  without that field remains `COMPLETE` with a visible unknown-result note.
-- Gate folder rows are retained latest-run observations of pinned repository
-  config. Their SHA/run/time source fields are visible and absence is not rendered
-  as an opt-out.
+Runs reads authorized `GET /runs` pages newest first and requests the folder
+summaries for those runs with bounded concurrency. Ten rows make a display
+page. The plus sign in the rail means older API pages remain. The registry
+order determines recency before display filters or sorting. Runs without a
+resolved folder remain available by run ID. The pipeline view uses the same
+records. The API does not supply plan change totals on the registry rows.
 
-The self-hosted Barlow Condensed font files are licensed under the OFL included
-at `public/fonts/OFL.txt`.
+Execution and drift findings are separate. Only a successful drift execution
+and an explicit boolean from the applicable run or folder establish its result.
+A missing folder result never inherits a clean run result. FILED refers to a
+manifest entry, independently of whether the step succeeded. A gate
+observation describes the last observed pinned config for one folder.
+
+The owl, Terraform mark, Lucide icons, Inter and JetBrains Mono fonts and
+styles come from [the approved console design](../docs/console-preview/DESIGN.md).
+Font and icon licenses ship under `public/fonts/`. The Terraform mark comes
+from SVG Logos via Iconify (CC0). Trademarks belong to their owners.

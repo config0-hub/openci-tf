@@ -3,7 +3,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { advanceCursor, CursorPagination, retreatCursor } from "./Pagination";
-import { RunStateEvidence } from "./RunsIndex";
+import { RunStateEvidence } from "./Activity";
 
 function stateHtml(run: { action: "plan" | "drift" | "report"; status: string; drift_detected?: boolean }): string {
   return renderToStaticMarkup(<RunStateEvidence run={run} />);
