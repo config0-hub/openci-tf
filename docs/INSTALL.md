@@ -28,9 +28,14 @@ exists in either mode.
 - Node 20+, npm, and `zip` when deploying the optional console component.
 - For standalone, the engine repository checked out next door (default `../aws-execution-engine`,
   override with `ENGINE_REPO_PATH`).
-- Export `AWS_REGION` and `OPENCI_TF_PROJECT` before configuration and keep them
-  set through registration, verification and teardown. Defaults are
-  `us-east-1` (or `AWS_DEFAULT_REGION` when set) and `openci-tf`.
+- For new standalone and Config0 add-on installs, **use the default project
+  `openci-tf`**. Leave `OPENCI_TF_PROJECT` unset or export
+  `OPENCI_TF_PROJECT=openci-tf` before configuration. With a custom project,
+  registration and standalone `just verify` can succeed while
+  [PR commands cannot start](GITHUB_WEBHOOK.md#project-name-and-webhook-access).
+- Export `AWS_REGION` before configuration. It defaults to `AWS_DEFAULT_REGION`
+  when set, otherwise `us-east-1`. Keep the installation's project and Region
+  through registration, verification and teardown.
   Registration and `just account-set-apply` use `<project>-settings`.
   Explicit region, table and role flags take precedence where supported.
 - Behind a TLS-intercepting proxy, export `EXTRA_CA_CERT=docker/certs/extra-ca.crt`
@@ -125,8 +130,9 @@ What each component does:
    `engine_image_uri` set to that mirrored tag. Both roots keep their state in
    the same bucket. New installs use `openci-tf-engine-<account-id>-internal`
    and `openci-tf-engine-<account-id>-done`. The latter is separate from the
-   foundation bucket `openci-tf-done-<account-id>`. With a custom `OPENCI_TF_PROJECT`,
-   replace `openci-tf` with that project name (up to 34 characters for new installs).
+   foundation bucket `openci-tf-done-<account-id>`. On existing installations
+   with a custom project, the engine bucket names use that project prefix
+   (up to 34 characters for the new naming scheme).
    If this account owns either legacy engine bucket (`openci-tf-internal` or
    `openci-tf-done`), the installer keeps the original names. Uninstall uses the
    saved engine tfvars and `just verify-clean` checks both naming schemes.
@@ -162,6 +168,11 @@ It does not run bootstrap or the engine component; state for every infra root
 lives in the tenant bucket and the deploy reuses the tenant engine by name
 (`install_mode = "config0-addon"` on the deploy root). Requires `tofu` >= 1.10
 on PATH (the installers fail loud below that).
+
+For a new add-on, keep `OPENCI_TF_PROJECT` at its default `openci-tf` for
+[webhook access](GITHUB_WEBHOOK.md#project-name-and-webhook-access).
+Set `engine_name` to the existing tenant engine's prefix. It can differ
+from the project name.
 
 The Lambda image is not built locally. A GitHub release publishes it to GHCR at
 the checked-in `IMAGE_VERSION` tag and records the pushed digest in the release

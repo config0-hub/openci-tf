@@ -1,11 +1,28 @@
 # GitHub webhook
 
-Store the webhook HMAC secret in SSM, then use `just create-webhook` (which
-invokes `scripts/create_webhook.sh`) with SSM paths for both the webhook secret
-and the GitHub control token. The endpoint is the deploy output plus
+For standalone installs, store the webhook HMAC secret in SSM, then run
+`just create-webhook`. It calls `scripts/create_webhook.sh` with SSM paths for
+the webhook secret and GitHub control token. The endpoint is the deploy output plus
 `/webhook/<trigger-id>`. Events are restricted to PR/comment activity and webhook
 signatures are verified. Raw Terraform is fallback; the `just` recipe is
 canonical.
+
+## Project name and webhook access
+
+Use the default `openci-tf` project for new standalone and Config0 add-on
+installs. The tenant's `engine_name` can differ. Repository registration
+uses the installer's AWS credentials. Standalone `just verify` checks deployed
+resources. Neither proves the webhook Lambda role can read its SSM parameters.
+
+The shipped role allows `ssm:GetParameter` under `/<project>/*`. For example,
+the `acme` project gets `/acme/*`, but the webhook reads
+`/openci-tf/install/<project>/webhook_secret` to verify the signature and
+`/openci-tf/clone-token/<repo-token-name>` to call GitHub. Both paths fall
+outside that prefix. If either read fails, PR commands cannot start even
+with the correct settings table and Region.
+
+The control token path has a fixed prefix. Keep access repository-specific.
+A shared grant could expose other repositories' tokens.
 
 ## Registration in config0-addon installs
 
