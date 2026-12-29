@@ -548,7 +548,8 @@ class _FakeDynamoDb:
     def _key(key_or_item):
         return (key_or_item["pk"]["S"], key_or_item["sk"]["S"])
 
-    def get_item(self, TableName, Key):
+    def get_item(self, TableName, Key, ConsistentRead=False):
+        assert ConsistentRead
         self.calls.append(("get_item", Key))
         item = self.items.get(self._key(Key))
         return {"Item": item} if item is not None else {}
@@ -630,7 +631,7 @@ def test_main_runs_comment_probe_before_any_activation(monkeypatch):
     order = []
     monkeypatch.setattr(module, "comment_probe", lambda github, args: order.append("probe"))
     monkeypatch.setattr(module, "get_or_create_secret", lambda ssm, path: (order.append("secret"), "s")[1])
-    monkeypatch.setattr(module, "apply_repo_settings", lambda dynamodb, args, path: order.append("settings"))
+    monkeypatch.setattr(module, "apply_repo_settings", lambda dynamodb, args, path, prior: order.append("settings"))
     monkeypatch.setattr(module, "reconcile_webhook", lambda github, args, secret, **kw: (order.append("webhook"), (1, True, None))[1])
     monkeypatch.setattr(module, "record_hook_id", lambda ssm, args, hook_id: (order.append("record"), "p")[1])
 
@@ -1011,3 +1012,72 @@ def test_activate_registration_second_run_converges_without_new_hook():
     assert [call for call in github.calls if call[0] in ("POST", "DELETE")] == []
     assert set(dynamodb.items) == {("repo", "trig"), ("account", "hub-111122223333")}
     assert dynamodb.items[("repo", "trig")]["repo_name"] == {"S": "owner/sample-target-repo"}
+
+
+@pytest.mark.parametrize(
+    "prior_review, prior_apply, request_review, expected_review, expected_apply",
+    [
+        (True, False, False, True, False),
+        (False, True, True, True, True),
+        (None, None, False, None, False),  # Legacy account rows default to disabled.
+    ],
+)
+def test_repeat_registration_keeps_operator_gates(
+    prior_review, prior_apply, request_review, expected_review, expected_apply
+):
+    module = _register_module()
+    args = _register_args(require_approval=request_review)
+    repo = {"pk": {"S": "repo"}, "sk": {"S": args.trigger_id}, "repo_name": {"S": args.repo}}
+    account = module.account_alias_item(args, "111122223333")
+    if prior_review is not None:
+        repo["require_approval"] = {"BOOL": prior_review}
+    if prior_apply is None:
+        del account["enable_apply"]
+    else:
+        account["enable_apply"] = {"BOOL": prior_apply}
+    repo_key = ("repo", args.trigger_id)
+    account_key = ("account", args.account_alias)
+    dynamodb = _FakeDynamoDb({repo_key: repo, account_key: account})
+    github = _FakeGitHub(hooks=[{"id": 9, "config": {"url": f"{args.webhook_url}/{args.trigger_id}"}}])
+
+    hook_id = module.activate_registration(
+        github, _FakeSsm(), dynamodb, args, "secret", "/openci-tf/install/openci-tf/webhook_secret", "111122223333"
+    )
+
+    assert hook_id == 9
+    assert [call[0] for call in github.calls] == ["GET", "PATCH"]
+    assert (
+        dynamodb.items[repo_key].get("require_approval", {}).get("BOOL"),
+        dynamodb.items[account_key]["enable_apply"]["BOOL"],
+    ) == (expected_review, expected_apply)
+
+
+def test_registration_defaults_are_scoped_to_each_binding():
+    module = _register_module()
+    args = _register_args()
+    dynamodb = _FakeDynamoDb()
+
+    def register():
+        module.activate_registration(
+            _FakeGitHub(hooks=[]), _FakeSsm(), dynamodb, args, "secret",
+            "/openci-tf/install/openci-tf/webhook_secret", "111122223333",
+        )
+
+    register()
+    repo = dynamodb.items[("repo", args.trigger_id)]
+    account = dynamodb.items[("account", args.account_alias)]
+    assert "require_approval" not in repo
+    assert account["enable_apply"] == {"BOOL": True}
+
+    repo["require_approval"] = {"BOOL": True}
+    account["account_id"] = {"S": "999900001111"}
+    account["enable_apply"] = {"BOOL": False}
+    register()
+    assert dynamodb.items[("repo", args.trigger_id)]["require_approval"] == {"BOOL": True}
+    assert dynamodb.items[("account", args.account_alias)]["enable_apply"] == {"BOOL": True}
+
+    dynamodb.items[("account", args.account_alias)]["enable_apply"] = {"BOOL": False}
+    args.trigger_id = "new-trigger"
+    register()
+    assert "require_approval" not in dynamodb.items[("repo", args.trigger_id)]
+    assert dynamodb.items[("account", args.account_alias)]["enable_apply"] == {"BOOL": False}

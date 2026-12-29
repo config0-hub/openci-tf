@@ -257,9 +257,9 @@ The journey composes four phases:
    existing hook is found by that recorded id, then by its URL, and patched in
    place; a second hook is never created. A failure after partial activation
    rolls the settings rows and webhook back. A live installation refuses a
-   different repository until it is explicitly removed. Re-running the same
-   registration converges: no bootstrap commit, no new hook, settings rows
-   rewritten with the same values, exit 0. See
+   different repository until it is explicitly removed. Repeating registration
+   refreshes the settings and reuses the hook without a new bootstrap commit.
+   It keeps the [existing review and hub mutation settings](#after-install). See
    [docs/GITHUB_WEBHOOK.md](GITHUB_WEBHOOK.md).
 
 The journey stops at the first failed phase; later phases do not run and the
@@ -503,8 +503,18 @@ Every component also has an individual `<name>-destroy` recipe.
 
 ## After install
 
-The add-on registers the hub alias with `enable_apply` set to true, along with
-the repository and webhook. Folder and confirmation gates still apply.
+The add-on sets `enable_apply` to true for a new hub alias and account ID
+binding. Repeating the install with the same alias and account ID keeps
+the current setting. A missing flag on an existing account stays disabled.
+Use `just account-set-apply <alias> false` to disable apply and destroy or
+`just account-set-apply <alias> true` to enable them. Folder and confirmation
+gates still apply.
+
+PR review is optional for a new registration. You can require it with
+`--require-approval` on `just register-repo` or `install/register_repo.py`.
+Both install modes keep that requirement when you register the same
+repository and trigger ID again without the flag.
+
 For standalone, store the webhook secret, the repository-scoped GitHub control PAT, and any
 private-module token as separate SSM/KMS SecureStrings, then run
 `just register-repo`, `just register-account`, and `just create-webhook`;
@@ -514,7 +524,9 @@ fine-grained PAT scoped to **Only selected repositories** for the registered
 repo, with Metadata read, Contents read, Pull requests read, and Issues
 read/write; see [docs/GITHUB_TOKEN.md](GITHUB_TOKEN.md). `just register-repo`
 runs a read-only GitHub capability verifier before it writes the registration
-row and fails loud on missing access. Initialize the repository/default branch
+row. Without `--require-approval`, it also needs `dynamodb:GetItem` on the
+settings table to check the prior review setting. A failed read stops the
+registration before any write. Initialize the repository/default branch
 before registration so the Contents check can pass; pass
 `--github-capability-collaborator` if the token owner is not a direct
 collaborator.

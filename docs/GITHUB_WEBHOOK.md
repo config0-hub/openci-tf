@@ -36,7 +36,7 @@ A shared grant could expose other repositories' tokens.
    `/openci-tf/install/<project>/webhook_secret` (reused when it already
    exists),
 3. writes the repository settings row (trigger id, repo, token SSM path,
-   pinned scan-tool download URLs), and
+   pinned scan-tool download URLs) and the hub account alias, and
 4. creates or reconciles the GitHub webhook against the deploy's
    `webhook_url`, recording the hook id at
    `/openci-tf/install/<project>/webhook_hook_id` so removal can delete the
@@ -45,10 +45,14 @@ A shared grant could expose other repositories' tokens.
    releases before 1.03, also matches) and patched to the current URL, events,
    and secret. A second hook is never created for the same trigger.
 
-Re-runs converge; every failure is fatal. Nothing is activated before the
-probe passes, and a failure after the settings row is written rolls the
-partial activation back (a newly created hook is deleted; the settings row
-is removed or restored) before the error is re-raised.
+Repeating registration keeps required PR review for the same trigger and
+repository, just as standalone `just register-repo` does. The add-on also
+keeps apply and destroy disabled if you disabled them for the same hub alias
+and account ID. See [registration defaults](INSTALL.md#after-install).
+
+Nothing is activated before the probe passes. If webhook setup fails after
+the settings writes, registration restores the previous rows and hook or
+removes newly created ones before reporting the error.
 
 ## Command set
 

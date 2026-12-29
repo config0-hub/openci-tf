@@ -61,6 +61,14 @@ if [[ "${1:-}" == "ssm" && "${2:-}" == "get-parameter" ]]; then
   printf '%s\n' "${MOCK_SSM_TOKEN:?}"
   exit 0
 fi
+if [[ "${1:-}" == "dynamodb" && "${2:-}" == "get-item" ]]; then
+  printf '%s\n' "read" >>"${MOCK_LOG:?}"
+  [[ "${MOCK_READ_RC:-0}" == 0 ]] || exit "$MOCK_READ_RC"
+  if [[ -f "$LAST_ITEM" ]]; then
+    jq '{Item: .}' "$LAST_ITEM"
+  fi
+  exit 0
+fi
 if [[ "${1:-}" == "dynamodb" && "${2:-}" == "put-item" ]]; then
   printf '%s\n' "dynamodb" >>"${MOCK_LOG:?}"
   while [[ $# -gt 0 ]]; do
@@ -122,7 +130,7 @@ expect_rc "register verifies SSM token before DynamoDB put-item" 0 env PATH="${M
   MOCK_VERIFIER_ARGV="${MOCK_VERIFIER_ARGV}" MOCK_SSM_TOKEN="${MOCK_SSM_TOKEN}" LAST_ITEM="${LAST_ITEM}" \
   "${ROOT}/scripts/register_repo.sh" "${COMMON_ARGS[@]}" --github-capability-collaborator known-user
 
-printf 'ssm\nverifier\ndynamodb\n' >"${MOCK_DIR}/expected-order.log"
+printf 'ssm\nverifier\nread\ndynamodb\n' >"${MOCK_DIR}/expected-order.log"
 diff -u "${MOCK_DIR}/expected-order.log" "$MOCK_LOG"
 [[ "$(<"$MOCK_VERIFIER_STDIN")" == "$MOCK_SSM_TOKEN" ]]
 if grep -q -- "$MOCK_SSM_TOKEN" "$MOCK_VERIFIER_ARGV"; then
@@ -140,6 +148,7 @@ item = json.load(open(sys.argv[1]))
 assert item["git_url"]["S"] == "https://github.com/org/repo.git"
 assert item["ssm_openci_tf_github_token"]["S"] == "/openci-tf/clone-token/smoke-token"
 assert item["upstream_urls"]["M"]["terraform:1.10.5"]["S"].startswith("https://")
+assert "require_approval" not in item
 assert "tamper" not in json.dumps(item)
 print("PASS: register item encoding")
 PY
@@ -171,9 +180,27 @@ check_registration() {
     --secret-ssm /mock/secret --github-token-ssm /mock/token "${@:1:2}"
   "$ROOT/scripts/register_repo.sh" "${COMMON_ARGS[@]}" "$@"
   [[ $(grep -c "^ssm get-parameter .*--region $region " "$MOCK_LOG.args") == 3 ]]
+  grep -Fq -- "dynamodb get-item --region $region --table-name $table " "$MOCK_LOG.args"
+  grep -Fq -- '--key {"pk":{"S":"repo"},"sk":{"S":"trigger-smoke"}} --consistent-read' "$MOCK_LOG.args"
   grep -Fq -- "dynamodb put-item --region $region --table-name $table " "$MOCK_LOG.args"
   [[ $(jq -r .aws_default_region.S "$LAST_ITEM") == "$region" ]]
 }
 check_registration eu-west-1 acme-settings
 check_registration us-west-2 other --region us-west-2 --table other
 echo "PASS custom repo and webhook settings"
+
+"$ROOT/scripts/register_repo.sh" "${COMMON_ARGS[@]}" --require-approval
+jq -e '.require_approval.BOOL == true' "$LAST_ITEM" >/dev/null
+"$ROOT/scripts/register_repo.sh" "${COMMON_ARGS[@]}"
+jq -e '.require_approval.BOOL == true' "$LAST_ITEM" >/dev/null
+echo "PASS repeat registration retains required approval"
+
+"$ROOT/scripts/register_repo.sh" "${COMMON_ARGS[@]}" --repo-name org/other --git-url https://github.com/org/other.git
+jq -e 'has("require_approval") | not' "$LAST_ITEM" >/dev/null
+echo "PASS a different repository gets the new registration default"
+
+: >"$MOCK_LOG"
+expect_rc "failed settings read stops registration" 42 env MOCK_READ_RC=42 \
+  "$ROOT/scripts/register_repo.sh" "${COMMON_ARGS[@]}"
+printf 'ssm\nverifier\nread\n' >"${MOCK_DIR}/expected-read-failure.log"
+diff -u "${MOCK_DIR}/expected-read-failure.log" "$MOCK_LOG"

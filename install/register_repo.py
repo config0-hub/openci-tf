@@ -158,7 +158,9 @@ def account_alias_item(args: argparse.Namespace, account_id: str) -> dict:
     }
 
 
-def apply_repo_settings(dynamodb, args: argparse.Namespace, webhook_secret_ssm: str) -> None:
+def apply_repo_settings(
+    dynamodb, args: argparse.Namespace, webhook_secret_ssm: str, prior_item: dict | None = None
+) -> None:
     upstream_urls = json.loads(args.upstream_urls_json)
     if not isinstance(upstream_urls, dict) or not upstream_urls:
         raise RegistrationError("--upstream-urls-json must be a non-empty JSON object")
@@ -181,14 +183,24 @@ def apply_repo_settings(dynamodb, args: argparse.Namespace, webhook_secret_ssm: 
     }
     if args.infracost_api_key_ssm:
         item["ssm_infracost_api_key"] = {"S": args.infracost_api_key_ssm}
-    if args.require_approval:
+    if args.require_approval or (
+        prior_item
+        and prior_item.get("repo_name") == item["repo_name"]
+        and prior_item.get("require_approval") == {"BOOL": True}
+    ):
         item["require_approval"] = {"BOOL": True}
     dynamodb.put_item(TableName=args.table, Item=item)
     print(f"applied repo settings for {args.repo} (trigger_id={args.trigger_id}) to {args.table}")
 
 
-def apply_account_alias(dynamodb, args: argparse.Namespace, account_id: str) -> None:
-    dynamodb.put_item(TableName=args.table, Item=account_alias_item(args, account_id))
+def apply_account_alias(
+    dynamodb, args: argparse.Namespace, account_id: str, prior_item: dict | None = None
+) -> None:
+    item = account_alias_item(args, account_id)
+    if prior_item and prior_item.get("account_id") == item["account_id"]:
+        # As in load_account_alias, a missing flag on an existing row means disabled.
+        item["enable_apply"] = {"BOOL": prior_item.get("enable_apply") == {"BOOL": True}}
+    dynamodb.put_item(TableName=args.table, Item=item)
     print(
         f"applied hub account alias {args.account_alias} ({account_id}) to {args.table}"
     )
@@ -435,11 +447,11 @@ def activate_registration(
     repo_key = {"pk": {"S": "repo"}, "sk": {"S": args.trigger_id}}
     account_key = {"pk": {"S": "account"}, "sk": {"S": args.account_alias}}
     prior_items = {
-        "repo": dynamodb.get_item(TableName=args.table, Key=repo_key).get("Item"),
-        "account": dynamodb.get_item(TableName=args.table, Key=account_key).get("Item"),
+        "repo": dynamodb.get_item(TableName=args.table, Key=repo_key, ConsistentRead=True).get("Item"),
+        "account": dynamodb.get_item(TableName=args.table, Key=account_key, ConsistentRead=True).get("Item"),
     }
-    apply_repo_settings(dynamodb, args, webhook_secret_ssm)
-    apply_account_alias(dynamodb, args, account_id)
+    apply_repo_settings(dynamodb, args, webhook_secret_ssm, prior_items["repo"])
+    apply_account_alias(dynamodb, args, account_id, prior_items["account"])
     hook_id: int | None = None
     hook_created = False
     prior_hook_state: dict | None = None
