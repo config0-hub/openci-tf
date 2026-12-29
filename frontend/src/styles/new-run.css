@@ -9,8 +9,10 @@
 .procedure-fieldset{border:0;margin:0;padding:0;min-width:0}
 .procedure-fieldset legend{padding:0 0 8px}
 .choice-bank label{min-height:40px;border:1px solid var(--edge);padding:8px 16px;border-radius:12px;cursor:pointer;gap:6px}
+.choice-bank label:hover{border-color:var(--accent);text-decoration:underline;text-underline-offset:3px}
 .choice-bank label:has(:checked){background:var(--pick);border-color:var(--accent)}
-.choice-bank input{margin:0}
+.choice-bank label:focus-within{outline:var(--ring);outline-offset:1px}
+.choice-bank input{margin:0;outline:none}
 .choice-bank b{display:none}
 .validation-checklist ol{list-style:none;padding:0;margin-top:16px;gap:8px}
 .validation-checklist i{flex:auto}

@@ -15,7 +15,7 @@
 .gate-section-heading{margin:16px 0 0}
 .cursor-pagination{margin-top:18px;flex-wrap:wrap}
 .cursor-pagination button{background:var(--raise);color:var(--ink);font-size:12px}
-.cursor-pagination button:hover{background:var(--pick)}
+.cursor-pagination button:enabled:hover{background:var(--pick)}
 @media(max-width:760px){
  .procedure-page{padding:15px var(--gap)}
  .reference-row,.gate-memory{display:grid;gap:12px}

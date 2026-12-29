@@ -2,7 +2,7 @@
 .tree{
  --indent:57px;--repo-width:216px;--gutter:64px;
  position:relative;isolation:isolate;border:1px solid var(--line);border-radius:var(--radius);
- padding:18px 18px 25px;background:radial-gradient(circle,var(--grid) 1px,transparent 1.15px) 0 0/20px 20px,var(--side)
+ padding:18px 18px 25px;background:radial-gradient(circle,var(--grid) 1px,transparent 1.15px) 0 0/20px 20px,var(--map)
 }
 .wires{position:absolute;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none;fill:none;stroke-width:2}
 .trunk{stroke:var(--stem)}
@@ -21,8 +21,10 @@
 .repo-node,.leaf{border:1px solid var(--line);position:relative;box-shadow:var(--shadow);border-radius:var(--radius);background:var(--paper)}
 .repo-node::before,.leaf::before{content:"";position:absolute;left:-5px;top:calc(50% - 4px);width:8px;height:8px;border-radius:50%;background:var(--stem)}
 .leaf::before{background:var(--branch)}
-.repo-node{width:100%;display:grid;grid-template-columns:minmax(0,1fr);min-height:96px;padding:13px 14px;gap:9px;align-content:center;background:var(--raise);border-color:color-mix(in srgb,var(--branch) 70%,var(--line));text-align:left}
+.repo-node{width:100%;display:grid;grid-template-columns:minmax(0,1fr);min-height:96px;padding:13px 14px;gap:9px;align-content:center;background:var(--tint);border-color:color-mix(in srgb,var(--branch) 70%,var(--line));text-align:left}
 .repo-node:hover,.repo-node:focus-visible{border-color:var(--icon);background:var(--pick)}
+.repo-node:hover code{text-decoration:underline;text-underline-offset:3px}
+.repo-node[aria-expanded=false]{background:var(--paper);border-style:dashed}
 .repo-head{gap:8px;color:var(--body);font-size:13px;line-height:20px}
 .repo-head svg:first-child{color:var(--icon);fill:color-mix(in srgb,var(--icon) 12%,transparent)}
 .repo-head b{margin-left:auto;background:var(--paper);color:var(--ink);border-radius:12px;min-width:22px;text-align:center;font-size:12px}
@@ -32,14 +34,15 @@
 .leaves{list-style:none;padding:10px 0 0;margin:0;min-width:0}
 .leaf{cursor:pointer}
 .leaf+.leaf{margin-top:10px}
-.leaf:hover,.leaf:focus-within,.leaf:has(.expand[aria-expanded=true]){border-color:var(--branch)}
+.leaf:hover,.leaf:focus-within{background:var(--faint);border-color:var(--accent)}
+.leaf:has(.expand[aria-expanded=true]){border-color:var(--accent);box-shadow:inset 4px 0 var(--accent),var(--shadow)}
 .leaf:has(.open:focus-visible){outline:var(--ring);outline-offset:2px}
 .leaf-line{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) minmax(115px,20%) auto;gap:12px;min-height:74px;padding:11px 14px 11px 16px}
 .leaf .run{min-width:0}
 .leaf-name{display:flex;align-items:center;gap:8px;min-width:0}
 .leaf .identity{gap:9px;flex-wrap:wrap;row-gap:4px}
 .leaf .open{font-size:14px;font-weight:700;text-decoration:underline;text-decoration-color:var(--edge);overflow-wrap:anywhere}
-.leaf:hover .open{text-decoration-color:currentColor}
+.leaf-line:hover:not(:has(.expand:hover,.link:hover)) .open{color:var(--strong);text-decoration-color:currentColor;text-decoration-thickness:2px}
 .leaf .type-icon{width:auto;height:auto;background:none;color:var(--icon)}
 .leaf .type-icon.dr{color:var(--blue)}
 .leaf .type-icon svg{width:16px;height:16px}
@@ -54,7 +57,8 @@
 .leaf .past-result{gap:2px}
 .leaf .past-result small{width:100%}
 .expand{gap:5px;min-height:32px;padding-inline:6px;border-radius:10px;color:var(--icon);font-size:13px}
-.expand:hover,.expand[aria-expanded=true]{background:var(--raise)}
+.expand:hover{background:var(--pick);text-decoration:underline;text-underline-offset:3px}
+.expand[aria-expanded=true]{background:var(--primary);color:var(--primary-ink)}
 .expand svg,.repo-head svg:last-child{transition:transform .18s ease-out}
 .expand[aria-expanded=true] svg{transform:rotate(180deg)}
 .repo-node[aria-expanded=false] svg:last-child{transform:rotate(-90deg)}
