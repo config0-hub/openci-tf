@@ -45,6 +45,12 @@ def _run(
     )
 
 
+@pytest.mark.parametrize("suite", ["test_register_repo.sh", "test_target_onboarding.sh"])
+def test_registration_shell_suite(suite: str) -> None:
+    result = _run(_REPO_ROOT / "tests" / "install" / suite)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 @pytest.mark.parametrize(
     ("hub_account_id", "target_account_id"),
     [
