@@ -21,6 +21,7 @@ from src.domain.engine.outer_execution_id import validate_outer_run_id
 from src.domain.formatters.console_urls import s3_object_console_url
 from src.domain.formatters.comment_bounds import (  # noqa: F401  (re-exported)
     _MAX_COMMENT_CHARS,
+    _TRUNCATION_NOTE,
     bound_comment,
 )
 from src.domain.github.comment_object_id import body_has_status_comment_marker_prefix
@@ -2092,6 +2093,7 @@ def pipeline_mutation_aggregate_comment(
     metadata_lines: list[str] | None = None,
     cumulative_succeeded: int | None = None,
     cumulative_failed: int | None = None,
+    reserved_text: str = "",
 ) -> str:
     """Render one stable aggregate pipeline apply/destroy checkpoint comment."""
     if not checkpoint_rows:
@@ -2133,7 +2135,8 @@ def pipeline_mutation_aggregate_comment(
             f"| {row['checkpoint_index']}/{checkpoint_count} | `{row['folder']}` | "
             f"{plan_label} | {row['confirmation_status']} | {row['result_label']} |"
         )
-    lines.append("")
+    summary = "\n".join(lines) + "\n"
+    details = []
     for row in checkpoint_rows:
         collapsible = _wrap_collapsed(
             f"Step {row['checkpoint_index']}/{checkpoint_count} · `{row['folder']}` · "
@@ -2149,12 +2152,21 @@ def pipeline_mutation_aggregate_comment(
                 if part
             ),
         )
-        lines.extend(["", collapsible])
-    if footer:
-        lines.extend(["", footer])
+        details.append("\n\n" + collapsible)
+    suffix = f"\n\n{footer}" if footer else ""
     if metadata_lines:
-        lines.extend(["", _wrap_collapsed("Metadata", "\n".join(metadata_lines))])
-    return bound_comment("\n".join(lines))
+        suffix += "\n\n" + _wrap_collapsed("Metadata", "\n".join(metadata_lines))
+
+    # Leave room for the command header and managed marker added at posting.
+    # Omit older plans whole so nested details cannot swallow the next commands.
+    max_chars = _MAX_COMMENT_CHARS - len(reserved_text)
+    body_chars = max_chars - len(suffix)
+    body_bytes = 65_536 - len((reserved_text + suffix).encode())
+    body = summary + "".join(details)
+    while details and (len(body) > body_chars or len(body.encode()) > body_bytes):
+        details.pop(0)
+        body = summary + _TRUNCATION_NOTE + "".join(details)
+    return bound_comment(body, max_chars=max_chars, suffix=suffix)
 
 
 def summary(

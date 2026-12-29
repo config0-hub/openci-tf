@@ -35,6 +35,7 @@ class _Aws:
         self.token_paths: list[str] = []
         self.tokens = {_TOKEN_PATH: "clone-token\n"}
         self.require_approval = False
+        self.enable_apply = False
 
     def resource(self, service: str, **_kwargs: Any) -> "_Aws":
         assert service == "dynamodb"
@@ -78,7 +79,7 @@ class _Aws:
                 "account_id": "123456789012",
                 "role_name": "openci-tf-executor-readonly",
                 "external_id": "openci-tf-0123456789abcdef",
-                "enable_apply": False,
+                "enable_apply": self.enable_apply,
             }
         }
 
@@ -468,6 +469,27 @@ def clone_tokens(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
     monkeypatch.setattr(create, "shallow_clone", shallow_clone)
     monkeypatch.setattr(create, "cleanup_clone", lambda _clone_dir: None)
     return tokens
+
+
+def test_missing_destroy_plan_reply_names_the_required_preview(
+    aws: _Aws, github: _GitHub, clone_tokens: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.domain.intent.plan_lookup import PlanLookupResult
+
+    aws.enable_apply = True
+    (tmp_path / "infra/a/.openci_tf/config.yaml").write_text(
+        "account_alias: target\ndestroy:\n  allow: true\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        "src.domain.intent.gates.find_newest_fresh_plan_run", lambda **kw: PlanLookupResult(match=None)
+    )
+    event = _event(action="destroy")
+    event["webhook_info"]["comment_body"] = "tf destroy infra/a"
+    result = create_handler(event, None)
+    assert result["intent_failed"] and not aws.puts
+    [response] = github.comments.values()
+    assert "## tf destroy refused" in response["body"]
+    assert "no fresh plan — run tf plan --destroy infra/a first" in response["body"]
 
 
 def test_one_token_read_per_create(

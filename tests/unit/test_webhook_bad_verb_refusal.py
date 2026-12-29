@@ -186,6 +186,11 @@ def test_webhook_invalid_tf_syntax_gets_audit_not_refusal(monkeypatch, command):
 
 @pytest.mark.parametrize("command,reason", [
     ("tf destroy a,b", "multi-folder destroy is not supported; use tf destroy pipeline <name>"),
+    ("tf plan --destroy infra/a, infra/b", "expected: tf plan --destroy <folder-or-csv>"),
+    ("tf plan --destroy all", "use explicit folder CSV targets such as tf plan --destroy infra/a,infra/b"),
+    ("tf plan --destroy", "tf plan --destroy requires a folder target"),
+    ("tf plan --destroy infra/a,", "expected: tf plan --destroy <folder-or-csv>"),
+    ("tf plan --destroy pipeline", "expected: tf plan --destroy pipeline <name>"),
     ("tf report pipeline data", "report is not supported for pipelines"),
     ("tf apply pipeline data step 0", "pipeline step must be an integer >= 1"),
     ("tf drift infra/vpc", "tf drift is only supported as tf drift pipeline <name>"),
@@ -199,7 +204,7 @@ def test_transient_help_explains_syntax_without_echoing_input(monkeypatch, comma
     assert json.loads(response["body"])["reason"] == "invalid_command"
     (audit, _), (help_body, _) = posted
     assert "| not supported |" in audit
-    assert reason in help_body
+    assert reason in help_body.splitlines()[2]
     assert "private-input" not in help_body
     assert "tf destroy <folder-or-csv>" not in help_body
     assert help_body.endswith(f"<!-- openci-tf:transient-help delivery:{_GUID_A} -->")

@@ -146,12 +146,13 @@ def evaluate_intent_gates(
             checked_plans=checked_plans,
         )
         if lookup.match is None:
+            plan = "tf plan --destroy" if action == "destroy" else "tf plan"
             if lookup.stale:
-                plan = "tf plan --destroy" if action == "destroy" else "tf plan"
                 command = replan or f"{plan} {folder}"
                 message = f"stale plan — re-run {command}"
             else:
-                message = f"no fresh plan — run {replan or 'tf plan'} first"
+                command = replan or (f"{plan} {folder}" if action == "destroy" else plan)
+                message = f"no fresh plan — run {command} first"
             failures.append(IntentGateFailure(message, folder=folder))
             continue
         match = lookup.match

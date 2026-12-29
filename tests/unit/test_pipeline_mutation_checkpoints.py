@@ -567,6 +567,58 @@ def test_pipeline_mutation_aggregate_handler_counts_add_up_over_checkpoints(monk
     assert "pending" not in body.split("**2 succeeded** · **0 failed**", 1)[1].split("\n", 1)[0]
 
 
+@pytest.mark.parametrize("action,flag", [("apply", ""), ("destroy", " --destroy")])
+@pytest.mark.parametrize("last_lines,value", [(170, "t3.micro"), (300, "t3.micro"), (100, "東京リージョン")])
+def test_large_checkpoint_post_keeps_commands_and_metadata(monkeypatch, action, flag, last_lines, value):
+    from src.platform.aws.run_registry import pipeline_aggregate
+    from src.services.render import handler as render
+
+    _stub_pipeline_mutation_render(monkeypatch)
+    state = {}
+    posted = []
+    monkeypatch.setattr(pipeline_aggregate, "get_pipeline_aggregate_state", lambda **kw: state)
+    monkeypatch.setattr(pipeline_aggregate, "save_pipeline_aggregate_state", lambda **kw: state.update(kw))
+
+    class Client:
+        def create_comment(self, repo, pr, body):
+            assert not posted
+            posted.append(body)
+            return 9001
+
+        def update_comment(self, repo, comment_id, body):
+            assert comment_id == 9001
+            posted.append(body)
+
+    monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
+    artifacts = {}
+    monkeypatch.setattr(render, "list_text_prefix", lambda *args: artifacts)
+    for step in range(1, 8):
+        event = _pipeline_mutation_render_event(step_index=step, step_count=10, folder=f"infra/f{step}")
+        event["action"] = action
+        event["requested_comment_body"] = f"tf {action} pipeline data/primary step {step}"
+        event["outcomes"][0]["source_plan_run_id"] = "1786000000000.abc12345"
+        lines = last_lines if step == 7 else 300
+        artifacts["plan-show.out"] = f'      + instance_type = "{value}"\n' * lines
+        render.handler(event, None)
+
+    assert len(posted) == 7
+    body = posted[-1]
+    plan = f"`tf plan{flag} pipeline data/primary`"
+    request = f"`tf {action} pipeline data/primary step 8`"
+    assert f"**Requested command:** `tf {action} pipeline data/primary step 7`" in body
+    assert "| 1/10 | `infra/f1` |" in body and "<summary>Step 7/10" in body
+    assert "Comment truncated for GitHub size limits" in body
+    assert len(state["checkpoint_rows"]) == 7
+    assert plan in body and request in body
+    assert body.index(plan) < body.index(request) < body.index("<summary>Metadata</summary>")
+    assert f"- Run ID: `{event['run_id']}`" in body
+    assert "- Source plan run ID: `1786000000000.abc12345`" in body
+    assert body.endswith(f"comment_object_id: org/repo:::pr-22::{action}:all")
+    assert body.count("<details>") == body.count("</details>")
+    assert body.count("```") % 2 == 0
+    assert len(body) <= 60_000 and len(body.encode()) <= 65_536
+
+
 def test_pipeline_mutation_render_deletes_plan_preview_placeholder(monkeypatch):
     from src.services.render import handler as render_handler
 

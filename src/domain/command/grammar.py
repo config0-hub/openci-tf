@@ -73,20 +73,23 @@ def parse_command(text: str) -> Command:
             )
         return Command(action=verb, all_flag=True, destroy_flag=destroy_flag)
 
+    plan = "tf plan --destroy" if destroy_flag else "tf plan"
     if not rest:
-        raise ParseError.syntax("tf plan requires a folder target")
+        raise ParseError.syntax(f"{plan} requires a folder target")
 
     if len(rest) > 1:
-        raise ParseError.syntax("expected: tf plan <folder-or-csv>")
+        raise ParseError.syntax(f"expected: {plan} <folder-or-csv>")
 
     target = rest[0]
     if target == "all":
         raise ParseError.syntax(
-            "tf plan all is not supported; use explicit folder CSV targets such as tf plan infra/a,infra/b"
+            f"{plan} all is not supported; use explicit folder CSV targets such as {plan} infra/a,infra/b"
         )
 
     folders = _parse_folder_list([target])
     if not folders:
+        if destroy_flag:
+            raise ParseError.syntax(f"expected: {plan} <folder-or-csv>")
         raise ParseError.syntax("a folder target is required")
     return Command(action=verb, folders=folders, destroy_flag=destroy_flag)
 
@@ -100,6 +103,8 @@ def _parse_read_only_pipeline_command(
     if verb == "report":
         raise ParseError.syntax("report is not supported for pipelines")
     if len(tokens) != 2:
+        if destroy_flag:
+            raise ParseError.syntax("expected: tf plan --destroy pipeline <name>")
         raise ParseError.syntax("expected: tf <verb> [--destroy] pipeline <name>")
     name = _validated_pipeline_name(tokens[1])
     return Command(action=verb, pipeline=name, destroy_flag=destroy_flag)

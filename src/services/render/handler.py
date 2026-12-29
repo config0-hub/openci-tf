@@ -420,12 +420,15 @@ def _pipeline_mutation_aggregate_body(
         cumulative_succeeded=cumulative_succeeded,
         cumulative_failed=cumulative_failed,
     )
+    header = _with_command_context(event, "", include_metadata=False)
+    marker = _managed_comment_marker(webhook["repo_name"], webhook["pr_number"], action, "all")
     body = pipeline_mutation_aggregate_comment(
         action=action,
         pipeline=pipeline,
         checkpoint_count=step_count,
         checkpoint_rows=checkpoint_rows,
         footer=footer,
+        reserved_text=f"{header}\n\n{marker}",
         metadata_lines=[
             f"- Run ID: `{event.get('run_id')}`",
             f"- Source plan run ID: `{_source_plan_run_id(outcome) or event.get('run_id') or 'unknown'}`",
@@ -433,7 +436,7 @@ def _pipeline_mutation_aggregate_body(
         cumulative_succeeded=cumulative_succeeded,
         cumulative_failed=cumulative_failed,
     )
-    return body, checkpoint_rows, existing_comment_id
+    return header + body, checkpoint_rows, existing_comment_id
 
 
 def _append_footer(body: str, footer: str | None) -> str:
@@ -1167,15 +1170,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             client,
             repo,
             pr,
-            _with_command_context(
-                event,
-                aggregate_body,
-                run_id=run_id,
-                comments_removed=True,
-                include_account=False,
-                include_source_plan_run_id=False,
-                include_metadata=False,
-            ),
+            aggregate_body,
             action,
             "all",
             report_all=False,
