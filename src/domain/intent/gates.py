@@ -8,6 +8,7 @@ from typing import Protocol
 
 from src.core.errors import ConfigValidationError
 from src.core.models import FolderConfig, RepoSettings
+from src.domain.command.grammar import pipeline_plan_command
 from src.domain.config.pipeline import Pipeline
 from src.domain.accounts.aliases import AccountAlias, load_account_alias
 from src.domain.accounts.binding import account_binding_from_alias
@@ -76,6 +77,7 @@ def evaluate_intent_gates(
     approval_client: _ApprovalClient | None = None,
     now: int | None = None,
     prior_checkpoint_completed_at: int | None = None,
+    pipeline: str | None = None,
     checked_plans: CheckedPlans | None = None,
 ) -> IntentGateResult:
     """Run the ask-if tree for apply/destroy step 1."""
@@ -126,6 +128,7 @@ def evaluate_intent_gates(
     if failures:
         return IntentGateResult(ok=False, failures=failures)
 
+    replan = pipeline_plan_command(action, pipeline) if pipeline else None
     pins: list[FolderPlanPin] = []
     source_run_ids: set[str] = set()
     for folder in folders:
@@ -144,12 +147,11 @@ def evaluate_intent_gates(
         )
         if lookup.match is None:
             if lookup.stale:
-                if action == "apply":
-                    message = f"stale plan — re-run tf plan {folder}"
-                else:
-                    message = f"stale plan — re-run tf plan --destroy {folder}"
+                plan = "tf plan --destroy" if action == "destroy" else "tf plan"
+                command = replan or f"{plan} {folder}"
+                message = f"stale plan — re-run {command}"
             else:
-                message = "no fresh plan — run tf plan first"
+                message = f"no fresh plan — run {replan or 'tf plan'} first"
             failures.append(IntentGateFailure(message, folder=folder))
             continue
         match = lookup.match
@@ -167,12 +169,10 @@ def evaluate_intent_gates(
             plan_created_at=plan_created_at,
             prior_checkpoint_completed_at=prior_checkpoint_completed_at,
         ):
-            failures.append(
-                IntentGateFailure(
-                    "plan predates prior pipeline checkpoint — create a fresh plan for this folder",
-                    folder=folder,
-                )
-            )
+            message = "plan predates prior pipeline checkpoint — create a fresh plan"
+            if replan:
+                message += f" with {replan}"
+            failures.append(IntentGateFailure(message, folder=folder))
             continue
         source_run_ids.add(plan_run_id)
         pins.append(
@@ -193,7 +193,10 @@ def evaluate_intent_gates(
         return IntentGateResult(ok=False, failures=failures)
 
     if len(folders) > 1 and len(source_run_ids) != 1:
-        failures.append(IntentGateFailure("folders resolve to different source plan runs"))
+        message = "folders resolve to different source plan runs"
+        if replan:
+            message += f" — re-run {replan}"
+        failures.append(IntentGateFailure(message))
         return IntentGateResult(ok=False, failures=failures)
 
     source_run_id = next(iter(source_run_ids)) if source_run_ids else ""

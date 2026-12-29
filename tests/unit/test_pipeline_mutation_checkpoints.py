@@ -11,11 +11,11 @@ import pytest
 from src.domain.command.grammar import ParseError, parse_command
 from src.domain.config.pipeline import Pipeline, Step, checkpoint_count, flatten_pipeline_folders
 from src.domain.formatters.artifacts import pipeline_mutation_aggregate_comment
-from src.domain.intent.gates import evaluate_intent_gates
 from src.domain.intent.models import IntentGateFailure, IntentRecord
 from src.domain.intent.plan_lookup import PlanLookupResult
 from src.platform.github.client import GitHubClient
 from src.services.intent.create import create_intent
+from src.services.render.handler import _pipeline_mutation_footer
 
 
 @pytest.fixture(autouse=True)
@@ -153,54 +153,62 @@ def test_apply_pipeline_intent_scopes_to_single_folder_checkpoint(monkeypatch):
     assert stored[0].step_count == 4
 
 
-def test_later_checkpoint_rejects_plan_before_prior_mutation(monkeypatch):
+@pytest.mark.parametrize("action,folder", [("apply", "infra/rds"), ("destroy", "infra/ec2")])
+def test_later_checkpoint_requires_the_printed_replan(monkeypatch, action, folder):
     from src.core.models import FolderConfig, MutationVerbConfig
 
-    folder = "infra/rds"
+    pipeline = _parallel_pipeline()
+    event = {"webhook_info": {
+        "pipeline": pipeline.name, "pipeline_step_index": 1, "pipeline_step_count": 4,
+    }}
+    footer = _pipeline_mutation_footer(event, action, [{"status": "succeeded", "succeeded": True}], [])
+    plan, step = footer.split("`")[1::2]
+    preview, request = parse_command(plan), parse_command(step)
+    assert preview.effective_action == ("plan_destroy" if action == "destroy" else "plan")
+    assert preview.pipeline == request.pipeline == pipeline.name
+    assert request.action == action and request.pipeline_step == 2
+
     configs = {
-        folder: FolderConfig(
-            account_alias="target", apply=MutationVerbConfig(allow=True)
-        )
+        name: FolderConfig(account_alias="target", **{action: MutationVerbConfig(allow=True)})
+        for name in flatten_pipeline_folders(pipeline)
     }
+    monkeypatch.setattr("src.services.intent.create.get_repo_settings", lambda *a, **kw: _intent_gate_settings())
+    monkeypatch.setattr("src.services.intent.create._pipeline_for_intent", lambda **kw: (pipeline, configs, "c" * 64))
+    monkeypatch.setattr("src.services.intent.create.find_latest_successful_pipeline_checkpoint", lambda **kw: {
+        "pipeline_sha256": "c" * 64, "run_id": "prior.run", "pipeline_checkpoint_completed_at": 100,
+    })
+    monkeypatch.setattr("src.domain.accounts.aliases.get_account_alias", lambda alias: {
+        "account_id": "123456789012", "enable_apply": True, "external_id": "openci-tf-0123456789abcdef",
+    })
+    stored = []
+    monkeypatch.setattr("src.services.intent.create.put_intent", stored.append)
+    times = dict.fromkeys(configs, 99)
 
-    def fake_lookup(**kwargs):
-        return PlanLookupResult(
-            match={
-                "run_id": "1787688123671.7e34ddd6",
-                "folder": folder,
-                "plan_sha256": "a" * 64,
-                "plan_artifact_name": "plan.tfplan",
-                "tf_runtime": "terraform",
-                "created_at": 1_600_000_000,
-            }
-        )
+    def fake_lookup(*, folder, **kwargs):
+        return PlanLookupResult(match={
+            "run_id": f"plan-{times[folder]}", "folder": folder, "plan_sha256": "a" * 64,
+            "plan_artifact_name": "plan.tfplan" if action == "apply" else "destroy.plan.tfplan",
+            "tf_runtime": "terraform", "created_at": times[folder],
+        })
 
-    monkeypatch.setattr(
-        "src.domain.intent.gates.load_account_alias",
-        lambda alias: SimpleNamespace(
-            account_id="123456789012",
-            enable_apply=True,
-        ),
-    )
     monkeypatch.setattr("src.domain.intent.gates.find_newest_fresh_plan_run", fake_lookup)
 
-    result = evaluate_intent_gates(
-        action="apply",
-        folders=[folder],
-        folder_configs=configs,
-        settings=SimpleNamespace(
-            trigger_id="t",
-            repo_name="org/repo",
-            require_approval=False,
-        ),
-        pr_number=1,
-        commit_hash="a" * 40,
-        prior_checkpoint_completed_at=1_700_000_000,
-    )
+    def next_intent():
+        return create_intent(
+            action=request.action, pipeline=request.pipeline, pipeline_step=request.pipeline_step,
+            folders=[], trigger_id="t", pr_number=1, commit_hash="a" * 40, github=_github,
+        )
 
-    assert not result.ok
-    assert result.failures
-    assert "fresh plan" in result.failures[0].message
+    failure, record = next_intent()
+    assert record is None and "predates" in failure.message and plan in failure.message
+    times[folder] = 101
+    failure, record = next_intent()
+    assert record is None and "different source" in failure.message and plan in failure.message
+    assert not stored
+    times.update(dict.fromkeys(configs, 102))
+    failure, record = next_intent()
+    assert failure is None and record["folders"] == [folder]
+    assert stored[0].source_run_id == "plan-102"
 
 
 def test_destroy_pipeline_intent_uses_reverse_checkpoint_order(monkeypatch):

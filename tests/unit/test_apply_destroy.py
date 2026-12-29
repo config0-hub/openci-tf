@@ -1189,7 +1189,8 @@ def test_pipeline_apply_footer_renders_next_step_and_completion():
 
     assert (
         _pipeline_mutation_footer(event, "apply", outcomes, [])
-        == "> [!NOTE]\n> Next step: `tf apply pipeline data/primary step 2`"
+        == "> [!NOTE]\n> Replan with `tf plan pipeline data/primary`.\n"
+        "> After reviewing the result, post `tf apply pipeline data/primary step 2`."
     )
 
     complete_event = {
@@ -1217,7 +1218,8 @@ def test_pipeline_apply_footer_destroy_renders_next_step():
     outcomes = [{"folder": "infra/vpc", "status": "succeeded", "succeeded": True}]
     assert (
         _pipeline_mutation_footer(event, "destroy", outcomes, [])
-        == "> [!NOTE]\n> Next step: `tf destroy pipeline data/primary step 2`"
+        == "> [!NOTE]\n> Replan with `tf plan --destroy pipeline data/primary`.\n"
+        "> After reviewing the result, post `tf destroy pipeline data/primary step 2`."
     )
 
 

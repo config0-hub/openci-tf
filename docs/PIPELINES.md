@@ -95,16 +95,21 @@ Apply order:
    openci-tf checks all the plans. If the checks pass, it pins the first
    folder's plan and posts `tf apply confirm <token>`.
 3. After `tf apply confirm <token>` succeeds, the aggregate comment shows the
-   result and the next required command before Metadata:
-   `tf apply pipeline X step 2` (or completion on the last checkpoint).
-4. Plan again before requesting the next checkpoint.
+   result. If another checkpoint remains, run `tf plan pipeline X` again.
+4. Review the new result, then post `tf apply pipeline X step 2` and confirm
+   with its new token. Repeat for each remaining checkpoint.
 
 Destroy uses the same checkpoint model in reverse flattened order:
 
 1. Preview with `tf plan --destroy pipeline X`.
 2. `tf destroy pipeline X` starts at the last folder in apply order.
-3. Each checkpoint gets its own fresh destroy plan and `tf destroy confirm <token>`.
-4. Ad hoc multi-folder `tf destroy a,b` is rejected; use `tf destroy pipeline <name>`.
+3. After `tf destroy confirm <token>` succeeds, run `tf plan --destroy pipeline X`
+   again if another checkpoint remains.
+4. Review the result, then post `tf destroy pipeline X step 2` and confirm
+   with its new token. Repeat for each remaining checkpoint.
+
+Post each command in a separate comment. Planning just the next folder can
+leave the remaining folders with plans from different runs.
 
 ### Machine-readable intent block
 
@@ -152,9 +157,11 @@ Common messages are:
 - `pipeline <name> step <n> requires a completed destroy of step <n-1> first`
 - `pipeline <name> changed since step <n-1> was applied; restart from step 1`
 - `pipeline <name> changed since step <n-1> was destroyed; restart from step 1`
-- `no fresh plan — run tf plan first`
-- `plan predates prior pipeline checkpoint — create a fresh plan for this folder`
+- `no fresh plan — run tf plan pipeline <name> first`
+- `plan predates prior pipeline checkpoint — create a fresh plan with tf plan pipeline <name>`
 - `folder '<folder>' is locked during pipeline resolution`
+
+For destroy, the recovery command is `tf plan --destroy pipeline <name>`.
 
 ## API
 

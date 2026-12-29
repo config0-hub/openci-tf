@@ -189,6 +189,7 @@ def _handle_unsupported_tf_command(
     comment_id: int | None,
     comment_body: str,
     delivery_id: str,
+    reason: str | None = None,
 ) -> None:
     marker = _delivery_marker(_TRANSIENT_HELP_MARKER_PREFIX, delivery_id)
     _delete_bot_comments_with_marker(client, repo, pr_number, marker)
@@ -204,7 +205,7 @@ def _handle_unsupported_tf_command(
     rejection_id = client.create_comment(
         repo,
         pr_number,
-        _with_delivery_marker(unsupported_command_help_comment(), marker),
+        _with_delivery_marker(unsupported_command_help_comment(reason), marker),
     )
     time.sleep(_UNSUPPORTED_REJECTION_SLEEP_SECONDS)
     delete_acknowledged_command_comment(client, repo, rejection_id)
@@ -396,10 +397,11 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         )
     try:
         cmd = _parse_issue_comment(info)
-    except ParseError:
+    except ParseError as parse_error:
         if info.pr_number and _starts_with_tf_command(info.comment_body or ""):
             try:
                 _handle_unsupported_tf_command(
+                    reason=parse_error.public_reason,
                     client=client,
                     repo=settings.repo_name,
                     pr_number=info.pr_number,

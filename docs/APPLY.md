@@ -100,8 +100,9 @@ run ID, triggering and confirmation comment IDs) live only in the collapsed
 Metadata section; confirmation tokens remain redacted.
 
 Multi-folder pipeline apply and destroy update one stable managed PR comment after
-each checkpoint. The comment shows the fresh pinned plan, confirmation status, and
-the next required `tf apply pipeline` / `tf destroy pipeline` command before Metadata.
+each checkpoint. The comment shows the pinned plan and confirmation status.
+When another checkpoint remains, it asks for a full `tf plan pipeline <name>`
+or `tf plan --destroy pipeline <name>` before the next numbered step.
 The long IMPORTANT/CAUTION fresh-plan explanation appears only while the current
 checkpoint is waiting for confirmation; terminal checkpoint success or failure omits it.
 Aggregate destroy summaries for ad hoc single-folder destroy still list every folder

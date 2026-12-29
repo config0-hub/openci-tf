@@ -72,7 +72,8 @@ the webhook returns `502` and starts no run.
 ## Rejected commands and closed or unreadable pull requests
 
 A `tf` comment with invalid syntax or invalid run-request fields gets a `not
-supported` row and a transient help comment listing the accepted forms. After 10
+supported` row and a transient help comment listing the accepted forms. For
+syntax errors the help includes the grammar reason without quoting the input. After 10
 seconds the help comment and the user's comment are deleted; the response is
 `200 {"reason": "invalid_command"}`. If the audit row or help comment cannot be
 written, the webhook returns `502`, deletes nothing, and starts no run.

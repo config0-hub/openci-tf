@@ -14,6 +14,7 @@ import requests
 from src.core.logging import get_logger
 from src.core.models import DEFAULT_APPLY_GRACE_SECONDS, DEFAULT_DESTROY_GRACE_SECONDS
 from src.core.terminal_evidence import redact_and_bound_terminal_evidence
+from src.domain.command.grammar import pipeline_plan_command
 from src.domain.engine.artifact_limits import (
     ALLOWED_ARTIFACT_CONTENT_TYPES,
     MAX_ARTIFACT_BYTES,
@@ -205,8 +206,9 @@ def _pipeline_mutation_footer(
         return None
     if step_index < step_count:
         return (
-            f"> [!NOTE]\n"
-            f"> Next step: `tf {action} pipeline {pipeline} step {step_index + 1}`"
+            "> [!NOTE]\n"
+            f"> Replan with `{pipeline_plan_command(action, pipeline)}`.\n"
+            f"> After reviewing the result, post `tf {action} pipeline {pipeline} step {step_index + 1}`."
         )
     verb = "applied" if action == "apply" else "destroyed"
     return f"> [!NOTE]\n> Pipeline `{pipeline}` complete ({step_count} folders {verb})."

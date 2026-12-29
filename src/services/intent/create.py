@@ -195,6 +195,7 @@ def _create_pipeline_mutation_intent(
         pipeline, checkpoint_index, reverse=reverse
     )
     all_gates = evaluate_intent_gates(
+        pipeline=pipeline.name,
         checked_plans=checked_plans,
         action=action,
         folders=gate_folders,
@@ -210,6 +211,7 @@ def _create_pipeline_mutation_intent(
         pipeline, checkpoint_index, reverse=reverse
     )
     checkpoint_gates = evaluate_intent_gates(
+        pipeline=pipeline.name,
         checked_plans=checked_plans,
         action=action,
         folders=[checkpoint_folder],
