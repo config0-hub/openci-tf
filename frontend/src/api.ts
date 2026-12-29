@@ -25,7 +25,7 @@ function consoleToken(): string {
   return token;
 }
 
-export async function apiFetch<T>(path: string, init: RequestInit = {}, expectedStatus?: number): Promise<TimedResponse<T>> {
+async function fetchJson<T>(path: string, init: RequestInit = {}, expectedStatus?: number) {
   const headers = new Headers(init.headers);
   headers.set("Authorization", `Bearer ${consoleToken()}`);
   if (init.body !== undefined && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
@@ -43,8 +43,11 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}, expected
   if (expectedStatus !== undefined && response.status !== expectedStatus) {
     throw new ApiError(response.status, `Expected HTTP ${expectedStatus}; received HTTP ${response.status}. ${text}`);
   }
-  const parsed = JSON.parse(text) as TimedResponse<T>;
-  const serverDate = response.headers.get("Date");
+  return { parsed: JSON.parse(text) as T, serverDate: response.headers.get("Date"), receivedAt };
+}
+
+export async function apiFetch<T>(path: string, init: RequestInit = {}, expectedStatus?: number): Promise<TimedResponse<T>> {
+  const { parsed, serverDate, receivedAt } = await fetchJson<TimedResponse<T>>(path, init, expectedStatus);
   const serverTime = serverDate ? Date.parse(serverDate) : Number.NaN;
   if (parsed && typeof parsed === "object" && Number.isFinite(serverTime)) {
     Object.defineProperty(parsed, RESPONSE_CLOCK_OFFSET, { value: serverTime - receivedAt, enumerable: true });
@@ -130,7 +133,11 @@ export function listFolders(runId: string, signal: AbortSignal) {
   ));
 }
 
-export function readArtifact(runId: string, folderId: string, name: string) {
+export async function readArtifact(runId: string, folderId: string, name: string) {
   const query = new URLSearchParams({ name });
-  return apiFetch<unknown>(`/runs/${encodeURIComponent(runId)}/folders/${encodeURIComponent(folderId)}/artifacts?${query}`);
+  // Artifact keys belong to the file, including any that match our clock metadata.
+  const { parsed } = await fetchJson<unknown>(
+    `/runs/${encodeURIComponent(runId)}/folders/${encodeURIComponent(folderId)}/artifacts?${query}`,
+  );
+  return parsed;
 }

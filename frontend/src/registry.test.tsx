@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { Source, Result } from "./Activity";
 import { checksForSelection, finding, indexRuns, execution } from "./registry";
-import { listRuns, listFolders, readArtifact } from "./api";
+import { getRunRegistryDetail, listRuns, listFolders, readArtifact, serverNow } from "./api";
 import type { RunRecord, FolderRecord } from "./types";
 
 const run: RunRecord = {
@@ -93,6 +93,38 @@ describe("GitHub source", () => {
 
 describe("registry HTTP boundary", () => {
   afterEach(() => vi.unstubAllGlobals());
+  it.each([
+    { payload: { results: [] } },
+    { payload: [{ result: "ok" }] },
+    { payload: { __openciTfClockOffsetMs: "file data", _openciTfClockOffsetMs: 42 } },
+  ])("preserves artifact JSON with a server Date header: $payload", async ({ payload }) => {
+    vi.stubGlobal("sessionStorage", { getItem: () => "unit-token" });
+    vi.stubGlobal("fetch", async () => Response.json(payload, { headers: { Date: new Date().toUTCString() } }));
+
+    const artifact = await readArtifact(run.run_id, folder.folder_id, "tfsec.json");
+    expect(artifact).toStrictEqual(payload);
+    expect(Object.getOwnPropertyNames(artifact)).toEqual(Object.getOwnPropertyNames(payload));
+  });
+
+  it("uses server time for registry and artifact expiry", async () => {
+    vi.stubGlobal("sessionStorage", { getItem: () => "unit-token" });
+    const server = Date.parse("2026-12-29T12:00:00Z");
+    const client = server + 60_000;
+    const headers = { Date: new Date(server).toUTCString() };
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(Response.json({ runs: [run] }, { headers }))
+      .mockResolvedValueOnce(Response.json(run, { headers }))
+      .mockResolvedValueOnce(Response.json({ folders: [folder] })));
+
+    const clock = vi.spyOn(Date, "now").mockReturnValue(client);
+    try {
+      expect(serverNow(await listRuns("", ""), client)).toBe(server);
+      expect((await getRunRegistryDetail(run.run_id)).clockOffsetMs).toBe(server - client);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("retains opaque cursors, repo and trigger scope, and uses authenticated reads for artifact names", async () => {
     vi.stubGlobal("sessionStorage", { getItem: () => "unit-token" });
     const requests: string[] = [];
