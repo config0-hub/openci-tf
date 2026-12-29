@@ -90,6 +90,14 @@ newest-first by the immutable registry creation key; `cursor` is one stable
 boundary across that merged result space. Page size defaults to 25 and is clamped
 to 1–100. Invalid cursors are rejected before DynamoDB I/O.
 
+A page can be short or empty when a trigger reaches its evaluation budget.
+Follow the returned cursor until it is absent.
+
+A run can outlive its stored files. Manifest and artifact reads return 404 for
+a confirmed missing key. An S3 read denial returns 403 with an artifact
+unavailable message because storage may also deny reads of expired files.
+Caller policy denials keep their own 403 messages.
+
 ## Drift result
 
 Run and folder registry responses can include `drift_detected: true|false` for

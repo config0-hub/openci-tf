@@ -12,6 +12,8 @@ from collections.abc import Callable
 from typing import Any
 from urllib.parse import unquote
 
+from botocore.exceptions import ClientError
+
 from src.core.logging import get_logger
 from src.domain.engine.artifact_limits import (
     ALLOWED_ARTIFACT_CONTENT_TYPES,
@@ -570,4 +572,14 @@ def handler(event: dict[str, Any], _context: object) -> dict[str, Any]:
     serve = _ROUTES.get(route)
     if serve is None:
         return _error_response(404, f"unknown route: {route}")
-    return serve(event)
+    try:
+        return serve(event)
+    except ClientError as error:
+        # Without ListBucket, S3 can deny a read even when the key is missing.
+        if (
+            serve in (_get_manifest, _get_artifact)
+            and error.operation_name in {"GetObject", "HeadObject"}
+            and error.response["Error"]["Code"] == "AccessDenied"
+        ):
+            return _error_response(403, "Artifact unavailable. It may have expired or storage access was denied.")
+        raise

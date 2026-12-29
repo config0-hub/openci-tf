@@ -239,3 +239,39 @@ def test_cross_trigger_list_propagates_backend_errors(monkeypatch):
             ("trigger-a",),
             actions=frozenset({"plan"}),
         )
+
+
+@pytest.mark.parametrize("newer_count", [0, 1, 25])
+def test_full_merge_respects_unfinished_partition(monkeypatch, newer_count):
+    limit = 25
+    budget = min(limit * _MAX_RUN_LIST_EVALUATED_PAGES, _MAX_RUN_LIST_EVALUATED_ITEMS)
+    plans = [_row("a", f"plan-{i}", 500 + i, repo_name="org/a") for i in range(budget)]
+    checks = [
+        _row("a", "latest", 400, repo_name="org/a", action="drift"),
+        _row("a", "old", 100, repo_name="org/a", action="drift"),
+    ]
+    intervening = [
+        _row("b", f"b-{i}", 300 - i, repo_name="org/b", action="drift") for i in range(limit)
+    ]
+    newer = [
+        _row("b", f"new-{i}", 1000 - i, repo_name="org/b", action="drift") for i in range(newer_count)
+    ]
+    table = PaginatedRunTable({"repo#a": plans + checks, "repo#b": newer + intervening})
+    monkeypatch.setattr(run_registry._shared, "_table", lambda: table)
+
+    seen = []
+    cursor = None
+    while True:
+        page, next_cursor = run_registry.list_runs_authorized(
+            ("a", "b"), actions=frozenset({"drift"}), limit=limit, cursor=cursor,
+        )
+        if cursor is None:
+            assert len(page) == newer_count
+        seen.extend(row["run_id"] for row in page)
+        if next_cursor is None:
+            break
+        assert cursor is None or next_cursor < cursor
+        cursor = next_cursor
+
+    expected = newer + [checks[0]] + intervening + [checks[1]]
+    assert seen == [row["run_id"] for row in expected]

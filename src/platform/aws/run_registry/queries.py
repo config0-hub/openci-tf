@@ -147,7 +147,7 @@ def list_runs_authorized(
 
     candidates: list[dict[str, Any]] = []
     partition_has_more = False
-    evaluated_boundaries: list[str] = []
+    boundaries: list[str] = []
     for trigger_id in trigger_ids:
         items, has_more, evaluated_boundary = _list_partition_matches(
             trigger_id,
@@ -159,14 +159,15 @@ def list_runs_authorized(
         candidates.extend(items)
         partition_has_more = partition_has_more or has_more
         if evaluated_boundary is not None:
-            evaluated_boundaries.append(evaluated_boundary)
+            boundaries.append(evaluated_boundary)
     candidates.sort(key=_run_sort_key, reverse=True)
     page = candidates[:page_limit]
     has_more = len(candidates) > page_limit or partition_has_more
-    if page and len(page) >= page_limit and has_more:
-        return page, _run_sort_key(page[-1])
-    if evaluated_boundaries:
-        boundary = max(evaluated_boundaries)
+    # Even a full page cannot advance past an unfinished partition.
+    if len(page) == page_limit and has_more:
+        boundaries.append(_run_sort_key(page[-1]))
+    if boundaries:
+        boundary = max(boundaries)
         safe_page = [item for item in page if _run_sort_key(item) >= boundary]
         return safe_page, boundary
     return page, None

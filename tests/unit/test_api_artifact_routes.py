@@ -144,12 +144,13 @@ class _World:
 
     def _answer(self, method: str, bucket: str, key: str) -> tuple[dict[str, Any], bytes]:
         uri = f"s3://{bucket}/{key}"
-        request = ""
+        request = "manifest"
         if uri != self.manifest["manifest_s3_uri"]:
             self.requests.append(method)
             request = f"{method} {self.requests.count(method)}"
         if request in self.denied:
-            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "denied"}}, method)
+            operation = "GetObject" if method == "GET" else "HeadObject"
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "private detail"}}, operation)
         if request in self.gone or uri not in self.objects:
             code = "404" if method == "HEAD" else "NoSuchKey"
             raise ClientError({"Error": {"Code": code, "Message": "missing"}}, method)
@@ -402,7 +403,12 @@ _ARTIFACT_ANSWERS = [
 ]
 
 _NAME_ERROR = "invalid run_id, folder, or artifact name"
+_UNAVAILABLE = "Artifact unavailable. It may have expired or storage access was denied."
 _ARTIFACT_REFUSALS = [
+    ("init.out", _set("denied", {"GET 1"}), 403, _UNAVAILABLE),
+    ("tfsec.json", _set("denied", {"GET 1"}), 403, _UNAVAILABLE),
+    ("plan.tfplan", _set("denied", {"HEAD 1"}), 403, _UNAVAILABLE),
+    ("plan.tfplan", _set("denied", {"GET 1"}), 403, _UNAVAILABLE),
     ("init.out", _set("run_param", "bad id"), 400, _NAME_ERROR),
     ("", _same, 400, _NAME_ERROR),
     ("other.txt", _same, 400, _NAME_ERROR),
@@ -553,10 +559,6 @@ _ARTIFACT_ERRORS = [
         UnicodeDecodeError,
         "utf-8",
     ),
-    ("init.out", _set("denied", {"GET 1"}), ClientError, "AccessDenied"),
-    ("tfsec.json", _set("denied", {"GET 1"}), ClientError, "AccessDenied"),
-    ("plan.tfplan", _set("denied", {"HEAD 1"}), ClientError, "AccessDenied"),
-    ("plan.tfplan", _set("denied", {"GET 1"}), ClientError, "AccessDenied"),
 ]
 
 
@@ -683,3 +685,28 @@ def test_pr_manifest_cannot_choose_its_own_binding(
     _manifest(**change)(world)
     assert _call(world, monkeypatch, "manifest") == (404, {"error": "manifest invalid"})
     assert _call(world, monkeypatch, "artifacts", "init.out") == (404, {"error": "manifest invalid"})
+
+
+@pytest.mark.parametrize("ingress", ["api", "pr"])
+def test_retained_run_without_manifest(world: _World, monkeypatch: pytest.MonkeyPatch, ingress: str) -> None:
+    if ingress == "pr":
+        _publish_pr(world, monkeypatch, "plan")
+    del world.objects[world.manifest["manifest_s3_uri"]]
+    assert _call(world, monkeypatch, "manifest") == (404, {"error": "manifest object missing"})
+    assert _call(world, monkeypatch, "artifacts", "init.out") == (404, {"error": "manifest missing"})
+
+    # Without ListBucket the same missing key can yield AccessDenied.
+    world.denied.add("manifest")
+    assert _call(world, monkeypatch, "manifest") == (403, {"error": _UNAVAILABLE})
+    assert _call(world, monkeypatch, "artifacts", "init.out") == (403, {"error": _UNAVAILABLE})
+    assert world.requests == []
+
+
+@pytest.mark.parametrize("operation,code", [("GetObject", "SlowDown"), ("GetItem", "AccessDenied")])
+def test_unrelated_service_errors_propagate(world: _World, monkeypatch: pytest.MonkeyPatch, operation, code):
+    def fail(**kwargs):
+        raise ClientError({"Error": {"Code": code}}, operation)
+
+    monkeypatch.setattr(world, "get_object" if operation == "GetObject" else "get_item", fail)
+    with pytest.raises(ClientError, match=code):
+        _call(world, monkeypatch, "manifest")
