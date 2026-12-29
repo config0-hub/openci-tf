@@ -102,6 +102,7 @@ def test_retry_handler_writes_no_manifest_and_pins_the_attempt(
             "account_id": "123456789012",
             "execution_id": execution_id or _COMPOSED_EXECUTION_ID,
             "attempt": 0,
+            "step_index": 1,
             "status": "failed",
             "manifest_s3_uri": None,
             "manifest_sha256": None,
@@ -116,6 +117,16 @@ def test_retry_handler_writes_no_manifest_and_pins_the_attempt(
     expected = _state(attempt=1, execution_id=f"{_RUN_ID}.d6f1589f8762.1", submitted_at=submitted_at)
     del expected["error"]
     assert returned == expected
+
+
+@pytest.mark.parametrize("step_index", [-1, 20, True, "1"])
+def test_retry_rejects_invalid_step_before_writing(monkeypatch, step_index):
+    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
+    monkeypatch.setenv("DONE_BUCKET_NAME", "done")
+    monkeypatch.setattr(persist_retry_attempt, "put_folder_attempt", _refuse_aws)
+    event = {"event": _state(step_index=step_index), "execution_started_at": "2027-01-15T08:00:00Z"}
+    with pytest.raises(ValueError, match="step_index"):
+        persist_retry_attempt.handler(event, None)
 
 
 @pytest.fixture(scope="module")

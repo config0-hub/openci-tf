@@ -4,9 +4,12 @@
 from unittest.mock import Mock
 
 import pytest
+from botocore.exceptions import ClientError
 
 from src.domain.engine.execution_id import compose_execution_id
 from src.domain.locks import run_lock
+from src.platform.aws import run_registry
+from src.platform.aws.run_registry import _shared
 from src.services.render import handler as render
 from src.services.run_folder import persist_retry_attempt, poll_done, write_failure_manifest
 from tests.helpers.asl_reachability import render_read_outer_definition
@@ -141,3 +144,51 @@ def test_retry_failing_before_acceptance_has_its_own_execution_id(run):
     failure = write_failure_manifest.build_failure(state, None)
     assert failure.exec_id == state["execution_id"] == _RETRY
     assert failure.manifest["generated_at"] == "2026-01-01T00:00:00Z"
+
+
+@pytest.mark.parametrize(("first_drift", "aggregate"), [(True, True), (False, None), (None, None)])
+def test_later_retry_timeout_replays_original_step_and_preserves_drift(monkeypatch, first_drift, aggregate):
+    monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
+    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
+    monkeypatch.setenv("DONE_BUCKET_NAME", "done")
+    monkeypatch.setattr(write_failure_manifest, "put_json_create_only", Mock())
+    table = Mock()
+    table.name = "registry"
+    transact = Mock()
+    update = Mock()
+    monkeypatch.setattr(_shared, "_table", lambda: table)
+    monkeypatch.setattr(_shared, "transact_write_items", transact)
+    monkeypatch.setattr(run_registry, "update_run_status", update)
+
+    item = {**_initial_state("drift"), "step_index": 1}
+    retry = _retry(item)
+    assert retry["step_index"] == 1
+    original = transact.call_args.kwargs["transact_items"][0]["Put"]["Item"]
+    retry["result"] = {
+        "attempt": 1, "exec_id": _RETRY, "submitted_at": 1767225610.0,
+        "submission_status": "accepted",
+    }
+    retry["probe"] = poll_done.handler(retry, None)
+    assert retry["probe"]["probe_status"] == "expired"
+    write_failure_manifest.handler(retry, None)
+    timeout = transact.call_args.kwargs["transact_items"][0]["Put"]["Item"]
+
+    # The outer catch replays the original Map input, without the child's output.
+    caught = render.handler({"normalize_folder_outcome": True, "state": item}, None)
+    first = {
+        "folder": "infra/b", "execution_id": compose_execution_id(RUN_ID, "infra/b", 0),
+        "account_id": item["account_id"], "attempt": 0, "step_index": 0, "succeeded": True,
+    }
+    if first_drift is not None:
+        first["drift_detected"] = first_drift
+    # Attempt zero already exists. Exercise the registry's real replay comparison.
+    transact.side_effect = [
+        None,
+        ClientError({"Error": {"Code": "TransactionCanceledException"}}, "TransactWriteItems"),
+    ]
+    table.get_item.return_value = {"Item": original}
+    render._update_run_registry(item, [first, caught], "drift")
+
+    update.assert_called_once_with(RUN_ID, "failed", drift_detected=aggregate)
+    assert (original["attempt"], timeout["attempt"]) == (0, 1)
+    assert original["step_index"] == timeout["step_index"] == 2

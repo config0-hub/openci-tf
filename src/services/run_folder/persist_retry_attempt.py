@@ -10,6 +10,7 @@ from typing import Any
 from src.core.logging import get_logger
 from src.domain.engine.execution_id import compose_execution_id
 from src.platform.aws.run_registry import put_folder_attempt
+from src.platform.aws.run_registry.step_index import registry_step_index_from_state
 from src.services.run_folder import write_failure_manifest
 
 logger = get_logger(__name__)
@@ -129,6 +130,7 @@ def handler(event: dict[str, Any], _context: object) -> dict[str, Any]:
         account_id=str(retry.state["account_id"]),
         execution_id=failure.exec_id,
         attempt=retry.attempt,
+        step_index=registry_step_index_from_state(retry.state.get("step_index")),
         status="failed",
         manifest_s3_uri=None,
         manifest_sha256=None,
