@@ -463,7 +463,9 @@ def _plan_superseded(
         scanned += max(len(runs), 1)
         for run in runs:
             action = str(run.get("action") or "")
-            if action != required_plan_action and (action not in {"apply", "destroy"} or run.get("status") != "succeeded"):
+            # A later folder can fail after this folder has already changed.
+            # Only the selected folder's mutation result establishes success.
+            if action not in {required_plan_action, "apply", "destroy"}:
                 continue
             if _pr_number(run.get("notification_target")) != pr_number:
                 continue

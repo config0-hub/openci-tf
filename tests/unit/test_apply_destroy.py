@@ -278,7 +278,7 @@ def test_intent_gate_names_every_folder_on_an_unregistered_alias(monkeypatch):
 def test_intent_gate_folder_not_enabled(monkeypatch):
     monkeypatch.setattr(
         "src.domain.intent.gates.load_account_alias",
-        lambda _: SimpleNamespace(account_id="123456789012", enable_apply=True),
+        lambda _: SimpleNamespace(account_id="123456789012", enable_apply=True, poweruser_role_name="writer"),
     )
     result = evaluate_intent_gates(
         action="apply",
@@ -297,7 +297,7 @@ def test_intent_gate_folder_not_enabled(monkeypatch):
 def test_intent_gate_refuses_stale_apply_plan_after_successful_mutation(monkeypatch):
     monkeypatch.setattr(
         "src.domain.intent.gates.load_account_alias",
-        lambda _: SimpleNamespace(account_id="123456789012", enable_apply=True),
+        lambda _: SimpleNamespace(account_id="123456789012", enable_apply=True, poweruser_role_name="writer"),
     )
 
     def fake_lookup(**_kwargs):
@@ -327,7 +327,7 @@ def test_intent_gate_refuses_stale_apply_plan_after_successful_mutation(monkeypa
 def test_intent_gate_refuses_stale_destroy_plan_after_successful_mutation(monkeypatch):
     monkeypatch.setattr(
         "src.domain.intent.gates.load_account_alias",
-        lambda _: SimpleNamespace(account_id="123456789012", enable_apply=True),
+        lambda _: SimpleNamespace(account_id="123456789012", enable_apply=True, poweruser_role_name="writer"),
     )
 
     def fake_lookup(**_kwargs):
@@ -584,6 +584,56 @@ def _plan_for_intent(monkeypatch, mutation, *, pointer=True, checked=False):
         publish=publish, confirm=confirm, used=used,
     )
     return history
+
+
+@pytest.mark.parametrize("mutation", ["apply", "destroy"])
+@pytest.mark.parametrize("intervening", ["apply", "destroy"])
+@pytest.mark.parametrize("folder_status", ["succeeded", "failed", None])
+def test_failed_outer_mutation_uses_the_selected_folder_result(
+    monkeypatch, mutation, intervening, folder_status
+):
+    from src.domain.intent import plan_lookup
+
+    plan = _plan_for_intent(monkeypatch, mutation)
+    plan.publish()
+    prior = plan.runs[plan.old]
+    later = {**prior, "run_id": plan.newer, "action": intervening, "status": "failed"}
+    monkeypatch.setattr(plan_lookup, "list_runs_for_repo", lambda *a, **kw: ([later, prior], None))
+    if folder_status:
+        plan.folders[plan.newer] = {"status": folder_status}
+
+    failures, confirmed = plan.confirm()
+    failure, issued = plan.request()
+    if folder_status == "succeeded":
+        assert confirmed is None and failures[0].folder == plan.folder
+        plan.used.assert_not_called()
+        assert issued is None and "stale plan" in failure.message
+    else:
+        assert not failures and confirmed["source_plan_run_id"] == plan.old
+        plan.used.assert_called_once()
+        assert failure is None and issued["source_run_id"] == plan.old
+
+
+@pytest.mark.parametrize("mutation", ["apply", "destroy"])
+@pytest.mark.parametrize("stage", ["issue", "confirm"])
+def test_missing_writer_blocks_even_a_matching_legacy_pin(monkeypatch, mutation, stage):
+    plan = _plan_for_intent(monkeypatch, mutation)
+    if stage == "confirm":
+        plan.publish()
+        # An intent issued before this gate could freeze the missing writer.
+        pin, = plan.record.folder_pins
+        binding = {**pin.account_binding, "poweruser_role_name": None}
+        plan.record = replace(plan.record, folder_pins=(replace(pin, account_binding=binding),))
+    plan.alias.poweruser_role_name = None
+    if stage == "issue":
+        failure, issued = plan.request()
+        assert issued is None and not plan.intents
+    else:
+        failures, confirmed = plan.confirm()
+        assert confirmed is None
+        plan.used.assert_not_called()
+        failure, = failures
+    assert failure.folder == plan.folder and "poweruser_role_name" in failure.message
 
 
 @pytest.mark.parametrize("mutation", ["apply", "destroy"])

@@ -78,6 +78,7 @@ class _Aws:
             "Item": {
                 "account_id": "123456789012",
                 "role_name": "openci-tf-executor-readonly",
+                "poweruser_role_name": "openci-tf-executor-poweruser",
                 "external_id": "openci-tf-0123456789abcdef",
                 "enable_apply": self.enable_apply,
             }

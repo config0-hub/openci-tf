@@ -115,6 +115,14 @@ def evaluate_intent_gates(
                     folder=folder,
                 )
             )
+        elif not account.poweruser_role_name:
+            failures.append(
+                IntentGateFailure(
+                    f"Register poweruser_role_name for account {config.account_alias} "
+                    f"({account.account_id}) before requesting tf {action}.",
+                    folder=folder,
+                )
+            )
         if not _folder_config_allows(action, config):
             failures.append(
                 IntentGateFailure(

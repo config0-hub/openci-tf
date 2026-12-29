@@ -62,7 +62,9 @@ and uses a single-use confirmation token. See [Pipelines](PIPELINES.md).
 
 Every failure posts a PR comment and ends the run in `IntentFailed`:
 
-1. Account `enable_apply` flag on the folder's `account_alias` registration (DynamoDB; default false)
+1. Each required folder's account registration has `enable_apply` set to true
+   (default false) and an explicit `poweruser_role_name`. Enabling an older
+   account alone may leave the role unset. Reads can still run without it.
 2. Folder `.openci_tf/config.yaml` declares `apply.allow: true` or `destroy.allow: true` (default false)
 3. If the repository requires approval, a reviewer must have approved the current PR head
 4. Each required folder has a fresh, successful `plan` or `plan_destroy` for this PR
@@ -107,11 +109,15 @@ record, manifest, expiry, plan metadata, binary digest and any policy checks aga
 the original source run. For pipelines this includes the remaining folders and
 the prior checkpoint requirement. Only the current checkpoint executes.
 
+Both issuance and confirmation check the bounded registry history for later
+mutations on this PR and head. If an apply succeeds for A and fails for B,
+older apply and destroy plans for A are stale even though the run failed.
+Only a successful mutation of the folder itself invalidates its plans this way.
+A failed or skipped folder does not invalidate its own plans.
+
 Without policy rules, a newer unchecked preview alone does not invalidate an
-existing token or replace its pin. A later successful apply or destroy for the
-folder on this PR and head makes the plan stale when found in the bounded
-registry history. With rules, the current checks must still admit the plan and
-a newer plan decision can invalidate it. Request a fresh plan and intent after
+existing token or replace its pin. With rules, the current checks must still
+admit the plan and a newer plan decision can invalidate it. Request a fresh plan and intent after
 a refusal. These checks run at confirmation. During the subsequent grace period,
 stop the outer execution to cancel before the folder starts.
 
