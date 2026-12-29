@@ -33,8 +33,25 @@ comments. Each webhook invocation derives a unique `run_id` from GitHub delivery
 or comment identity so synchronize replays and distinct comments never reuse S3
 execution keys. `PollDone` rejects done markers that predate engine submission.
 
-The inner run-folder state machine performs PrepareAndSubmit, PollDone, and Collect, with one credential-expiry
-retry using a fresh immutable execution id.
+The inner run-folder state machine prepares and submits a job, polls its done
+marker and collects the result. A folder can retry once with a fresh execution
+ID if credentials expire before dispatch or the service rejects the first
+request for expired credentials. The retry role reads the run registry's
+`run#` partition for metadata and records attempt zero before attempt one.
+The plan pin and absolute deadline stay unchanged.
+
+Read jobs also get that single retry after a terminal credential failure.
+The SDK sends each init invocation once. If the marker reader loses its
+connection or its credentials expire, all lanes keep polling the original
+execution until the existing deadline. A failed apply or destroy can already
+have changed resources. Neither a lost acknowledgement nor expiry text in a
+failed step starts a new mutation. If the outcome is uncertain, check the
+original engine execution, marker and target state before repeating the change.
+
+Within the existing 256 KiB marker limit, a failed CodeBuild fallback retains
+its failure class and omits the build environment, even when the build itself
+succeeded. For other engine errors over 2,000 characters, the summary retains
+a known timeout or SOPS failure class or reports a generic engine failure.
 
 Step Functions caps serialized state at 262,144 bytes. The outer post-Map soft
 budget stays at 261,000 bytes, leaving 1,144 bytes of hard-limit headroom. A

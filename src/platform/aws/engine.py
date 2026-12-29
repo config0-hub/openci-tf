@@ -12,6 +12,7 @@ import uuid
 from functools import lru_cache
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from src.core.aws_ids import is_valid_codebuild_build_id
@@ -20,6 +21,8 @@ from src.core.errors import EngineAckError
 # Contract source: aws-execution-engine/aws_exe_sys/init_job/dispatcher.py at 78c2fcd
 _CODEBUILD_TIMEOUT_MARGIN_MINUTES = 3
 _SFN_TIMEOUT_MARGIN_SECONDS = 300 + 300
+# A lost synchronous response can follow a successful, non-idempotent dispatch.
+_INIT_CONFIG = Config(retries={"total_max_attempts": 1})
 _CODEBUILD_PAYLOAD_FIELDS = (
     "trigger_id",
     "s3_package_uri",
@@ -37,7 +40,7 @@ _CODEBUILD_PAYLOAD_FIELDS = (
 
 @lru_cache(maxsize=1)
 def _lambda_client():
-    return boto3.client("lambda")
+    return boto3.client("lambda", config=_INIT_CONFIG)
 
 
 @lru_cache(maxsize=1)

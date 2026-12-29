@@ -100,6 +100,8 @@ def _validate_retry_state(state: dict[str, Any], attempt: int) -> None:
         raise ValueError(f"credential retry missing required fields: {', '.join(missing)}")
     action = state["action"]
     if action in {"apply", "destroy"}:
+        if "result" in state or "probe" in state:
+            raise ValueError("cannot retry a submitted mutation")
         source_plan_run_id = state.get("source_plan_run_id")
         if not isinstance(source_plan_run_id, str) or not source_plan_run_id:
             raise ValueError("mutation credential retry requires source_plan_run_id")

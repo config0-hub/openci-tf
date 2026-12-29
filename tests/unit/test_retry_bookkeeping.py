@@ -3,11 +3,18 @@
 """What a credential retry records before the folder is submitted again."""
 from __future__ import annotations
 
+import json
+import subprocess
+from pathlib import Path
 from typing import Any
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 
+from src.domain.engine import run_artifact_layout
+from src.platform.aws import run_registry
+from src.platform.aws.run_registry import _shared
 from src.services.run_folder import persist_retry_attempt
 
 _RUN_ID = "r" * 32
@@ -109,3 +116,67 @@ def test_retry_handler_writes_no_manifest_and_pins_the_attempt(
     expected = _state(attempt=1, submitted_at=submitted_at)
     del expected["error"]
     assert returned == expected
+
+
+@pytest.fixture(scope="module")
+def retry_policy(tmp_path_factory):
+    """Evaluate the retry role's actual policy with fixed local ARN components."""
+    directory = tmp_path_factory.mktemp("retry_policy")
+    source = Path("infra/deploy/modules/run_folder/iam.tf").read_text()
+    block = source.split('resource "aws_iam_role_policy" "persist_retry_attempt" {')[1].split("\n}")[0]
+    assert 'aws_iam_role.lambda["persist-retry-attempt"].id' in block
+    policy = block.split("policy = ")[1]
+    policy = policy.replace("${data.aws_region.current.name}", "us-east-1")
+    policy = policy.replace("${data.aws_caller_identity.current.account_id}", "123456789012")
+    policy = policy.replace("${var.project_name}", "project")
+    (directory / "main.tf").write_text("locals {\n  policy = " + policy + "\n}")
+    output = subprocess.check_output(
+        ["terraform", "console", "-no-color"], cwd=directory, text=True, input="local.policy\n"
+    )
+    return json.loads(json.loads(output))["Statement"]
+
+
+@pytest.mark.parametrize("action", ["apply", "destroy", "plan", "plan_destroy", "report", "drift"])
+def test_retry_policy_covers_actual_handler_lookup_and_write(monkeypatch, retry_policy, action):
+    run_id = "1700000000400.deadbeef"
+    table = "project-run-registry"
+    arn = f"arn:aws:dynamodb:us-east-1:123456789012:table/{table}"
+    monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", table)
+    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
+    monkeypatch.setenv("DONE_BUCKET_NAME", "done")
+    monkeypatch.setattr(run_artifact_layout, "get_run", run_registry.get_run)
+    grants = [s for s in retry_policy if s["Effect"] == "Allow" and s["Resource"] == arn]
+    writes = []
+    deny_read = True
+
+    class Registry:
+        name = table
+
+        def get_item(self, *, Key, ConsistentRead):
+            assert ConsistentRead and Key == {"pk": f"run#{run_id}", "sk": "meta"}
+            reads = [s for s in grants if "dynamodb:GetItem" in s["Action"]]
+            if deny_read or not reads:
+                raise ClientError({"Error": {"Code": "AccessDeniedException"}}, "GetItem")
+            assert reads[0]["Condition"] == {"ForAllValues:StringLike": {"dynamodb:LeadingKeys": ["run#*"]}}
+            return {"Item": {"expire_ttl": 4102444800, "notification_target": {"type": "github_pr", "pr_number": 9}}}
+
+    def transact(*, transact_items):
+        for entry, operation in zip(transact_items, ["Put", "Update"], strict=True):
+            assert any(f"dynamodb:{operation}Item" in s["Action"] for s in grants)
+            assert entry[operation]["TableName"] == table
+        writes.append(transact_items[0]["Put"]["Item"])
+
+    monkeypatch.setattr(_shared, "dynamo_table", lambda name: Registry())
+    monkeypatch.setattr(_shared, "transact_write_items", transact)
+    state = _state(action=action, run_id=run_id)
+    if action in {"apply", "destroy"}:
+        state["source_plan_run_id"] = "plan-run"
+    event = {"event": state, "execution_started_at": "2027-01-15T08:00:00Z"}
+    with pytest.raises(run_registry.RunRegistryError, match="AccessDenied"):
+        persist_retry_attempt.handler(event, None)
+    assert not writes
+    deny_read = False
+    returned = persist_retry_attempt.handler(event, None)
+    assert returned["attempt"] == 1 and returned["deadline_at"] == state["deadline_at"]
+    assert len(writes) == 1 and writes[0]["attempt"] == 0
+    assert writes[0]["outcome"]["credential_expired"] is True

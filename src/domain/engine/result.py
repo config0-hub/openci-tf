@@ -21,6 +21,13 @@ from src.domain.engine.artifact_limits import (
 
 _EXPIRY_SIGNATURES = ("expiredtoken", "expired token", "security token included in the request is expired")
 _ENGINE_STEP_NAME = "step-0"
+_FINALIZER_FAILURES = frozenset({
+    "codebuild_failed_without_result",
+    "codebuild_succeeded_without_result",
+    "codebuild_timed_out_without_result",
+    "codebuild_stopped_without_result",
+    "codebuild_terminal_result_missing",
+})
 _TOP_LEVEL_CONTRACT_KEYS = frozenset({"trigger_id", "status", "steps", "error"})
 _STEP_CONTRACT_KEYS = frozenset({"step_name", "status", "exit_code", "duration_seconds", "output"})
 _STEP_STATUSES = frozenset({"succeeded", "failed"})
@@ -31,6 +38,24 @@ _ACTIONABLE_RE = re.compile(r"(?i)(failed|fatal|not found|not set|permission den
 
 def has_credential_expiry_signature(message: str) -> bool:
     return any(signature in message.lower() for signature in _EXPIRY_SIGNATURES)
+
+
+def _marker_error(message: str) -> str:
+    # A finalizer appends the build environment, which is private even when
+    # short. For oversized diagnostics retain only known engine classifications.
+    classification, _, details = message.partition(": ")
+    if classification in _FINALIZER_FAILURES:
+        return classification
+    if details.startswith("terminal_context=") or len(message) > MAX_DONE_MARKER_ERROR_CHARS:
+        if classification == "sops_key_expired" or re.fullmatch(
+            r"execution timed out at [0-9]{1,10} seconds", classification
+        ):
+            return classification
+        return "engine execution failed"
+    redacted = redact_and_bound_terminal_evidence(message)
+    if not isinstance(redacted, str):
+        raise MalformedResultError("malformed done marker error")
+    return redacted
 
 
 def _sanitize_error_line(line: str) -> str:
@@ -238,11 +263,7 @@ def parse_result(value: object, expected_execution_id: str) -> ExecutionResult:
     elif has_error_key:
         if not isinstance(error, str) or not error:
             raise MalformedResultError("malformed done marker")
-        if len(error) > MAX_DONE_MARKER_ERROR_CHARS:
-            raise MalformedResultError("done marker error exceeds length limit")
-        error = redact_and_bound_terminal_evidence(error)
-        if not isinstance(error, str):
-            raise MalformedResultError("malformed done marker error")
+        error = _marker_error(error)
     elif error is not None:
         raise MalformedResultError("malformed done marker")
     validated_steps = _validate_steps(steps, status=status, error=error if isinstance(error, str) else None)

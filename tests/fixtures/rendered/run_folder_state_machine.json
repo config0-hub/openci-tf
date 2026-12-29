@@ -150,6 +150,14 @@
               "Variable": "$.error.Error"
             },
             {
+              "IsPresent": false,
+              "Variable": "$.result"
+            },
+            {
+              "IsPresent": false,
+              "Variable": "$.probe"
+            },
+            {
               "IsPresent": true,
               "Variable": "$.attempt"
             },
@@ -209,6 +217,14 @@
         },
         {
           "And": [
+            {
+              "IsPresent": true,
+              "Variable": "$.probe.probe_status"
+            },
+            {
+              "StringEquals": "terminal",
+              "Variable": "$.probe.probe_status"
+            },
             {
               "IsPresent": true,
               "Variable": "$.probe.succeeded"
