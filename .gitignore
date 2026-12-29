@@ -21,6 +21,7 @@ docker/certs/*.crt
 .memsearch
 
 # Agent scratch (local only — never commit)
+.rexhub/
 WORKLOG.md
 work-log
 REVIEW-*.md

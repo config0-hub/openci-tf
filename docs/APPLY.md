@@ -79,7 +79,8 @@ Set `enable_apply` when registering an account (`just register-account ... --ena
 | Apply confirm | `openci-tf-apply` | `openci-tf-run-folder-apply` | `openci-tf-executor-poweruser` (`poweruser_role_name`) |
 | Destroy confirm | `openci-tf-destroy` | `openci-tf-run-folder-destroy` | `openci-tf-executor-poweruser` (`poweruser_role_name`) |
 
-Intent creation (`tf apply <folders>` / `tf destroy <folders>`) still enters the read outer machine only. Confirmation (`tf apply confirm <token>`) atomically revalidates token, head SHA, and pinned plan, then starts exactly one mutation outer machine.
+The read outer machine creates the intent. Confirmation checks the token,
+PR head SHA and pinned plan before starting the matching apply or destroy machine.
 
 ## Terminal mutation comment structure
 

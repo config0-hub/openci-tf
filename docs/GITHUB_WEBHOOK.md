@@ -42,9 +42,10 @@ collaborator with write or admin permission:
 - `tf plan pipeline <name>` and `tf plan --destroy pipeline <name>`
 - `tf drift pipeline <name>`
 - `tf report` (all folders; folder targets are rejected)
-- `tf apply <folder-or-csv>`, `tf apply pipeline <name> [step <n>]`,
-  `tf destroy <folder-or-csv>`, and their `confirm <token>` forms (see
-  [docs/APPLY.md](APPLY.md))
+- `tf apply <folder-or-csv>` or `tf apply pipeline <name> [step <n>]`
+- `tf destroy <folder>` or `tf destroy pipeline <name> [step <n>]`
+- `tf apply confirm <token>` or `tf destroy confirm <token>`
+  (see [Apply and destroy](APPLY.md))
 
 Bare `tf plan`, `tf plan all`, bare or folder-targeted `tf drift`, and
 `tf report <folder>` are rejected. PR `opened` and `synchronize` events start

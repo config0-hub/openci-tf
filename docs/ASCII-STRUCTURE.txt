@@ -27,7 +27,7 @@ HUB ACCOUNT (where openci-tf is installed)
 │   ├── ValidateAndResolve ─ folder locks ─ RunFolders (Map)
 │   │       └── inner SFN: openci-tf-run-folder
 │   │            ├── create temporary credentials by assuming:
-│   │            │        ***  OPENCI-TF-EXECUTOR-READONLY  ***
+│   │            │        ***  openci-tf-executor-readonly  ***
 │   │            └── engine executes in: LAMBDA
 │   │                 (or CodeBuild if the folder config requests it;
 │   │                  if CodeBuild ➜ LINK to the build added to the comment)
@@ -47,7 +47,7 @@ HUB ACCOUNT (where openci-tf is installed)
 │   ├── RunFolders sequential (MaxConcurrency=1, fail-fast)
 │   │       └── inner SFN: openci-tf-run-folder-apply
 │   │            ├── create temporary credentials by assuming:
-│   │            │        ***  OPENCI-TF-EXECUTOR-POWERUSER  ***
+│   │            │        ***  openci-tf-executor-poweruser  ***
 │   │            │        └─ role missing? ➜ FAIL LOUDLY, apply impossible
 │   │            └── engine executes in: CODEBUILD ONLY
 │   │                 ├── download and verify the pinned plan artifact
@@ -69,7 +69,7 @@ HUB ACCOUNT (where openci-tf is installed)
     ├── RunFolders sequential (MaxConcurrency=1, fail-fast)
     │       └── inner SFN: openci-tf-run-folder-destroy
     │            ├── create temporary credentials by assuming:
-    │            │        ***  OPENCI-TF-EXECUTOR-POWERUSER  ***
+    │            │        ***  openci-tf-executor-poweruser  ***
     │            │        └─ role missing? ➜ FAIL LOUDLY, destroy impossible
     │            └── engine executes in: CODEBUILD ONLY
     │                 ├── download and verify the pinned destroy plan artifact
@@ -82,13 +82,13 @@ HUB ACCOUNT (where openci-tf is installed)
 TARGET ACCOUNT (each registered account)
 ================================================================================
 
-├── ***  OPENCI-TF-EXECUTOR-READONLY  ***
+├── ***  openci-tf-executor-readonly  ***
 │       created by: just deploy                         (hub account)
 │                or just target-create-aws-readonly <hub-id> (remote account)
 │       permissions: ReadOnlyAccess + state-bucket read-write (S3 lock file)
 │       assumable by: READ lane only
 │
-└── ***  OPENCI-TF-EXECUTOR-POWERUSER  ***
+└── ***  openci-tf-executor-poweruser  ***
         created by: just target-create-aws-poweruser <hub-id>  (opt-in)
         removed by: just target-delete-aws-poweruser <hub-id>
         permissions: PowerUserAccess + IAM/CloudFormation escalation denies
@@ -106,7 +106,7 @@ CROSS-LANE ISOLATION GUARANTEES
   execute through CodeBuild only.
 * Apply consumes only `tf/plan.tfplan`; destroy consumes only
   `tf/destroy.plan.tfplan`.
-* Two-step confirmation: `tf apply <folders>` or `tf destroy <folders>` creates
+* Two-step confirmation: `tf apply <folders>` or `tf destroy <folder>` creates
   an intent after account, folder, repository, pinned-plan, and head-SHA checks.
   The matching `tf apply confirm <token>` or `tf destroy confirm <token>` then
   re-checks the head SHA and starts exactly one mutation state machine.

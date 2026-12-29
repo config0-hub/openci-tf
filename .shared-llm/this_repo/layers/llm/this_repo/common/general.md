@@ -1,6 +1,5 @@
-# openci-tf
+# openci-tf runs Terraform and OpenTofu checks on GitHub pull requests
 
-openci-tf runs Terraform and OpenTofu checks on GitHub pull requests.
 The header's `just update` refers to llm-config-setup only. Here it deploys.
 [Regenerate these files locally](.shared-llm/this_repo/README.md).
 
