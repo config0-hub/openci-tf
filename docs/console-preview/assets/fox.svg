@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="mascot" data-animal="fox" aria-hidden="true" viewBox="0 0 112 112" width="48" height="48" fill="none" stroke-linejoin="round">
+  <defs>
+    <linearGradient id="fox-coat" x1=".3" y1="0" x2=".58" y2=".95">
+      <stop stop-color="#ff989b"/><stop offset=".52" stop-color="#f76086"/><stop offset="1" stop-color="#cb255b"/>
+    </linearGradient>
+    <linearGradient id="fox-cream" x1="0" y1=".2" x2=".1" y2="1">
+      <stop stop-color="#fff9e4"/><stop offset=".7" stop-color="#ffe9c8"/><stop offset="1" stop-color="#ffc8b0"/>
+    </linearGradient>
+    <linearGradient id="fox-ear" x2="0" y2="1">
+      <stop stop-color="#612448"/><stop offset="1" stop-color="#b82d65"/>
+    </linearGradient>
+  </defs>
+  <!-- Dark tips, soft inner ears -->
+  <path fill="url(#fox-coat)" stroke="#ffb0c4" stroke-width="3.5" d="M13 52C9 41 6 23 10 7C11 3 14 3 18 5Q34 12 44 30H68Q78 12 94 5C98 3 101 3 102 7C106 23 103 41 99 52Z"/>
+  <path fill="url(#fox-ear)" d="M16 47Q11 23 15 10Q30 19 37 36ZM96 47Q101 23 97 10Q82 19 75 36Z"/>
+  <path fill="#ffacb0" d="M17 46L18 26L25 34L25 29L35 39ZM95 46L94 26L87 34L87 29L77 39Z"/>
+  <path fill="#fff0d9" d="M18 44L21 34L24 40L27 36L29 44M94 44L91 34L88 40L85 36L83 44"/>
+  <!-- Tapered cheek tufts and the ruff under the chin -->
+  <path fill="#b52b65" stroke="#f381aa" stroke-width="2.6" d="M25 75Q20 85 21 93L30 92Q36 101 49 102L56 108L63 102Q76 101 82 92L91 93Q92 85 87 75Z"/>
+  <path fill="#f59fa5" d="M33 86L35 96L39 93L56 105L73 93L77 96L79 86Z"/>
+  <path fill="url(#fox-coat)" stroke="#ffa5b8" stroke-width="2.6" d="M11 53C16 39 28 30 46 26L42 19Q52 19 58 25L67 21L65 26Q92 30 101 53L108 61L103 63L109 71L100 73Q96 82 83 86Q67 97 56 97Q45 97 29 86Q16 82 12 73L3 71L9 63L4 61Z"/>
+  <path fill="#ffabb5" d="M17 49Q26 32 49 29Q28 36 17 49M87 40Q95 45 98 54L89 49L93 49Z"/>
+  <path fill="#c82c62" d="M13 61Q26 46 38 55L48 70L56 76L64 70L74 55Q86 46 99 61L77 87L37 88Z"/>
+  <path fill="url(#fox-cream)" d="M5 60C19 54 34 57 45 69Q56 78 67 69C78 57 93 54 107 60L100 64L108 70L97 72L101 75Q93 82 81 85Q67 96 56 97Q45 96 31 85Q19 82 11 75L15 72L4 70L12 64Z"/>
+  <path fill="#fff5de" d="M37 75Q40 69 51 71L56 74L61 71Q72 69 75 75Q71 89 56 91Q41 89 37 75Z"/>
+  <path fill="#fffae5" d="M21 47Q24 38 32 39Q37 39 36 44Q34 47 21 47ZM91 47Q88 38 80 39Q75 39 76 44Q78 47 91 47Z"/>
+  <g fill="#251631">
+    <ellipse cx="33" cy="57" rx="8.3" ry="9.2"/><ellipse cx="79" cy="57" rx="8.3" ry="9.2"/>
+  </g>
+  <g fill="#fffdf7">
+    <circle cx="30.5" cy="53.8" r="3"/><circle cx="76.5" cy="53.8" r="3"/>
+    <circle cx="36.7" cy="60.4" r="1.35"/><circle cx="82.7" cy="60.4" r="1.35"/>
+  </g>
+  <g fill="#ff9a9c">
+    <ellipse cx="24" cy="70" rx="7" ry="3.6" transform="rotate(13 24 70)"/>
+    <ellipse cx="88" cy="70" rx="7" ry="3.6" transform="rotate(-13 88 70)"/>
+  </g>
+  <!-- Happy muzzle -->
+  <path fill="#562140" d="M48 80L56 78L64 80Q62 89 56 89Q50 89 48 80Z"/>
+  <path fill="#ff7691" d="M51 85Q56 82 61 85Q56 92 51 85Z"/>
+  <path stroke="#482038" stroke-width="3" stroke-linecap="round" d="M56 75C55 81 47 83 43 78M56 75C57 81 65 83 69 78"/>
+  <path fill="#321b37" d="M47 70C47 66 65 66 65 70Q65 74 56 78Q47 74 47 70Z"/>
+  <path stroke="#a57896" stroke-width="2" stroke-linecap="round" d="M51 70L55 69.5"/>
+</svg>
