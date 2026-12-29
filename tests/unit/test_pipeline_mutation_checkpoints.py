@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,7 @@ from src.domain.formatters.artifacts import pipeline_mutation_aggregate_comment
 from src.domain.intent.models import IntentGateFailure, IntentRecord
 from src.domain.intent.plan_lookup import PlanLookupResult
 from src.platform.github.client import GitHubClient
+from src.services.intent.confirm import confirm_intent
 from src.services.intent.create import create_intent
 from src.services.render.handler import _pipeline_mutation_footer
 
@@ -179,14 +181,18 @@ def test_later_checkpoint_requires_the_printed_replan(monkeypatch, action, folde
     })
     monkeypatch.setattr("src.domain.accounts.aliases.get_account_alias", lambda alias: {
         "account_id": "123456789012", "enable_apply": True, "external_id": "openci-tf-0123456789abcdef",
+        "role_name": "openci-tf-executor-readonly", "poweruser_role_name": "openci-tf-executor-poweruser",
     })
     stored = []
     monkeypatch.setattr("src.services.intent.create.put_intent", stored.append)
     times = dict.fromkeys(configs, 99)
+    reads = []
 
     def fake_lookup(*, folder, **kwargs):
+        reads.append(folder)
+        run_id = "racing-plan" if reads.count(folder) > 1 else f"plan-{times[folder]}"
         return PlanLookupResult(match={
-            "run_id": f"plan-{times[folder]}", "folder": folder, "plan_sha256": "a" * 64,
+            "run_id": run_id, "folder": folder, "plan_sha256": "a" * 64,
             "plan_artifact_name": "plan.tfplan" if action == "apply" else "destroy.plan.tfplan",
             "tf_runtime": "terraform", "created_at": times[folder],
         })
@@ -194,6 +200,7 @@ def test_later_checkpoint_requires_the_printed_replan(monkeypatch, action, folde
     monkeypatch.setattr("src.domain.intent.gates.find_newest_fresh_plan_run", fake_lookup)
 
     def next_intent():
+        reads.clear()
         return create_intent(
             action=request.action, pipeline=request.pipeline, pipeline_step=request.pipeline_step,
             folders=[], trigger_id="t", pr_number=1, commit_hash="a" * 40, github=_github,
@@ -209,6 +216,41 @@ def test_later_checkpoint_requires_the_printed_replan(monkeypatch, action, folde
     failure, record = next_intent()
     assert failure is None and record["folders"] == [folder]
     assert stored[0].source_run_id == "plan-102"
+    assert [pin.source_run_id for pin in stored[0].folder_pins] == ["plan-102"]
+    assert reads == list(flatten_pipeline_folders(pipeline, reverse=action == "destroy"))[1:]
+
+    # Losing evidence for even the last remaining folder blocks this checkpoint.
+    ready = replace(stored[0], requested_comment_id=1, requested_comment_body=step, intent_comment_id=2)
+    monkeypatch.setattr("src.services.intent.confirm.get_intent", lambda token: ready)
+    monkeypatch.setattr("src.services.intent.confirm.resolve_rules", lambda *a, **kw: (None, None))
+    consumed = []
+    monkeypatch.setattr("src.services.intent.confirm.mark_intent_used",
+                        lambda token, **kw: consumed.append(token) or ready)
+    required = reads.copy()
+    missing = required[-1]
+
+    def recheck(*, folder, source_run_id, **kwargs):
+        assert source_run_id == "plan-102"
+        if folder == missing:
+            return PlanLookupResult(None)
+        return fake_lookup(folder=folder)
+
+    monkeypatch.setattr("src.domain.intent.gates.find_pinned_plan_run", recheck)
+
+    def confirm():
+        reads.clear()
+        return confirm_intent(
+            action=action, trigger_id="t", pr_number=1, commit_hash=ready.commit_hash,
+            token=ready.token, github=_github, repo_name="org/repo",
+            settings={"git_url": "https://github.com/org/repo"},
+        )
+
+    failures, confirmed = confirm()
+    assert confirmed is None and failures[0].folder == missing and not consumed
+    missing = None
+    failures, confirmed = confirm()
+    assert not failures and confirmed["folders"] == [folder]
+    assert reads == required and consumed == [ready.token]
 
 
 def test_destroy_pipeline_intent_uses_reverse_checkpoint_order(monkeypatch):
@@ -265,7 +307,7 @@ def test_destroy_pipeline_intent_uses_reverse_checkpoint_order(monkeypatch):
     assert record["folders"] == ["infra/db"]
     assert calls == []
     assert listings == ["openci-tf/org/repo/pr-1/executions/"]
-    assert lookups[0] is lookups[1] and lookups[0].rules_tree == "c" * 40
+    assert len(lookups) == 1 and lookups[0].rules_tree == "c" * 40
 
 
 def test_aggregate_comment_is_bounded_balanced_and_redacts_tokens():

@@ -14,7 +14,7 @@ from src.platform.aws.intent_registry import (
 )
 
 
-def _dict_to_record(item: dict) -> IntentRecord:
+def intent_from_dict(item: dict) -> IntentRecord:
     pins_raw = item.get("folder_pins") or []
     pins: list[FolderPlanPin] = []
     for pin in pins_raw:
@@ -73,11 +73,11 @@ def get_intent(token: str) -> IntentRecord | None:
     item = get_intent_record(token)
     if not item:
         return None
-    return _dict_to_record(item)
+    return intent_from_dict(item)
 
 
 def mark_intent_used(token: str, *, trigger_id: str, pr_number: int, now: int | None = None) -> IntentRecord:
-    return _dict_to_record(mark_intent_record_used(token, trigger_id=trigger_id, pr_number=pr_number, now=now))
+    return intent_from_dict(mark_intent_record_used(token, trigger_id=trigger_id, pr_number=pr_number, now=now))
 
 
 def store_intent_comment_metadata(

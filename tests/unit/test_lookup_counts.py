@@ -424,14 +424,14 @@ def _resolve_plan(**fields: Any) -> dict[str, Any]:
 
 
 def test_checkpoint_lookups_for_a_four_folder_pipeline(world: _World) -> None:
-    """Every folder from the step on is looked up, then the step's folder again."""
+    """Read every required folder once, including the checkpoint we pin."""
     world.add_plan(_FOLDERS)
 
     failure, record = _apply_intent([], pipeline="release", step=1)
 
     assert failure is None
     assert record is not None and record["folders"] == ["infra/a"]
-    assert world.pointer_reads == [*_FOLDERS, "infra/a"]
+    assert world.pointer_reads == _FOLDERS
 
     world.pointer_reads.clear()
     prior_run = _run_row(_PLAN_CREATED_AT - 600, 0xC, "apply")
@@ -451,7 +451,7 @@ def test_checkpoint_lookups_for_a_four_folder_pipeline(world: _World) -> None:
 
     assert failure is None
     assert record is not None and record["folders"] == ["infra/d"]
-    assert world.pointer_reads == ["infra/d", "infra/d"]
+    assert world.pointer_reads == ["infra/d"]
 
 
 def _confirm_apply(world: _World, record: dict[str, Any], command: str) -> None:

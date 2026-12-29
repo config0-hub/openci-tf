@@ -202,10 +202,10 @@ class GitHubClient:
         """Get the HEAD commit SHA for a PR."""
         return self.get_pr_state(repo, pr_number).head_sha
 
-    def pr_has_approved_review(self, repo: str, pr_number: int) -> bool:
-        """Return True when at least one reviewer has APPROVED as their latest review."""
+    def pr_has_approved_review(self, repo: str, pr_number: int, commit_hash: str) -> bool:
+        """Require a current-head approval that the reviewer has not withdrawn."""
         url = f"{GITHUB_API}/repos/{repo}/pulls/{pr_number}/reviews"
-        latest_by_user: dict[int, tuple[str, str]] = {}
+        latest_by_user: dict[int, tuple[str, bool]] = {}
         for reviews in self._pages(url):
             for review in reviews:
                 user = review.get("user") or {}
@@ -214,10 +214,13 @@ class GitHubClient:
                     continue
                 submitted_at = str(review.get("submitted_at") or "")
                 state = str(review.get("state") or "")
+                if state not in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
+                    continue
                 previous = latest_by_user.get(user_id)
                 if previous is None or submitted_at >= previous[0]:
-                    latest_by_user[user_id] = (submitted_at, state)
-        return any(state == "APPROVED" for _, state in latest_by_user.values())
+                    approved = state == "APPROVED" and review.get("commit_id") == commit_hash.lower()
+                    latest_by_user[user_id] = (submitted_at, approved)
+        return any(approved for _, approved in latest_by_user.values())
 
 
 def find_bot_comments(

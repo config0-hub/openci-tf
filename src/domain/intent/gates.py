@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import time
+from functools import partial
 from typing import Protocol
+
+from requests import RequestException
 
 from src.core.errors import ConfigValidationError
 from src.core.models import FolderConfig, RepoSettings
@@ -18,12 +21,12 @@ from src.domain.intent.models import (
     IntentGateResult,
     IntentRecord,
 )
-from src.domain.intent.plan_lookup import CheckedPlans, find_newest_fresh_plan_run
+from src.domain.intent.plan_lookup import CheckedPlans, find_newest_fresh_plan_run, find_pinned_plan_run
 from src.domain.intent.token import mint_intent_id, mint_token
 
 
 class _ApprovalClient(Protocol):
-    def pr_has_approved_review(self, repo: str, pr_number: int) -> bool:
+    def pr_has_approved_review(self, repo: str, pr_number: int, commit_hash: str) -> bool:
         ...
 
 
@@ -79,8 +82,9 @@ def evaluate_intent_gates(
     prior_checkpoint_completed_at: int | None = None,
     pipeline: str | None = None,
     checked_plans: CheckedPlans | None = None,
+    confirming: IntentRecord | None = None,
 ) -> IntentGateResult:
-    """Run the ask-if tree for apply/destroy step 1."""
+    """Check the required folders before issuance and again before token consumption."""
     failures: list[IntentGateFailure] = []
     account_by_alias: dict[str, AccountAlias] = {}
     account_by_folder: dict[str, AccountAlias] = {}
@@ -122,8 +126,14 @@ def evaluate_intent_gates(
     if settings.require_approval:
         if approval_client is None:
             failures.append(IntentGateFailure("approval check unavailable"))
-        elif not approval_client.pr_has_approved_review(settings.repo_name, pr_number):
-            failures.append(IntentGateFailure("pull request lacks an approved review"))
+        else:
+            try:
+                approved = approval_client.pr_has_approved_review(settings.repo_name, pr_number, commit_hash)
+            except (RequestException, ValueError):
+                failures.append(IntentGateFailure("approval check unavailable"))
+            else:
+                if not approved:
+                    failures.append(IntentGateFailure("pull request lacks an approved review on this commit"))
 
     if failures:
         return IntentGateResult(ok=False, failures=failures)
@@ -131,10 +141,14 @@ def evaluate_intent_gates(
     replan = pipeline_plan_command(action, pipeline) if pipeline else None
     pins: list[FolderPlanPin] = []
     source_run_ids: set[str] = set()
+    find_plan = (
+        partial(find_pinned_plan_run, source_run_id=confirming.source_run_id)
+        if confirming else find_newest_fresh_plan_run
+    )
     for folder in folders:
         config = folder_configs[folder]
         account_id = account_by_folder[folder].account_id
-        lookup = find_newest_fresh_plan_run(
+        lookup = find_plan(
             trigger_id=settings.trigger_id,
             repo_name=settings.repo_name,
             pr_number=pr_number,
@@ -146,6 +160,9 @@ def evaluate_intent_gates(
             checked_plans=checked_plans,
         )
         if lookup.match is None:
+            if confirming:
+                failures.append(IntentGateFailure("Pinned plan is no longer valid. Run a fresh plan.", folder=folder))
+                continue
             plan = "tf plan --destroy" if action == "destroy" else "tf plan"
             if lookup.stale:
                 command = replan or f"{plan} {folder}"
@@ -166,7 +183,7 @@ def evaluate_intent_gates(
                 )
             )
             continue
-        if not _plan_after_prior_checkpoint(
+        if folder == folders[0] and not _plan_after_prior_checkpoint(
             plan_created_at=plan_created_at,
             prior_checkpoint_completed_at=prior_checkpoint_completed_at,
         ):
@@ -201,6 +218,13 @@ def evaluate_intent_gates(
         return IntentGateResult(ok=False, failures=failures)
 
     source_run_id = next(iter(source_run_ids)) if source_run_ids else ""
+    if confirming:
+        # Later pipeline folders must still qualify, but only this checkpoint executes.
+        if tuple(pins[:1] if pipeline else pins) != confirming.folder_pins:
+            return IntentGateResult(ok=False, failures=[IntentGateFailure(
+                "Pinned plan or account binding changed. Run a fresh plan."
+            )])
+        return IntentGateResult(ok=True, record=confirming)
     current = int(time.time()) if now is None else now
     token = mint_token()
     record = IntentRecord(

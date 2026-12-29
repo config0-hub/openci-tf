@@ -519,9 +519,15 @@ def test_one_token_read_per_create(
 
 
 def test_one_token_read_per_confirm(
-    monkeypatch: pytest.MonkeyPatch, aws: _Aws, github: _GitHub
+    monkeypatch: pytest.MonkeyPatch, aws: _Aws, github: _GitHub, clone_tokens: list[str], tmp_path: Path
 ) -> None:
     """The PR check, the rules, the answer and the comment clean-up share one client."""
+    from src.domain.intent.plan_lookup import PlanLookupResult
+
+    aws.enable_apply = True
+    (tmp_path / "infra/a/.openci_tf/config.yaml").write_text(
+        "account_alias: target\napply:\n  allow: true\n", encoding="utf-8"
+    )
     record = replace(
         _MINIMAL,
         expires_at=4_000_000_000,
@@ -539,12 +545,13 @@ def test_one_token_read_per_confirm(
         return None, None
 
     monkeypatch.setattr(confirm, "resolve_rules", resolve_rules)
-    monkeypatch.setattr(confirm, "pinned_plan_has_rules", lambda **_kwargs: True)
+    monkeypatch.setattr("src.domain.intent.gates.find_pinned_plan_run", lambda **kw: PlanLookupResult(None))
 
     result = confirm_handler(_event(confirm_token=record.token), object())
 
     assert result["intent_failures"] == ["Pinned plan is no longer valid. Run a fresh plan."]
     assert rules_tokens == ["clone-token"]
+    assert clone_tokens == ["clone-token"]
     [answer] = github.comments.values()
     assert "Pinned plan is no longer valid" in answer["body"]
     assert aws.token_paths == [_TOKEN_PATH]

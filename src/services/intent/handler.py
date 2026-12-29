@@ -21,13 +21,13 @@ from src.domain.formatters.artifacts import (
     command_context_block,
 )
 from src.domain.formatters.command_text import normalized_command_context_line
-from src.domain.formatters.intent import intent_failure_comment, intent_success_comment
+from src.domain.formatters.intent import intent_failure_comment, intent_plan_summary, intent_success_comment
 from src.domain.github.comment_object_id import body_is_confirm_intent_comment
 from src.domain.intent.models import (
     IntentGateFailure,
-    IntentRecord,
     intent_record_matches_current_request,
 )
+from src.domain.intent.plan_lookup import pinned_plan_output
 from src.platform.aws.intent_registry import IntentRegistryError
 from src.platform.aws.audit_lock import AuditLockVersionError, locks_table
 from src.platform.aws.run_registry import set_run_pipeline_metadata, update_run_status
@@ -44,6 +44,7 @@ from src.services.intent.create import IntentCreationError, create_intent
 from src.services.intent.registry import (
     delete_unused_intent,
     get_intent,
+    intent_from_dict,
     store_intent_comment_metadata,
 )
 
@@ -360,6 +361,9 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     if isinstance(requested_comment_body, str):
         requested_comment_body = normalized_command_context_line(requested_comment_body)
     try:
+        ingress_head = webhook.get("commit_hash")
+        if isinstance(ingress_head, str) and ingress_head.lower() != commit_hash.lower():
+            raise IntentCreationError("PR moved since the request — re-plan at the current head")
         failure, record = create_intent(
             action=action,
             folders=folders,
@@ -416,41 +420,20 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             "intent_failed": True,
             "intent_failures": [item.message for item in failures],
         }
-    summaries = [
-        f"- `{folder}`: pinned plan from execution `{record['source_run_id']}`"
-        for folder in record["folders"]
-    ]
-    body = intent_success_comment(
-        IntentRecord(
-            token=record["token"],
-            trigger_id=record["trigger_id"],
-            pr_number=record["pr_number"],
-            action=record["action"],
-            source_run_id=record["source_run_id"],
-            folders=tuple(record["folders"]),
-            commit_hash=record["commit_hash"],
-            folder_pins=(),
-            expires_at=record["expires_at"],
-            pipeline=record.get("pipeline")
-            if isinstance(record.get("pipeline"), str)
-            else None,
-            step_index=record.get("step_index")
-            if isinstance(record.get("step_index"), int)
-            else None,
-            step_count=record.get("step_count")
-            if isinstance(record.get("step_count"), int)
-            else None,
-            pipeline_sha256=record.get("pipeline_sha256")
-            if isinstance(record.get("pipeline_sha256"), str)
-            else None,
-            intent_id=record.get("intent_id")
-            if isinstance(record.get("intent_id"), str)
-            else None,
-        ),
-        plan_summaries=summaries,
-    )
+    intent = intent_from_dict(record)
+    summaries = []
+    for pin in intent.folder_pins:
+        try:
+            output = pinned_plan_output(
+                pin=pin, repo_name=repo_name, pr_number=pr_number,
+                action=action, commit_hash=intent.commit_hash,
+            )
+        except (BotoCoreError, ClientError, RuntimeError):
+            output = ""
+        summaries.append(intent_plan_summary(pin, record["state_locations"][pin.folder], output))
+    body = intent_success_comment(intent, plan_summaries=summaries)
     body = _with_intent_command_context(
-        webhook,
+        {**webhook, "commit_hash": record["commit_hash"]},
         action,
         body,
         comment_removed=False,
