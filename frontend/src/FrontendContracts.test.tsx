@@ -3,6 +3,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { advanceCursor, CursorPagination, retreatCursor } from "./Pagination";
+import { HelpGuide } from "./AppShell";
 import { RunStateEvidence } from "./Activity";
 
 function stateHtml(run: { action: "plan" | "drift" | "report"; status: string; drift_detected?: boolean }): string {
@@ -53,5 +54,13 @@ describe("bounded cursor pagination", () => {
     expect(html).toContain("BOUNDED PAGE 2");
     expect(html).toContain("NEXT BOUNDED PAGE");
     expect(html).toContain("Account reference bounded pagination");
+  });
+});
+
+describe("console help", () => {
+  it.each([false, true])("keeps shortcuts inside the PR guide with shortcuts open = %s", (shortcuts) => {
+    const html = renderToStaticMarkup(<HelpGuide shortcuts={shortcuts} />);
+    expect(html).toMatch(/tf report.*<details.*<summary>Keyboard shortcuts.*<kbd>\/<\/kbd> Search runs or drift.*<\/details>/);
+    expect(html.includes("<details open")).toBe(shortcuts);
   });
 });

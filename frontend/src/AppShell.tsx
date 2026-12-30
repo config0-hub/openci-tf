@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Config0, Inc.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, useNavigate, useRouterState, useSearch } from "@tanstack/react-router";
 import { AuthGate } from "./AuthGate";
@@ -13,8 +13,8 @@ const pages = [
   ["/pipelines", "Pipelines", "workflow"],
   ["/repos", "Repositories", "folder"],
   ["/accounts", "Accounts", "user"],
-  ["/locks", "Locks", "database"],
-  ["/gates", "Gates", "shield-check"],
+  ["/locks", "Active locks", "database"],
+  ["/gates", "Apply and destroy settings", "shield-check"],
 ] as const;
 function Theme() {
   const [light, set] = useState(() => localStorage.getItem("theme") === "light");
@@ -50,12 +50,26 @@ function Console() {
   const navigate = useNavigate();
   const client = useQueryClient();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [section, set] = useState("Menu");
-  const title = pages.find(([url]) => url === path)?.[1] ?? (detail ? "Run detail" : drift ? "Drift" : "Runs");
-  function show(name: string) {
-    set(name);
-    dialog.current?.showModal();
-  }
+  const [section, show] = useState<"Menu" | "Help" | "Shortcuts" | null>(null);
+  const secondary = pages.find(([url]) => url === path)?.[1];
+  const title = secondary ?? (detail ? "Run detail" : drift ? "Drift" : "Runs");
+  useLayoutEffect(() => {
+    const modal = dialog.current;
+    if (!modal) return;
+    if (!section) {
+      modal.close();
+      return;
+    }
+    if (!modal.open) modal.showModal();
+    if (section === "Shortcuts") {
+      const summary = modal.querySelector("summary");
+      summary?.focus();
+      summary?.scrollIntoView({ block: "start" });
+    } else {
+      modal.scrollTop = 0;
+      modal.querySelector("button")?.focus();
+    }
+  }, [section]);
   const { repo, trigger_id, layout } = search;
   function signOut() {
     client.clear();
@@ -64,7 +78,7 @@ function Console() {
   }
   useEffect(() => {
     document.title = title + " · OpenCI Terraform";
-    dialog.current?.close();
+    show(null);
     window.scrollTo(0, 0);
   }, [path, title]);
   useEffect(() => {
@@ -77,7 +91,7 @@ function Console() {
         }
         return;
       }
-      if (event.key === "?") show("Keyboard shortcuts");
+      if (event.key === "?") show("Shortcuts");
       if (event.key === "Escape" && detail) void navigate({ to: "/", search });
       if (path !== "/") return;
       if (event.key === "/") {
@@ -96,20 +110,18 @@ function Console() {
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
   }, [path, detail, navigate, search]);
-  const menu = (
+  const links = pages.map(([to, label, icon]) => (
+    <Link key={to} to={to} onClick={() => show(null)}>
+      <Icon name={icon} />
+      {label}
+    </Link>
+  ));
+  const utilities = (
     <>
-      {pages.map(([to, label, icon]) => (
-        <Link key={to} to={to} onClick={() => dialog.current?.close()}>
-          <Icon name={icon} />
-          {label}
-        </Link>
-      ))}
-      {["PR guide", "Keyboard shortcuts"].map((label, i) => (
-        <button key={label} onClick={() => show(label)}>
-          <Icon name={i ? "keyboard" : "book-open"} />
-          {label}
-        </button>
-      ))}
+      <button onClick={() => show("Help")}>
+        <Icon name="book-open" />
+        Help
+      </button>
       <button onClick={signOut}>
         <Icon name="x" />
         Sign out
@@ -135,7 +147,6 @@ function Console() {
               </span>
             </div>
             <nav aria-label="Activity">
-              <h2>Activity</h2>
               <Link
                 to="/"
                 search={{ repo, trigger_id, layout }}
@@ -173,8 +184,14 @@ function Console() {
               </Link>
             </nav>
             <div className="resources">
-              <h2>Console</h2>
-              {menu}
+              <details>
+                <summary>
+                  <Icon name="chevron-down" />
+                  <span>More{secondary && <small>{secondary}</small>}</span>
+                </summary>
+                {links}
+              </details>
+              {utilities}
             </div>
           </div>
           <div className="tools">
@@ -207,49 +224,61 @@ function Console() {
       <div id="content" tabIndex={-1}>
         <Outlet />
       </div>
-      <dialog ref={dialog} aria-labelledby="dialogTitle">
+      <dialog ref={dialog} aria-labelledby="dialogTitle" onCancel={() => show(null)}>
         <div className="sectionhead">
-          <h2 id="dialogTitle">{section}</h2>
-          <button className="iconbtn" aria-label="Close" onClick={() => dialog.current?.close()}>
+          <h2 id="dialogTitle">{section === "Menu" ? "Menu" : "Help"}</h2>
+          <button className="iconbtn" aria-label="Close" onClick={() => show(null)}>
             <Icon name="x" />
           </button>
         </div>
         <div className="dialog-body">
           {section === "Menu" ? (
-            menu
-          ) : section === "PR guide" ? (
             <>
-              <p>On a registered GitHub pull request, comment with a command for the pinned commit.</p>
-              <code>tf plan &lt;folder-or-csv&gt;</code>
-              <code>tf plan pipeline &lt;name&gt;</code>
-              <code>tf drift pipeline &lt;name&gt;</code>
-              <code>tf report</code>
-              <p>
-                Review the plan and checks on GitHub. Apply and destroy require a separate request and confirmation
-                there.
-              </p>
+              {links}
+              {utilities}
             </>
-          ) : (
-            <>
-              <p>
-                <kbd>/</kbd> Search runs or drift
-              </p>
-              <p>
-                <kbd>↑</kbd> <kbd>↓</kbd> Move between rows
-              </p>
-              <p>
-                <kbd>Enter</kbd> Open focused item
-              </p>
-              <p>
-                <kbd>Esc</kbd> Close or return to results
-              </p>
-              <p>
-                <kbd>?</kbd> Show shortcuts
-              </p>
-            </>
+          ) : section && (
+            <HelpGuide shortcuts={section === "Shortcuts"} />
           )}
         </div>
       </dialog>
     </RegistryContext.Provider>
+  );
+}
+
+export function HelpGuide({ shortcuts }: { shortcuts: boolean }) {
+  return (
+    <>
+      <p>On a registered GitHub pull request, comment with a command for the pinned commit.</p>
+      <code>tf plan &lt;folder-or-csv&gt;</code>
+      <code>tf plan pipeline &lt;name&gt;</code>
+      <code>tf drift pipeline &lt;name&gt;</code>
+      <code>tf report</code>
+      <p>
+        Review the plan and checks on GitHub. Apply and destroy require a separate request and confirmation
+        there.
+      </p>
+      <details open={shortcuts}>
+        <summary>
+          Keyboard shortcuts
+          <Icon name="chevron-down" />
+        </summary>
+        <p>
+          <kbd>/</kbd> Search runs or drift
+        </p>
+        <p>
+          <kbd>↑</kbd> <kbd>↓</kbd> Move between rows
+        </p>
+        <p>
+          <kbd>Enter</kbd> Open focused item
+        </p>
+        <p>
+          <kbd>Esc</kbd> Close or return to results
+        </p>
+        <p>
+          <kbd>?</kbd> Show shortcuts
+        </p>
+      </details>
+    </>
   );
 }

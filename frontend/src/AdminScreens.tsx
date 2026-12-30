@@ -223,6 +223,7 @@ export function LocksPage() {
   return (
     <main className="procedure-page reference-page">
       <PageHeading code="Folder executions" title="Active locks" />
+      <p className="reference-note">OpenCI automatically locks each folder during a run, including plan and drift checks.</p>
       <ReferenceState
         query={query}
         hasItems={() => activeLocks.length > 0}
@@ -277,7 +278,8 @@ export function GatesPage() {
   const query = useQuery({ queryKey: ["gates", search.cursor], queryFn: () => getGates(search.cursor) });
   return (
     <main className="procedure-page reference-page gates-page">
-      <PageHeading code="Apply and destroy" title="Gates" />
+      <PageHeading code="Permissions" title="Apply and destroy settings" />
+      <p className="reference-note">Folder settings reflect the last run. Request and confirm apply or destroy on the GitHub pull request.</p>
       <ReferenceState
         query={query}
         hasItems={() => true}

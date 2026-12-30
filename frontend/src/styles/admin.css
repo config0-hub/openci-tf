@@ -4,6 +4,7 @@
 .procedure-code,.reference-subject span,.row-number,.gate-memory span,.gate-section-heading span,.retention-stamp,.cursor-pagination,.fixed-measure{color:var(--sub);font-size:12px;letter-spacing:.025em}
 .retention-stamp{padding:6px 12px;border-radius:12px;background:var(--tint);color:var(--strong);text-align:center}
 .retention-stamp br{display:none}
+.reference-note{margin-bottom:16px;color:var(--body)}
 .reference-list,.gate-ledger{padding:0;display:grid;gap:12px;list-style:none}
 .reference-row,.gate-memory,.form-section,.validation-checklist,.form-instruction{border-radius:16px;background:var(--paper);border:1px solid var(--line);padding:20px}
 .reference-subject,.gate-memory>div,.gate-section-heading{display:grid;gap:6px;min-width:0}

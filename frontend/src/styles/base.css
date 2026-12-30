@@ -89,8 +89,8 @@ button.product:hover,.product[aria-expanded=true],a.product:hover{background:var
 .fly [aria-current]{background:var(--tint);color:var(--strong)}
 .fly .product>svg{margin-left:auto;color:var(--strong)}
 .fly small{display:none}
-nav a,.resources :is(a,button),.dialog-body :is(a,button){gap:11px;color:var(--body);font-weight:450;border-radius:15px;min-height:40px}
-nav a:hover,.resources :is(a,button):hover,.dialog-body :is(a,button):hover{background:var(--raise);color:var(--ink);text-decoration:underline;text-underline-offset:4px}
+nav a,.resources :is(a,button,summary),.dialog-body :is(a,button){gap:11px;color:var(--body);font-weight:450;border-radius:15px;min-height:40px}
+nav a:hover,.resources :is(a,button,summary):hover,.dialog-body :is(a,button):hover{background:var(--raise);color:var(--ink);text-decoration:underline;text-underline-offset:4px}
 :is(nav,.resources,.dialog-body) a[aria-current]{background:var(--nav-pick);color:var(--ink);font-weight:700}
 :is(nav,.resources,.dialog-body) a[aria-current] svg{color:var(--icon)}
 .nav-count{margin-left:auto;min-width:23px;padding-inline:6px;border-radius:12px;text-align:center;font-size:12px;font-weight:650;line-height:23px}
@@ -112,15 +112,19 @@ nav [aria-current] .nav-count{background:var(--primary);color:var(--primary-ink)
  .switcher>button:hover,.switcher>button[aria-expanded=true]{background:var(--raise);border-color:var(--edge)}
  .rail nav,.resources{display:grid;gap:4px}
  .rail nav a{min-height:42px}
- nav h2,.resources h2{padding:23px 12px 5px;font-size:12.5px;color:var(--sub);letter-spacing:.015em}
- nav a,.resources :is(a,button){width:100%;padding:0 12px}
+ .rail nav{margin:20px 0 4px}
+ .resources summary svg{margin-left:0}
+ .resources details:not([open]) summary svg{transform:rotate(-90deg)}
+ .resources details[open] summary small{display:none}
+ .resources button:last-child{margin-top:12px;color:var(--sub)}
+ nav a,.resources :is(a,button,summary){width:100%;padding:0 12px}
  .resources svg{width:18px;height:18px}
 }
 @media(max-width:1199px){
  #mast{background:var(--side);-webkit-tap-highlight-color:color-mix(in srgb,var(--accent) 9%,transparent)}
  .mast{padding-inline:20px;gap:20px}
  .rail,.resources,.tools{display:contents}
- .rail h2,.path,.nav-count,.product-name small{display:none}
+ .path,.nav-count,.product-name small{display:none}
  .product{padding:5px 7px;font-size:15px;gap:7px}
  .brand{font-size:18px;gap:7px}
  nav{gap:4px}nav a{padding-inline:11px;gap:7px;min-height:36px}
@@ -694,6 +698,8 @@ dialog .sectionhead{padding-block:12px;position:sticky;top:0;background:var(--pa
 .brand img{width:48px;height:48px}
 .dialog-body{display:grid;gap:6px;padding:18px;background:var(--side)}
 .dialog-body :is(a,button){padding:0 12px}
+.dialog-body summary{padding-inline:0;border-top:1px solid var(--line);font-weight:600}
+.dialog-body details p{margin-top:8px}
 .dialog-body code{padding:8px 12px;background:var(--canvas);border-radius:10px}
 .auth-procedure{min-height:100dvh;display:grid;place-items:center;padding:18px}
 .auth-page{width:min(440px,100%);min-width:0;background:var(--paper);border:1px solid var(--line);box-shadow:var(--shadow);padding:28px;border-radius:20px;display:grid;gap:18px}
