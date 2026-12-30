@@ -17,10 +17,7 @@ export function NotFoundProcedure() {
 
 export function PipelinesPage() {
   const { rows, query, now, pending, folderError } = useActivity();
-  const incomplete = pending || !!folderError;
-  const pipelines = rows.filter((row) => row.run.pipeline).map((row) =>
-    incomplete && row.result && !row.historical ? { ...row, recencyUnknown: true } : row,
-  );
+  const pipelines = rows.filter((row) => row.run.pipeline);
   return (
     <main className="frame">
       <h1>Pipeline runs</h1>

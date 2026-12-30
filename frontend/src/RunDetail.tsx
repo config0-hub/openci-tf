@@ -148,9 +148,9 @@ function Artifact({
 }
 
 function FolderHistory({ run, folder }: { run: RunRecord; folder: FolderRecord }) {
-  const { histories, rows, pending, folderError, query } = useActivity();
+  const { histories, rows, historyIncomplete } = useActivity();
   const search = useSearch({ from: "/runs/$runId" });
-  if (search.cursor || pending || folderError || query.error) return null;
+  if (historyIncomplete) return null;
   const key = targetKey(run, folder);
   const checks = checksForSelection(histories.get(key), run, folder);
   const newest = rows.find(
@@ -202,7 +202,7 @@ export function RunDetail() {
   const manifests = useQueries({ queries: records.map((f) => runManifestQueryOptions(runId, f)) });
   const byFolder = new Map(records.map((f, i) => [f.folder_id, manifests[i]]));
   const now = useServerClock(detail.data?.clockOffsetMs);
-  const { histories, query, pending, folderError } = useActivity();
+  const { histories, rows, query, pending, folderError, historyIncomplete } = useActivity();
   const hash = useLocation({ select: (location) => location.hash });
   const anchor = detail.data?.folders.some((folder) => folderAnchor(folder) === hash) ? hash : undefined;
   const loading = query.isPending || pending || manifests.some((manifest) => manifest.isPending);
@@ -248,14 +248,22 @@ export function RunDetail() {
   const configFailure = detail.data.folders.find(isConfigFailure);
   const folders = detail.data.folders.filter((folder) => !isConfigFailure(folder));
   const result = finding(run);
+  // Detail can resolve a target even when its folder read failed in the registry.
+  const missingIndex = historyIncomplete ? rows.findIndex((row) => row.run.run_id === runId && !row.folders.length) : -1;
+  const newerRuns = missingIndex < 0 ? undefined : new Set(rows.slice(0, missingIndex).map((row) => row.run.run_id));
   const pastFolders = new Set(
     folders.filter((folder) => {
-      if (search.cursor || pending || folderError || query.error || run.action !== "drift") return false;
-      const checks = checksForSelection(histories.get(targetKey(run, folder)), run, folder);
+      if (run.action !== "drift") return false;
+      const history = histories.get(targetKey(run, folder));
+      if (!history?.length) return false;
+      if (newerRuns) return newerRuns.has(history[0].run.run_id);
+      const checks = checksForSelection(history, run, folder);
       return checks?.some((c) => c.run.run_id === runId && c.historical);
     }),
   );
   const historical = folders.length > 0 && pastFolders.size === folders.length;
+  const unknownRecency = result && historyIncomplete ? "Recency unknown" : undefined;
+  const recency = historical ? "Historical check" : unknownRecency;
   return (
     <main className="frame detail" key={runId}>
       <div className="crumb">
@@ -273,11 +281,11 @@ export function RunDetail() {
           {run.pipeline ||
             (folders.length === 1 && (run.folder_count ?? 1) === 1 ? folders[0].folder : run.trigger_id)}
         </h1>
-        <div className={historical ? "verdict past-result" : "verdict"}>
-          {historical && (
+        <div className={recency ? "verdict past-result" : "verdict"}>
+          {recency && (
             <span className="selection-age">
               <Icon name="history" />
-              Historical check
+              {recency}
             </span>
           )}
           {result && <Status label={result} />}
@@ -338,13 +346,14 @@ export function RunDetail() {
               const error = manifest?.failure_reason ?? folder.outcome?.error;
               const locked = folderLocked(run, folder);
               const check = finding(run, folder);
+              const age = pastFolders.has(folder) ? "Historical" : unknownRecency;
               const output = run.action === "drift" ? "drift.json" : "tf/plan.out";
               return (
                 <article key={folder.folder_id} className="folder-evidence">
-                  <div className={"summary" + (pastFolders.has(folder) ? " past-result" : "")}>
+                  <div className={"summary" + (age ? " past-result" : "")}>
                     <h2 id={folderAnchor(folder)} tabIndex={-1}>{folder.folder}</h2>
                     <div>
-                      {pastFolders.has(folder) && <small>Historical</small>}
+                      {age && <small>{age}</small>}
                       {check && <Status label={check} />}
                       <Status label={locked ? "Skipped" : execution(folder)} />
                     </div>

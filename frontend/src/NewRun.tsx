@@ -66,7 +66,6 @@ export function NewRun() {
     onSuccess: async ({ run_id }) => {
       await queryClient.invalidateQueries({ queryKey: ["runs"] });
       queryClient.removeQueries({ queryKey: ["run-detail", run_id] });
-      await navigate({ to: "/runs/$runId", params: { runId: run_id } });
     },
   });
 
@@ -75,15 +74,19 @@ export function NewRun() {
     setSubmitted(true);
     mutation.reset();
     if (!ready) return;
-    mutation.mutate({
-      trigger_id: triggerId.trim(),
-      commit_hash: commitHash.trim().toLocaleLowerCase(),
-      action,
-      folder_mode: folderMode,
-      folders: folderMode === "explicit" ? folders : [],
-      idempotency_key: idempotencyKey.trim(),
-      notification_target: { type: "registry" },
-    });
+    mutation.mutate(
+      {
+        trigger_id: triggerId.trim(),
+        commit_hash: commitHash.trim().toLocaleLowerCase(),
+        action,
+        folder_mode: folderMode,
+        folders: folderMode === "explicit" ? folders : [],
+        idempotency_key: idempotencyKey.trim(),
+        notification_target: { type: "registry" },
+      },
+      // The per-submission callback stops observing when the operator leaves the form.
+      { onSuccess: ({ run_id }) => void navigate({ to: "/runs/$runId", params: { runId: run_id } }) },
+    );
   }
 
   return (

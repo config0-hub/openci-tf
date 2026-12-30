@@ -28,12 +28,12 @@ const folder: FolderRecord = {
   folder: "infra/a", folder_id: "aW5mcmEvYQ", account_id: "123456789012",
   execution_id: "run.a.0", attempt: 0, status: "in_progress", updated_at: 2, expire_ttl: 300,
 };
-function detail(status: string, folders: FolderRecord[], names: string[] = []) {
+function detail(selection: string | RunRecord, folders: FolderRecord[], names: string[] = []) {
   vi.stubGlobal("navigator", {});
-  const run: RunRecord = {
+  const run: RunRecord = typeof selection === "string" ? {
     run_id: "run", repo_name: "org/repo", trigger_id: "prod", action: "plan",
-    commit_hash: "a".repeat(40), status, created_at: 1, updated_at: 2, expire_ttl: 300,
-  };
+    commit_hash: "a".repeat(40), status: selection, created_at: 1, updated_at: 2, expire_ttl: 300,
+  } : selection;
   const client = new QueryClient();
   client.setQueryData(runRegistryDetailQueryOptions(run.run_id).queryKey, { run, folders });
   if (names.length) {
@@ -61,12 +61,13 @@ afterEach(() => {
 it("keeps pipeline evidence visible while folder history loads, fails and recovers", () => {
   vi.stubGlobal("navigator", {});
   const run: RunRecord = {
-    run_id: "old", repo_name: "org/app", trigger_id: "prod", action: "drift", pipeline: "data/primary",
+    run_id: "run", repo_name: "org/app", trigger_id: "prod", action: "drift", pipeline: "data/primary",
     commit_hash: "a".repeat(40), status: "succeeded", drift_detected: false, created_at: 1, updated_at: 2, expire_ttl: 300,
   };
-  const newer = { ...run, run_id: "new", pipeline: undefined, created_at: 3, drift_detected: true };
-  const folders = new Map([["old", [{ ...folder, status: "succeeded", drift_detected: false }]]]);
-  activity = { ...indexRuns([newer, run], folders), pending: true };
+  const newer = { ...run, run_id: "new", pipeline: undefined, drift_detected: true };
+  const selected = [{ ...folder, status: "succeeded", drift_detected: false }];
+  const folders = new Map([[run.run_id, selected]]);
+  activity = { ...indexRuns([newer, run], folders, true), pending: true };
   const loading = renderToStaticMarkup(<PipelinesPage />);
   expect(loading).toContain("Loading folder history");
   expect(loading).toMatch(/Clean.*Recency unknown/);
@@ -75,8 +76,26 @@ it("keeps pipeline evidence visible while folder history loads, fails and recove
   expect(partial).toMatch(/role="alert".*Folder history incomplete.*Refresh/);
   expect(partial).toMatch(/Clean.*Recency unknown/);
   expect(partial).toContain('<i class="neutral">');
+  expect(renderToStaticMarkup(<RunsIndex />)).toContain("Clean</span><small>Recency unknown");
+  search = { layout: "list" };
+  expect(renderToStaticMarkup(<RunsIndex />)).toContain("Clean</span><small>Recency unknown");
+  const uncertain = detail(run, selected);
+  expect(uncertain.match(/Recency unknown/g)).toHaveLength(2);
+  expect(uncertain).toMatch(/Recency unknown.*Clean.*Completed/);
+  expect(uncertain).not.toContain("Latest drift check");
+
   folders.set("new", [{ ...folder, status: "succeeded", drift_detected: true }]);
+  activity = { ...activity, ...indexRuns([newer, run], folders, true) };
+  const historical = detail(run, selected);
+  expect(historical).toMatch(/Historical check.*Clean.*infra\/a.*Historical.*Clean/);
+  expect(historical).not.toMatch(/Recency unknown|Latest drift check/);
+
+  // The selected folder is available only from detail. Registry order breaks the timestamp tie.
+  activity = { ...activity, ...indexRuns([newer, run], new Map([["new", selected]]), true) };
+  expect(detail(run, selected)).toContain("Historical check");
+
   activity = indexRuns([newer, run], folders);
+  expect(detail(run, selected)).toContain("Latest drift check · Drifted");
   const complete = renderToStaticMarkup(<PipelinesPage />);
   expect(complete).toMatch(/Clean.*Historical/);
   expect(complete).not.toMatch(/Recency unknown|Folder history incomplete/);

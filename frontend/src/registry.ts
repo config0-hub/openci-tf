@@ -110,7 +110,7 @@ export function isConfigFailure(folder: FolderRecord) {
 }
 
 // The API creation key is the tie breaker. Never rebuild history from sorted or filtered rows.
-export function indexRuns(runs: RunRecord[], foldersByRun: Map<string, FolderRecord[]>) {
+export function indexRuns(runs: RunRecord[], foldersByRun: Map<string, FolderRecord[]>, historyIncomplete = false) {
   const histories = new Map<string, Row[]>();
   const rows: Row[] = [];
   const unresolved: Row[] = [];
@@ -131,9 +131,10 @@ export function indexRuns(runs: RunRecord[], foldersByRun: Map<string, FolderRec
       histories.set(key, checks);
     }
     row.historical = historical;
+    row.recencyUnknown = historyIncomplete && !historical;
   }
   const latest = Array.from(histories.values(), (checks) => ({ ...checks[0], checks }));
-  return { rows, latest, histories, unresolved };
+  return { rows, latest, histories, unresolved, historyIncomplete };
 }
 
 // A bookmarked run can precede the oldest cursor page in memory. Include its
@@ -174,12 +175,15 @@ export function useRegistry(scope: RunsSearch, enabled: boolean) {
     const records = folders[i].data?.folders;
     if (records) byRun.set(run.run_id, records);
   });
+  const pending = folders.some((f) => f.isPending);
+  const folderError = folders.find((f) => f.error)?.error;
+  const historyIncomplete = query.isPending || !!query.error || !!cursor || pending || !!folderError;
   return {
-    ...indexRuns(runs, byRun),
+    ...indexRuns(runs, byRun, historyIncomplete),
     query,
     now,
-    pending: folders.some((f) => f.isPending),
-    folderError: folders.find((f) => f.error)?.error,
+    pending,
+    folderError,
   };
 }
 export const RegistryContext = createContext<ReturnType<typeof useRegistry> | null>(null);
