@@ -61,6 +61,9 @@ function ReferenceState<T>({
       <section className="abnormal-block" role="alert">
         <div className="procedure-code">Request failed</div>
         <h2>{unavailable ? "Reference route unavailable" : "Could not load records"}</h2>
+        {query.error instanceof ApiError && query.error.status === 403 && (
+          <p>The console role cannot read these records. Ask the installation administrator for admin read access, then retry.</p>
+        )}
         <pre>{query.error instanceof ApiError ? `HTTP ${query.error.status}\n${query.error.message}` : query.error.message}</pre>
         <button type="button" onClick={() => void query.refetch()}>Retry</button>
       </section>
@@ -228,8 +231,8 @@ export function LocksPage() {
         query={query}
         hasItems={() => activeLocks.length > 0}
         partialEmpty={Boolean(search.cursor || query.data?.cursor)}
-        emptyTitle="NO ACTIVE LOCKS FILED"
-        emptyNote="THE SERVER REPORTED NO ACTIVE LOCKS AT ITS OBSERVATION TIME."
+        emptyTitle={query.data?.locks.length ? "No unexpired locks remain in the loaded records" : "No active locks reported"}
+        emptyNote={query.data?.locks.length ? "Refresh to check again." : "The server reported no active locks at its observation time."}
       >
         {() => <ol className="reference-list">{activeLocks.map((lock, index) => <LockRow key={`${lock.repo_name}:${lock.folder}`} lock={lock} index={index} now={now} />)}</ol>}
       </ReferenceState>

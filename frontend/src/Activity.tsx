@@ -102,10 +102,10 @@ export function Status({ label }: { label: keyof typeof looks }) {
 }
 export function Result({ row }: { row: Row }) {
   if (row.result)
-    return row.historical ? (
+    return row.historical || row.recencyUnknown ? (
       <span className="past-result">
         <Status label={row.result} />
-        <small>Historical</small>
+        <small>{row.historical ? "Historical" : "Recency unknown"}</small>
       </span>
     ) : (
       <Status label={row.result} />
@@ -138,6 +138,7 @@ export function RunLink({
         row.historical ? "Historical check" : verb(row.run),
         row.target,
         row.result,
+        row.recencyUnknown && "Recency unknown",
         row.execution,
         row.run.run_id,
       ]

@@ -258,7 +258,9 @@ export function HelpGuide({ shortcuts }: { shortcuts: boolean }) {
         Review the plan and checks on GitHub. Apply and destroy require a separate request and confirmation
         there.
       </p>
-      <details open={shortcuts}>
+      <details open={shortcuts} onToggle={({ currentTarget }) => {
+        if (currentTarget.open) currentTarget.scrollIntoView({ block: "nearest" });
+      }}>
         <summary>
           Keyboard shortcuts
           <Icon name="chevron-down" />

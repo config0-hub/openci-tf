@@ -15,7 +15,7 @@ AWS IAM-authenticated HTTP routes on the existing API Gateway stage complement t
 | `GET` | `/repos` | AWS IAM | List repository registrations |
 | `GET` | `/accounts` | AWS IAM | List stored account targets |
 | `GET` | `/locks` | AWS IAM | List active folder locks |
-| `GET` | `/gates` | AWS IAM | Read installation and repository-config gate sources |
+| `GET` | `/gates` | AWS IAM | Read the account scope and latest pinned folder settings |
 
 GitHub webhook ingress remains `POST /webhook/{trigger_id}` with HMAC verification.
 All four admin reference routes require the caller policy's `admin` read class in
@@ -154,8 +154,10 @@ checks it again before returning data:
 {"locks":[{"repo_name":"org/repo","folder":"infra/vpc","holder_execution_id":"run.abc.0","expires_at":1700000300}]}
 ```
 
-`GET /gates` reads `ENABLE_APPLY`, the same runtime source used by mutation gate
-checks. The apply/destroy gate itself reads each pinned checkout's
+`GET /gates` reports `enable_apply_scope: "per-account"`. The top-level
+`enable_apply` field always returns `false` and says nothing about individual
+accounts. Apply and destroy check the target account's `enable_apply` setting
+and read each pinned checkout's
 `.openci_tf/config.yaml` at PR intent time. Because there is no authoritative
 central copy of those files, validation records a bounded projection of each
 folder's parsed `apply` and `destroy` flags whenever a run observes a pinned
@@ -165,6 +167,7 @@ registry:
 ```json
 {
   "enable_apply": false,
+  "enable_apply_scope": "per-account",
   "folders_source": "latest-run-observation",
   "folders": [{
     "repo_name": "org/repo",

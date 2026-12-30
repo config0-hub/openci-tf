@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Config0, Inc.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { createRun } from "./api";
+import { ApiError, createRun } from "./api";
 import type { FolderMode, SafeRunAction } from "./types";
 
 const safeActions: SafeRunAction[] = ["plan", "drift", "report"];
@@ -11,6 +11,34 @@ const pinnedSha = /^[0-9a-fA-F]{40}$/;
 
 function foldersFrom(value: string): string[] {
   return [...new Set(value.split("\n").map((folder) => folder.trim()).filter(Boolean))];
+}
+
+export function RunSubmissionError({ error }: { error: Error }) {
+  const alert = useRef<HTMLElement>(null);
+  useEffect(() => {
+    alert.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
+  const status = error instanceof ApiError ? error.status : undefined;
+  const rejected = status === 400 || status === 403 || status === 409;
+  let guidance = "Retry the original request unchanged with the same idempotency key to avoid starting a duplicate run.";
+  if (status === 409) {
+    guidance = error.message.includes("idempotency key reused with different request payload")
+      ? "Another request already used this key. Enter an unused idempotency key for the new request."
+      : "Resolve the conflict before submitting again.";
+  } else if (status === 400) {
+    guidance = error.message.includes("idempotency_key is invalid")
+      ? "Use 8 to 128 characters for the idempotency key. Only letters A to Z (either case), digits, periods, underscores, equals signs and hyphens are allowed."
+      : "Correct the invalid request details below and submit again.";
+  } else if (status === 403) {
+    guidance = "Check that the console role can request this action for the selected trigger.";
+  }
+  return (
+    <section ref={alert} id="procedure-http-error" className="abnormal-block form-abnormal" role="alert">
+      <h2>{rejected ? "Run not accepted" : "Run submission unconfirmed"}</h2>
+      <p>{guidance}</p>
+      <pre>{error.message}</pre>
+    </section>
+  );
 }
 
 export function NewRun() {
@@ -216,14 +244,7 @@ export function NewRun() {
           </section>
         )}
 
-        {mutation.isError && (
-          <section id="procedure-http-error" className="abnormal-block form-abnormal" role="alert">
-            <div className="procedure-code">ABNORMAL PROCEDURE · HTTP FAILURE</div>
-            <h2>Run not accepted</h2>
-            <pre>{mutation.error.message}</pre>
-            <p>VERIFY THE FILED VALUES, THEN RETRY THE SAME IDEMPOTENCY KEY.</p>
-          </section>
-        )}
+        {mutation.isError && <RunSubmissionError error={mutation.error} />}
 
         <div className="form-submit-row">
           <span>{ready ? "✓ CHECKLIST COMPLETE" : "□ CHECKLIST OPEN"}</span>

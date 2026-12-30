@@ -1,11 +1,44 @@
 // SPDX-FileCopyrightText: 2026 Config0, Inc.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import { AccountRow, GateLedger } from "./AdminScreens";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AccountRow, GateLedger, LocksPage } from "./AdminScreens";
+import { ApiError, listLocks } from "./api";
 import type { GatesResponse } from "./admin-contract";
 
 const sha = "0123456789abcdef0123456789abcdef01234567";
+
+vi.mock("@tanstack/react-router", () => ({ useSearch: () => ({}), useNavigate: () => vi.fn() }));
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("distinguishes elapsed locks from an empty response and a partial page", async () => {
+  const client = new QueryClient();
+  const render = () => renderToStaticMarkup(<QueryClientProvider client={client}><LocksPage /></QueryClientProvider>);
+  const key = ["locks", undefined];
+  const locks = [{ repo_name: "org/app", folder: "infra", holder_execution_id: "one", expires_at: 1 }];
+  vi.stubGlobal("sessionStorage", { getItem: () => "unit-token" });
+  vi.stubGlobal("fetch", async () => Response.json({ locks }, { headers: { Date: new Date().toUTCString() } }));
+  client.setQueryData(key, await listLocks());
+  expect(render()).toMatch(/No unexpired locks.*Refresh/);
+  client.setQueryData(key, { locks: [] });
+  expect(render()).toMatch(/server reported no active locks/i);
+  client.setQueryData(key, { locks: [], cursor: "next" });
+  expect(render()).toContain("No records on this page");
+  client.clear();
+});
+
+it("directs denied admin reads to the installation administrator and keeps Retry", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryOnMount: false } } });
+  await client.prefetchQuery({
+    queryKey: ["locks", undefined],
+    queryFn: async () => { throw new ApiError(403, "forbidden"); },
+  });
+  const html = renderToStaticMarkup(<QueryClientProvider client={client}><LocksPage /></QueryClientProvider>);
+  expect(html).toMatch(/role="alert".*console role.*installation administrator.*Retry/s);
+  client.clear();
+});
 
 describe("documented admin response rendering", () => {
   it("renders the stored account role name without invented ARN fields", () => {

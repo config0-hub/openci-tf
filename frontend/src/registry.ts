@@ -85,6 +85,7 @@ export interface Row {
   key: string;
   result?: ReturnType<typeof finding>;
   historical?: boolean;
+  recencyUnknown?: boolean;
   checks?: Row[];
 }
 export function targetKey(run: RunRecord, f: FolderRecord) {

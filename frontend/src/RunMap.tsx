@@ -119,7 +119,7 @@ function Branch({ repo, rows, now }: { repo: string; rows: Row[]; now?: number }
               <i
                 key={rows[i].key}
                 className={
-                  word === "Clean" && rows[i].historical
+                  word === "Clean" && (rows[i].historical || rows[i].recencyUnknown)
                     ? "neutral"
                     : {
                         Clean: "ok",

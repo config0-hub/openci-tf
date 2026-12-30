@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
 import { RunDetail, runManifestQueryOptions, runRegistryDetailQueryOptions } from "./RunDetail";
 import { RunsIndex } from "./RunsIndex";
+import { PipelinesPage } from "./PlaceholderScreens";
 import { indexRuns, type RunsSearch } from "./registry";
 import type { FolderRecord, RunRecord } from "./types";
 
@@ -21,7 +22,7 @@ vi.mock("./registry", async (load) => ({
 }));
 
 let search: RunsSearch = {};
-let activity = indexRuns([], new Map());
+let activity: ReturnType<typeof indexRuns> & { pending?: boolean; folderError?: Error } = indexRuns([], new Map());
 
 const folder: FolderRecord = {
   folder: "infra/a", folder_id: "aW5mcmEvYQ", account_id: "123456789012",
@@ -55,6 +56,30 @@ afterEach(() => {
   vi.unstubAllGlobals();
   search = {};
   activity = indexRuns([], new Map());
+});
+
+it("keeps pipeline evidence visible while folder history loads, fails and recovers", () => {
+  vi.stubGlobal("navigator", {});
+  const run: RunRecord = {
+    run_id: "old", repo_name: "org/app", trigger_id: "prod", action: "drift", pipeline: "data/primary",
+    commit_hash: "a".repeat(40), status: "succeeded", drift_detected: false, created_at: 1, updated_at: 2, expire_ttl: 300,
+  };
+  const newer = { ...run, run_id: "new", pipeline: undefined, created_at: 3, drift_detected: true };
+  const folders = new Map([["old", [{ ...folder, status: "succeeded", drift_detected: false }]]]);
+  activity = { ...indexRuns([newer, run], folders), pending: true };
+  const loading = renderToStaticMarkup(<PipelinesPage />);
+  expect(loading).toContain("Loading folder history");
+  expect(loading).toMatch(/Clean.*Recency unknown/);
+  activity = { ...activity, pending: false, folderError: new Error("unavailable") };
+  const partial = renderToStaticMarkup(<PipelinesPage />);
+  expect(partial).toMatch(/role="alert".*Folder history incomplete.*Refresh/);
+  expect(partial).toMatch(/Clean.*Recency unknown/);
+  expect(partial).toContain('<i class="neutral">');
+  folders.set("new", [{ ...folder, status: "succeeded", drift_detected: true }]);
+  activity = indexRuns([newer, run], folders);
+  const complete = renderToStaticMarkup(<PipelinesPage />);
+  expect(complete).toMatch(/Clean.*Historical/);
+  expect(complete).not.toMatch(/Recency unknown|Folder history incomplete/);
 });
 
 it("distinguishes the skipped lock from a real attempt in evidence and timeline", () => {

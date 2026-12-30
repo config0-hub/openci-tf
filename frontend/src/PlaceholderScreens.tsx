@@ -16,8 +16,11 @@ export function NotFoundProcedure() {
 }
 
 export function PipelinesPage() {
-  const { rows, query, now } = useActivity();
-  const pipelines = rows.filter((row) => row.run.pipeline);
+  const { rows, query, now, pending, folderError } = useActivity();
+  const incomplete = pending || !!folderError;
+  const pipelines = rows.filter((row) => row.run.pipeline).map((row) =>
+    incomplete && row.result && !row.historical ? { ...row, recencyUnknown: true } : row,
+  );
   return (
     <main className="frame">
       <h1>Pipeline runs</h1>
@@ -26,7 +29,14 @@ export function PipelinesPage() {
       ) : query.error ? (
         <p role="alert">{query.error.message}</p>
       ) : pipelines.length ? (
-        <RunMap rows={pipelines} now={now} />
+        <>
+          {folderError ? (
+            <p role="alert" className="bad">Folder history incomplete. Use Refresh to reload folder results.</p>
+          ) : pending && (
+            <p role="status">Loading folder history…</p>
+          )}
+          <RunMap rows={pipelines} now={now} />
+        </>
       ) : (
         <p>No pipeline runs in the loaded history.</p>
       )}
