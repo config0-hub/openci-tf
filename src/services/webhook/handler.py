@@ -34,6 +34,7 @@ from src.domain.run.request import RunRequest, RunRequestValidationError
 from src.platform.aws.audit_lock import AuditLockVersionError, locks_table
 from src.platform.aws.dynamo import get_repo_settings
 from src.platform.aws.ssm import get_github_token
+from src.platform.github.app_auth import GitHubAppCredentialError
 from src.platform.github.client import (
     GitHubClient,
     comment_url,
@@ -338,7 +339,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             )
             return _response(502, {"error": "Unable to pin pull request head"})
         pr_unreadable = True
-    except (BotoCoreError, ClientError) as error:
+    except (BotoCoreError, ClientError, GitHubAppCredentialError) as error:
         logger.warning(
             "failed to read the GitHub token for pr %s: %s",
             info.pr_number,

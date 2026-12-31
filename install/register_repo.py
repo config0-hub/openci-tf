@@ -50,7 +50,7 @@ GITHUB_API = "https://api.github.com"
 WEBHOOK_EVENTS = ["issue_comment", "pull_request"]
 
 _REPO_NAME = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-_TOKENISH = re.compile(r"(gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)")
+_TOKENISH = re.compile(r"(ghs_[A-Za-z0-9._-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)")
 
 
 class RegistrationError(RuntimeError):
@@ -576,6 +576,11 @@ def main(argv: list[str] | None = None) -> int:
     token = ssm.get_parameter(Name=args.github_token_ssm, WithDecryption=True)["Parameter"]["Value"].strip()
     if not token:
         raise RegistrationError(f"GitHub control token at {args.github_token_ssm} is empty")
+    if token.startswith("{"):
+        raise RegistrationError(
+            f"{args.github_token_ssm} holds a GitHub App credential; config0-addon registration "
+            "needs a personal access token"
+        )
     github = GitHub(token)
 
     comment_probe(github, args)

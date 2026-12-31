@@ -23,7 +23,10 @@ _TRUNCATED: Final = "..."
 _MIN_INTEGER: Final = -(2**63)
 _MAX_INTEGER: Final = 2**63 - 1
 _AWS_ACCESS_KEY_RE = re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")
-_GITHUB_TOKEN_RE = re.compile(r"\bgh(?:p|o|u|s|r)_[A-Za-z0-9]{20,}\b", re.IGNORECASE)
+_GITHUB_TOKEN_RE = re.compile(
+    # An installation token is ghs_ and up to three dotted base64url parts.
+    r"\bghs_[A-Za-z0-9._-]{20,}|\bgh[pousr]_[A-Za-z0-9]{20,}\b", re.IGNORECASE
+)
 _BEARER_RE = re.compile(r"(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=-]+")
 _URI_CREDENTIAL_RE = re.compile(r"(?i)(https?://)[^\s/@:]+:[^\s/@]+@")
 _PRIVATE_KEY_RE = re.compile(

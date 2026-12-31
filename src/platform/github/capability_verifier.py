@@ -11,6 +11,14 @@ from typing import Any
 
 import requests
 
+from src.platform.github.app_auth import (
+    GitHubAppCredentialError,
+    GitHubAppTokenError,
+    InstallationToken,
+    create_installation_token,
+    parse_app_credential,
+    require_repository,
+)
 from src.platform.github.client import GITHUB_API
 
 CONTROL_TOKEN_FINE_GRAINED_PERMISSIONS = {
@@ -59,7 +67,7 @@ _REPO_NAME = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _GITHUB_USERNAME = re.compile(r"^(?!-)[A-Za-z0-9-]{1,39}(?<!-)$")
 _SAFE_METHODS = frozenset({"GET"})
 _VALID_PERMISSIONS = frozenset({"admin", "maintain", "write", "triage", "read", "none"})
-_TOKENISH = re.compile(r"(gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)")
+_TOKENISH = re.compile(r"(ghs_[A-Za-z0-9._-]+|gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+)")
 
 
 class CapabilityVerificationError(RuntimeError):
@@ -129,7 +137,7 @@ def verify_control_token_capabilities(
     session: requests.Session | None = None,
     api_url: str = GITHUB_API,
 ) -> CapabilityReport:
-    """Verify the current control PAT using only non-mutating GitHub endpoints."""
+    """Verify the control token using only non-mutating GitHub endpoints."""
     cleaned_token = token.strip()
     if not cleaned_token:
         raise CapabilityVerificationError("GitHub control token is empty")
@@ -137,6 +145,12 @@ def verify_control_token_capabilities(
     if pr_number is not None and pr_number < 1:
         raise CapabilityVerificationError("pull request number must be positive")
     collaborator_name = validate_github_username(collaborator) if collaborator is not None else None
+
+    app_login = token.bot_login if isinstance(token, InstallationToken) else None
+    if app_login is not None and collaborator_name is None:
+        raise CapabilityVerificationError(
+            "a GitHub App is not a collaborator; pass one with --github-capability-collaborator"
+        )
 
     http = session or requests.Session()
     http.headers.update({
@@ -146,16 +160,20 @@ def verify_control_token_capabilities(
     })
 
     checks: list[CapabilityCheck] = []
-    user = _get_json(
-        http,
-        api_url,
-        "GET",
-        "/user",
-        "authenticated access",
-        cleaned_token,
-    )
-    login = validate_github_username(_json_string(user, "login", "authenticated access"))
-    checks.append(CapabilityCheck("authenticated access", "/user", "ok", f"login={login}"))
+    if app_login is not None:
+        login = app_login
+        checks.append(CapabilityCheck("authenticated access", "/app", "ok", f"login={login}"))
+    else:
+        user = _get_json(
+            http,
+            api_url,
+            "GET",
+            "/user",
+            "authenticated access",
+            cleaned_token,
+        )
+        login = validate_github_username(_json_string(user, "login", "authenticated access"))
+        checks.append(CapabilityCheck("authenticated access", "/user", "ok", f"login={login}"))
 
     _get_json(http, api_url, "GET", f"/repos/{repo_name}", "repository metadata", cleaned_token)
     checks.append(CapabilityCheck("repository metadata", f"/repos/{repo_name}", "ok", "Metadata read"))
@@ -341,22 +359,26 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="Verify openci-tf GitHub control token capabilities without mutation.")
     parser.add_argument("--repo", required=True, help="GitHub repository as owner/repo")
-    parser.add_argument("--token-stdin", action="store_true", help="read the token from stdin")
+    parser.add_argument("--token-stdin", action="store_true", help="read the token or GitHub App credential from stdin")
     parser.add_argument("--github-capability-pr-number", type=int, default=None, help="optional existing PR number for exact PR metadata, changed-files, and issue-comment read checks")
-    parser.add_argument("--github-capability-collaborator", default=None, help="known direct collaborator username; defaults to the token owner's login")
+    parser.add_argument("--github-capability-collaborator", default=None, help="known direct collaborator username; defaults to the token owner's login, required for a GitHub App")
     args = parser.parse_args(argv)
     if not args.token_stdin:
         parser.error("token must be supplied via --token-stdin")
 
     token = sys.stdin.read()
     try:
+        credential = parse_app_credential(token)
+        if credential is not None:
+            require_repository(credential, args.repo)
+            token = create_installation_token(credential)
         report = verify_control_token_capabilities(
             token,
             args.repo,
             pr_number=args.github_capability_pr_number,
             collaborator=args.github_capability_collaborator,
         )
-    except CapabilityVerificationError as exc:
+    except (CapabilityVerificationError, GitHubAppCredentialError, GitHubAppTokenError) as exc:
         print(redact_secret(str(exc), token.strip()), file=sys.stderr)
         return 1
     for line in report.to_lines():

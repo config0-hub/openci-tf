@@ -1107,3 +1107,33 @@ def test_addon_auto_plan_is_off_until_the_operator_turns_it_on(prior, flag, expe
     module.apply_repo_settings(dynamodb, args, "/openci-tf/install/openci-tf/webhook_secret", row)
 
     assert dynamodb.items[("repo", args.trigger_id)]["auto_plan"] == {"BOOL": expected}
+
+
+def test_main_refuses_a_github_app_credential_before_any_change(monkeypatch):
+    module = _register_module()
+    monkeypatch.setattr(module, "GitHub", lambda _token: pytest.fail("the key was used as a token"))
+    dynamodb = _FakeDynamoDb()
+    ssm = _FakeSsm({"/openci-tf/clone-token/owner-sample-target-repo-control": '{"private_key":"PRIVATE"}'})
+    clients = {
+        "ssm": ssm,
+        "dynamodb": dynamodb,
+        "sts": SimpleNamespace(get_caller_identity=lambda: {"Account": "111122223333"}),
+    }
+    monkeypatch.setitem(
+        sys.modules, "boto3", SimpleNamespace(client=lambda name, region_name: clients[name])
+    )
+
+    with pytest.raises(module.RegistrationError, match="needs a personal access token") as refused:
+        module.main(
+            [
+                "--repo", "owner/sample-target-repo",
+                "--trigger-id", "trig",
+                "--account-alias", "hub-111122223333",
+                "--webhook-url", "https://api.example.com/webhook",
+                "--upstream-urls-json", json.dumps({"tofu:1.12.6": "https://example.com/tofu.tar.gz"}),
+                "--region", "us-east-1",
+            ]
+        )
+
+    assert "PRIVATE" not in str(refused.value)
+    assert dynamodb.items == {}

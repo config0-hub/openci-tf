@@ -10,6 +10,7 @@ import boto3
 
 from src.platform.aws.clone_token import validate_clone_token_path
 from src.platform.aws.infracost_key import validate_infracost_key_path
+from src.platform.github.app_auth import resolve_github_token
 
 
 @lru_cache(maxsize=1)
@@ -24,8 +25,12 @@ def get_parameter(path: str, with_decryption: bool = True) -> str:
 
 
 def get_github_token(ssm_path: str) -> str:
-    """Fetch a validated clone-token parameter from SSM."""
-    return get_parameter(validate_clone_token_path(ssm_path)).strip()
+    """Return the token for GitHub calls and pinned clones.
+
+    A stored personal access token is returned as is. A stored GitHub App credential is
+    exchanged for a new installation token on every call, so nothing outlives one handler.
+    """
+    return resolve_github_token(get_parameter(validate_clone_token_path(ssm_path)))
 
 
 def get_infracost_api_key(ssm_path: str) -> str:

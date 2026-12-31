@@ -28,33 +28,39 @@ class PullRequestState:
     merged: bool | None
 
 
+def retrying_session() -> requests.Session:
+    """Retry a transient 5xx or connection error with backoff: one GitHub 502 is not a failed run."""
+    session = requests.Session()
+    session.mount(
+        "https://",
+        HTTPAdapter(
+            max_retries=Retry(
+                total=3,
+                backoff_factor=1,
+                status_forcelist=(500, 502, 503, 504),
+                allowed_methods=frozenset({"GET", "POST", "PATCH", "DELETE"}),
+                raise_on_status=True,
+                respect_retry_after_header=False,
+            )
+        ),
+    )
+    return session
+
+
 class GitHubClient:
     """Minimal GitHub REST API client for PR comments."""
 
     def __init__(self, token: str):
-        self.session = requests.Session()
-        # Every GitHub call retries a transient 5xx or connection error with backoff: one GitHub 502 is not a failed run.
-        self.session.mount(
-            "https://",
-            HTTPAdapter(
-                max_retries=Retry(
-                    total=3,
-                    backoff_factor=1,
-                    status_forcelist=(500, 502, 503, 504),
-                    allowed_methods=frozenset({"GET", "POST", "PATCH", "DELETE"}),
-                    raise_on_status=True,
-                    respect_retry_after_header=False,
-                )
-            ),
-        )
+        self.session = retrying_session()
         self.session.headers.update({
             "Authorization": f"token {token}",
             "Accept": "application/vnd.github.v3+json",
         })
-        self._token_login: str | None = None
+        # A GitHub App installation token brings its bot login, because it cannot read /user.
+        self._token_login: str | None = getattr(token, "bot_login", None)
 
     def token_login(self) -> str:
-        """Return the login of the token owner (GET /user); cached per client."""
+        """Return the login that signs this token's comments; a personal token asks GET /user once."""
         if self._token_login is None:
             resp = self.session.get(f"{GITHUB_API}/user")
             resp.raise_for_status()

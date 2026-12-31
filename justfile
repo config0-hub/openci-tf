@@ -497,6 +497,10 @@ verify-clean:
 install-github-control-token *ARGS:
     @if [ $# -gt 0 ]; then ./scripts/install_github_control_token.sh "$@"; else ./scripts/install_github_control_token.sh --help; fi
 
+# Store your own GitHub App's ID, installation ID and private key at the same path, instead of a PAT.
+install-github-app *ARGS:
+    @if [ $# -gt 0 ]; then ./scripts/install_github_app.sh "$@"; else ./scripts/install_github_app.sh --help; fi
+
 # Register a repository after read-only GitHub control-token capability verification.
 register-repo *ARGS:
     @if [ $# -gt 0 ]; then ./scripts/register_repo.sh "$@"; else ./scripts/register_repo.sh --help; fi

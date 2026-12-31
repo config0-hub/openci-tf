@@ -2,7 +2,9 @@
 
 For standalone installs, store the webhook HMAC secret in SSM, then run
 `just create-webhook`. It calls `scripts/create_webhook.sh` with SSM paths for
-the webhook secret and GitHub control token. The endpoint is the deploy output plus
+the webhook secret and GitHub control token. If you use
+[your own GitHub App](GITHUB_TOKEN.md#use-your-own-github-app-instead), it needs the
+Webhooks write permission for this step, and its own webhook stays inactive. The endpoint is the deploy output plus
 `/webhook/<trigger-id>`. Events are restricted to PR/comment activity and webhook
 signatures are verified. Raw Terraform is fallback; the `just` recipe is
 canonical.
@@ -174,7 +176,7 @@ The webhook secret is separate from the GitHub control PAT and any private-modul
 execution token:
 
 - webhook HMAC secret: `/openci-tf/install/<project>/webhook_secret`
-- GitHub control PAT: `/openci-tf/clone-token/<repo-token-name>`
+- GitHub control PAT or App credential: `/openci-tf/clone-token/<repo-token-name>`
 - private-module dotenv token: `/openci-tf/env/github/<owner>/<repo>`
 
 See [docs/GITHUB_TOKEN.md](GITHUB_TOKEN.md) for the required repository-scoped

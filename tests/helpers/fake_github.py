@@ -7,13 +7,18 @@ who is calling, and signs comments with the login of the caller, as GitHub does.
 """
 from __future__ import annotations
 
+import base64
 import json
 import re
+import time
 from typing import Any
 from urllib.parse import urlsplit
 
 import pytest
 import requests
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.hazmat.primitives.hashes import SHA256
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 
 REPO = "org/repo"
 PR_NUMBER = 7
@@ -115,3 +120,56 @@ class FakeGitHub:
     ) -> requests.Response | None:
         """App endpoints. A plain GitHub user has none."""
         return None
+
+
+class FakeGitHubApp(FakeGitHub):
+    """GitHub for one installed App. It checks each JWT and issues a new token per request."""
+
+    LOGIN = "my-openci[bot]"
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        super().__init__(monkeypatch)
+        self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.private_key = self.key.private_bytes(
+            Encoding.PEM, PrivateFormat.TraditionalOpenSSL, NoEncryption()
+        ).decode()
+        self.credential = json.dumps(
+            {"app_id": "123", "installation_id": "456", "repository": REPO, "private_key": self.private_key}
+        )
+        self.issued: list[str] = []
+        self.token_requests: list[dict[str, Any]] = []
+        self.suspended = False
+
+    def answer_app(
+        self, method: str, path: str, scheme: str, credential: str, kwargs: dict[str, Any]
+    ) -> requests.Response | None:
+        if not path.startswith("/app"):
+            return None
+        assert scheme == "Bearer"
+        self._check_jwt(credential)
+        if (method, path) == ("GET", "/app"):
+            return http_response(200, {"slug": "my-openci"})
+        if (method, path) != ("POST", "/app/installations/456/access_tokens"):
+            return http_response(404, {"message": "Not Found"})
+        if self.suspended:
+            return http_response(403, {"message": "This installation has been suspended"})
+        self.token_requests.append(kwargs["json"])
+        token = f"ghs_123_eyJhbGciOiJ.pay-load_{len(self.issued)}.{'s' * 40}"
+        self.issued.append(token)
+        self.installation_tokens.add(token)
+        self.logins[token] = self.LOGIN
+        return http_response(201, {"token": token, "expires_at": "2026-12-30T01:00:00Z"})
+
+    def _check_jwt(self, jwt: str) -> None:
+        def decode(part: str) -> bytes:
+            return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+
+        header, claims, signature = jwt.split(".")
+        self.key.public_key().verify(
+            decode(signature), f"{header}.{claims}".encode(), padding.PKCS1v15(), SHA256()
+        )
+        assert json.loads(decode(header)) == {"alg": "RS256", "typ": "JWT"}
+        values = json.loads(decode(claims))
+        assert values["iss"] == "123"
+        assert values["iat"] <= time.time() < values["exp"]
+        assert values["exp"] - values["iat"] <= 600

@@ -1,8 +1,10 @@
 # GitHub control token
 
-The openci-tf GitHub control credential is a **fine-grained personal access token
-(PAT)** stored in SSM Parameter Store as a KMS-encrypted SecureString. Use a token
-whose repository access is limited to **Only selected repositories**, selecting
+The default openci-tf GitHub control credential is a **fine-grained personal access
+token (PAT)**. A standalone install can use
+[your own GitHub App](#use-your-own-github-app-instead) instead. Either one is
+stored in SSM Parameter Store as a KMS-encrypted SecureString. Use a PAT whose
+repository access is limited to **Only selected repositories**, selecting
 only each repository registered with openci-tf. Do not use a broad classic `repo`
 token for the control plane when fine-grained PATs support these endpoints.
 
@@ -47,7 +49,7 @@ Keep these as three separate SSM/KMS-backed credentials:
 
 1. **Webhook HMAC secret** — `/openci-tf/install/<project>/webhook_secret`; used
    only to verify GitHub webhook signatures.
-2. **GitHub control token** — `/openci-tf/clone-token/<repo-token-name>`; used for
+2. **GitHub control token or App credential** — `/openci-tf/clone-token/<repo-token-name>`; used for
    GitHub repository/PR/comment APIs and pinned cloning for the registered repo.
 3. **Private Terraform module token** — `/openci-tf/env/github/<owner>/<repo>`;
    injected only into encrypted `secrets.enc.json` for engine execution. This is
@@ -102,7 +104,7 @@ file, a missing entry or a mismatch fails the run. Existing rows with a bare
 binary.
 
 The standalone verifier uses only `GET` endpoints. Required registration checks validate
-authenticated access (`/user`), repository metadata, root contents, repository PR listing
+authenticated access (`/user`, or `/app` for a GitHub App), repository metadata, root contents, repository PR listing
 (`state=all&per_page=1`), repository-wide issue comments (`per_page=1`), and
 collaborator-permission lookup. A 404 from the contents endpoint is fail-loud;
 initialize the repository/default branch before registration. A 404 from
@@ -121,6 +123,66 @@ the config0 add-on registration probe; use the full permission table for add-on
 installs. On the standalone path, a missing Issues write permission fails loud on
 the first real PR comment attempt with a bounded non-secret GitHub API error.
 There is no public skip or break-glass flag for either registration check.
+
+## Use your own GitHub App instead
+
+This is optional and for standalone installs. You create and own the App. There is
+no shared or hosted openci-tf App. The config0 add-on keeps using a PAT, and its
+registration refuses an App credential.
+
+With an App, comments come from `<app-slug>[bot]` instead of a person, and no
+long-lived token exists. openci-tf stores the App's private key in the same SSM
+parameter that would hold the PAT. Each Lambda step that calls GitHub or clones the
+repository signs a JWT that lasts under ten minutes and gets a new
+[installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app).
+That token expires after an hour, reaches only the registered repository, and is
+limited to Metadata read, Contents read, Issues write and Pull requests write. The
+private key and the token never enter the Terraform job, its encrypted secrets or
+the run input. Logs and errors do not print them.
+
+1. [Register a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)
+   in your account or organization with these repository permissions:
+
+   | App permission | Access | Why openci-tf needs it |
+   | --- | --- | --- |
+   | Metadata | Read | Repository checks and collaborator permission lookup. |
+   | Contents | Read | Pinned cloning. |
+   | Pull requests | Read and write | PR metadata, changed files, reviews and PR comments. |
+   | Issues | Read and write | PR comment list, create, update and delete. |
+   | Webhooks | Read and write | Only for `just create-webhook`. Leave it out if you create the webhook by hand. |
+
+   Clear **Active** under Webhook. openci-tf uses a
+   [repository webhook](GITHUB_WEBHOOK.md), because its URL names one registration.
+   An App webhook beside it would deliver each event twice and start two runs.
+2. Generate a private key and install the App on the repository. Note the App ID
+   from the App's settings page and the installation ID, the number at the end of the
+   installation's settings URL.
+3. Store the credential. The key is read from the file, never from an argument:
+
+   ```sh
+   just install-github-app --repo ORG/REPO --app-id 123456 \
+     --installation-id 7890123 --private-key-file ./my-app.private-key.pem
+   ```
+
+   This writes `/openci-tf/clone-token/ORG-REPO-control` and replaces a PAT stored
+   there. The command checks that the key can sign before it writes. Delete the
+   downloaded key file afterwards.
+4. Register the repository with the same `just register-repo` command as above. An App
+   is not a collaborator, so `--github-capability-collaborator` is required. Then run
+   `just create-webhook` with the same `--github-token-ssm` path.
+
+Store one credential per repository, even when the App is installed on several. Each
+names its repository, and registration refuses one that names another.
+
+To switch a registered repository from a PAT to an App, run steps 1 to 4. An existing
+webhook stays valid, so skip `just create-webhook`. Comments that the PAT's owner
+posted stay as they are, because openci-tf only replaces comments of its own login. To
+switch back, run `just install-github-control-token`. To rotate the key, generate a new
+one, repeat step 3, then delete the old key in GitHub.
+
+Deploy this release before you store an App credential. An older Lambda image would send
+the stored text to GitHub as if it were a token. [Private module access](PRIVATE_MODULE_AUTH.md)
+is separate and does not use the App.
 
 ## Rotation
 

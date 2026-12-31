@@ -171,7 +171,7 @@ fi
 # The webhook and repository registration read secrets in the same region.
 export PATH="${MOCK_DIR}:${PATH}" PYTHONPATH="$ROOT" AWS_REGION=eu-west-1 OPENCI_TF_PROJECT=acme
 export REAL_PYTHON MOCK_LOG MOCK_VERIFIER_STDIN MOCK_VERIFIER_ARGV MOCK_SSM_TOKEN LAST_ITEM
-printf '#!/usr/bin/env bash\nexit 0\n' >"$MOCK_DIR/curl"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >"$MOCK_LOG.curl"\n' >"$MOCK_DIR/curl"
 chmod +x "$MOCK_DIR/curl"
 check_registration() {
   local region="$1" table="$2"
@@ -179,6 +179,7 @@ check_registration() {
   : >"$MOCK_LOG.args"
   "$ROOT/scripts/create_webhook.sh" --repo org/repo --webhook-url https://example.org \
     --secret-ssm /mock/secret --github-token-ssm /mock/token "${@:1:2}"
+  grep -Fxq -- "Authorization: Bearer $MOCK_SSM_TOKEN" "$MOCK_LOG.curl"
   "$ROOT/scripts/register_repo.sh" "${COMMON_ARGS[@]}" "$@"
   [[ $(grep -c "^ssm get-parameter .*--region $region " "$MOCK_LOG.args") == 3 ]]
   grep -Fq -- "dynamodb get-item --region $region --table-name $table " "$MOCK_LOG.args"

@@ -528,7 +528,9 @@ register only private repositories (see [docs/GITHUB_WEBHOOK.md](GITHUB_WEBHOOK.
 never pass secret values on the command line. The control PAT must be a
 fine-grained PAT scoped to **Only selected repositories** for the registered
 repo, with Metadata read, Contents read, Pull requests read, and Issues
-read/write; see [docs/GITHUB_TOKEN.md](GITHUB_TOKEN.md). `just register-repo`
+read/write; see [docs/GITHUB_TOKEN.md](GITHUB_TOKEN.md). You can use
+[your own GitHub App](GITHUB_TOKEN.md#use-your-own-github-app-instead) instead of a
+PAT. `just register-repo`
 runs a read-only GitHub capability verifier before it writes the registration
 row. It also needs `dynamodb:GetItem` on the settings table to keep the prior
 review and automatic plan settings. A failed read stops the
