@@ -112,8 +112,8 @@ Execution and drift findings are separate. Only a successful drift execution
 and an explicit boolean from the applicable run or folder establish its result.
 A missing folder result never inherits a clean run result. Needs attention
 drops an old drift or unknown result once newer checks cover every folder
-behind it. The old run keeps its evidence, marked Historical or Rechecked
-since. Failed runs stay counted. FILED refers to a
+behind it. The old run keeps its evidence, marked Historical or Newer
+check exists. Failed runs stay counted. FILED refers to a
 manifest entry, independently of whether the step succeeded. A gate
 observation describes the last observed pinned config for one folder.
 

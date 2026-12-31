@@ -10,7 +10,7 @@ import {
   Checks, Copy, executionWord, findingWord, Icon, PlanChanges, RunIcon, Source, Status, utc, verb,
 } from "./Activity";
 import {
-  checksForSelection, execution, finding, folderAnchor, folderLocked, isConfigFailure, planTotals, pullRequest,
+  checksForSelection, execution, finding, folderAnchor, folderLocked, isConfigFailure, isPlan, pullRequest,
   resultRechecked, runTarget, targetKey, useActivity,
 } from "./registry";
 
@@ -207,7 +207,7 @@ function ResourceChanges({ folder }: { folder: FolderRecord }) {
     <section className="resource-changes">
       <h3>
         Resource changes
-        {counts && (!changes || changes.length > 0 || truncated) && <PlanChanges counts={counts} />}
+        {counts && counts.add + counts.change + counts.destroy > 0 && <PlanChanges counts={counts} />}
       </h3>
       {!changes ? (
         <p>
@@ -310,7 +310,7 @@ export function RunDetail() {
   const historical = folders.length > 0 && pastFolders.size === folders.length;
   const unknownRecency = result && historyIncomplete ? "Recency unknown" : undefined;
   const rechecked = resultRechecked(run, folders, (folder) => pastFolders.has(folder));
-  const recency = historical ? "Historical check" : rechecked ? "Rechecked since" : unknownRecency;
+  const recency = historical ? "Historical check" : rechecked ? "Newer check exists" : unknownRecency;
   return (
     <main className="frame detail" key={runId}>
       <div className="crumb">
@@ -393,7 +393,7 @@ export function RunDetail() {
               const locked = folderLocked(run, folder);
               const check = finding(run, folder);
               const age = pastFolders.has(folder) ? "Historical" : unknownRecency;
-              const counts = planTotals(run, [folder]);
+              const counts = isPlan(run) && folder.plan_counts;
               const state = locked ? "Skipped" : execution(folder);
               const output = run.action === "drift" ? "drift.json" : "tf/plan.out";
               return (

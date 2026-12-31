@@ -56,7 +56,7 @@ describe("needs attention", () => {
     expect(attention(activity)).toEqual([]);
     // The original evidence stays, with a note that it no longer describes the target.
     expect(map()).toContain("0 need attention");
-    expect(map()).toContain("Drift found</span><small>Rechecked since</small>");
+    expect(map()).toContain("Drift found</span><small>Newer check exists</small>");
     expect(activity.rows[1].result).toBe("Drifted");
     expect(activity.histories.get(activity.latest[0].key)?.map((c) => c.result)).toEqual(["Clean", "Drifted"]);
   });
@@ -89,6 +89,9 @@ describe("needs attention", () => {
     ]));
     expect(attention(index)).toEqual(expected);
     expect(index.latest.map((r) => r.result)).toEqual(["Unknown", "Clean"]);
+    activity = index;
+    // A skipped or unfinished check exists, but it did not recheck anything.
+    expect(map()).toContain("Drift found</span><small>Newer check exists</small>");
   });
 
   it("clears nothing on missing evidence", () => {
@@ -230,6 +233,18 @@ describe("resource changes in drift detail", () => {
       expect(html).toContain("The resource list is unavailable for this check.");
       expect(html).not.toContain("No resource changes");
     }
+  });
+  it("never says no changes beside drift or a listed resource", () => {
+    const plan_counts = { add: 0, change: 0, destroy: 0 };
+    const read = detail({}, { ...drifted("infra/a"), plan_counts, resource_changes: [{ address: "data.aws_ami.a", action: "read" }] });
+    expect(read).toContain("data.aws_ami.a");
+    for (const html of [read, detail({}, { ...drifted("infra/a"), plan_counts })]) expect(html).not.toContain("No changes");
+  });
+  it("treats a finished folder's plan counts as final while the run continues", () => {
+    const html = detail({ action: "plan", status: "running" },
+      folder("infra/a", { plan_counts: { add: 4, change: 0, destroy: 0 } }), folder("infra/b", { status: "in_progress" }));
+    expect(html).toContain("4 to add");
+    expect(html).not.toContain("So far");
   });
   it("claims nothing before a result and stays off plans", () => {
     expect(detail({ status: "running" }, folder("infra/a", { status: "in_progress" }))).not.toMatch(/resource change/i);

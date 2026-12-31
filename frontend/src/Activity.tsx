@@ -136,7 +136,7 @@ export function PlanChanges({ counts }: { counts: PlanTotals }) {
   );
 }
 export const resultAge = (row: Pick<Row, "historical" | "rechecked" | "recencyUnknown">) =>
-  row.historical ? "Historical" : row.rechecked ? "Rechecked since" : row.recencyUnknown ? "Recency unknown" : undefined;
+  row.historical ? "Historical" : row.rechecked ? "Newer check exists" : row.recencyUnknown ? "Recency unknown" : undefined;
 export function Result({ row, words }: { row: Row; words?: boolean }) {
   if (row.result) {
     const status = <Status label={row.result}>{words ? findingWord(row.result) : row.result}</Status>;

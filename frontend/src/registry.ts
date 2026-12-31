@@ -117,11 +117,13 @@ export function runTarget(run: RunRecord, folders: FolderRecord[]) {
   return folders[0].folder + (more ? ` + ${more} more` : "");
 }
 
+export const isPlan = (run: RunRecord) => ["plan", "report", "plan_destroy"].includes(run.action);
+
 export interface PlanTotals extends PlanCounts {
   note?: string;
 }
 export function planTotals(run: RunRecord, folders: FolderRecord[]): PlanTotals | undefined {
-  if (!["plan", "report", "plan_destroy"].includes(run.action)) return;
+  if (!isPlan(run)) return;
   const counts = folders.flatMap((folder) => folder.plan_counts ?? []);
   if (!counts.length) return;
   const sum = (key: keyof PlanCounts) => counts.reduce((total, count) => total + count[key], 0);
