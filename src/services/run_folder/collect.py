@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 
 from src.core.logging import get_logger
 from src.core.terminal_evidence import redact_and_bound_terminal_evidence
-from src.domain.engine.artifact_limits import MAX_DONE_MARKER_BYTES, MAX_MANIFEST_BYTES
+from src.domain.engine.artifact_limits import MAX_DONE_MARKER_BYTES, MAX_MANIFEST_BYTES, MAX_RAW_ARTIFACT_BYTES
 from src.domain.engine.artifact_paths import pr_pointer_key
 from src.domain.engine.checks import rules_pin
 from src.domain.engine.run_artifact_layout import (
@@ -26,6 +26,7 @@ from src.domain.engine.manifest import (
     validate_manifest_schema,
 )
 from src.domain.engine.plan_artifacts import MAX_PLAN_METADATA_BYTES
+from src.domain.engine.plan_summary import parse_plan_summary
 from src.domain.engine.result import ExecutionResult
 from src.domain.engine.summary import bounded_summary, validate_outer_child_output
 from src.domain.engine.pointer_publish import publish_execution_pointer
@@ -198,6 +199,27 @@ def _drift_result(
     return payload["drift"]
 
 
+def _plan_summary(manifest: dict, *, action: str, tmp_bucket: str) -> dict[str, object] | None:
+    """Summarize the plan text the manifest vouches for. Unverified text gives no summary."""
+    if action not in {"plan", "report", "drift", "plan_destroy"}:
+        return None
+    name = "destroy.plan.out" if action == "plan_destroy" else "tf/plan.out"
+    entry = next((item for item in manifest["entries"] if item["name"] == name), None)
+    prefix = f"s3://{tmp_bucket}/"
+    if entry is None or not entry["s3_uri"].startswith(prefix):
+        return None
+    body = get_object_bytes(tmp_bucket, entry["s3_uri"].removeprefix(prefix), MAX_RAW_ARTIFACT_BYTES)
+    if body is None or hashlib.sha256(body).hexdigest() != entry["checksum"]:
+        logger.warning("plan summary unavailable", extra={"folder": manifest["folder"]})
+        return None
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        logger.warning("plan summary unavailable", extra={"folder": manifest["folder"]})
+        return None
+    return parse_plan_summary(text).registry_fields()
+
+
 def _persist_manifest_registry(
     *,
     run_id: str,
@@ -213,6 +235,7 @@ def _persist_manifest_registry(
     drift_detected: bool | None = None,
     step_index: int = 1,
     checks: list[dict[str, str]] | None = None,
+    plan_summary: dict[str, object] | None = None,
 ) -> None:
     if not run_id or not folder or not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
         return
@@ -235,6 +258,7 @@ def _persist_manifest_registry(
         drift_detected=drift_detected,
         step_index=step_index,
         checks=checks,
+        plan_summary=plan_summary,
     )
 
 
@@ -464,6 +488,10 @@ def handler(event: dict, _context: object) -> dict:
             put_text=put_text,
             get_text=lambda bucket, key: get_object_bytes(bucket, key, max_bytes=128),
         )
+    # Registry only. The outer Map state has no room for resource lists.
+    plan_summary = None
+    if authoritative_succeeded and os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+        plan_summary = _plan_summary(authoritative_manifest, action=action, tmp_bucket=tmp_bucket)
     registry_error: Exception | None = None
     for attempt_no in range(_MAX_COLLECT_ATTEMPTS):
         try:
@@ -481,6 +509,7 @@ def handler(event: dict, _context: object) -> dict:
                 drift_detected=drift_detected,
                 step_index=registry_step_index_from_state(event.get("step_index")),
                 checks=evidence.checks if evidence else None,
+                plan_summary=plan_summary,
             )
             registry_error = None
             break

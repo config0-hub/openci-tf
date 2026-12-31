@@ -1,0 +1,12 @@
+terraform_data.keep: Refreshing state... [id=b8dcac04-87cb-4ec9-8a58-e8e0d7beafdf]
+terraform_data.rep: Refreshing state... [id=c4c11844-aab9-fd4e-aad7-31fbff1fefb6]
+terraform_data.cbd: Refreshing state... [id=8b7ff9de-a86e-f0b0-4987-706dfd3eca10]
+terraform_data.each["a"]: Refreshing state... [id=6621415a-d290-0d7c-e99e-5e1e89c837de]
+terraform_data.each["b@x.com"]: Refreshing state... [id=d8c49f7e-6240-9a50-4eb9-bf373a675691]
+data.terraform_remote_state.x: Reading...
+data.terraform_remote_state.x: Read complete after 0s
+
+No changes. Your infrastructure matches the configuration.
+
+Terraform has compared your real infrastructure against your configuration
+and found no differences, so no changes are needed.

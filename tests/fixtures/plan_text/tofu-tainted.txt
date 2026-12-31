@@ -1,0 +1,36 @@
+terraform_data.keep: Refreshing state... [id=e86be17e-ab63-ca7f-3b07-f07b78033375]
+terraform_data.cbd: Refreshing state... [id=cded784f-02d2-5a0b-9b8e-b7bff14c185a]
+terraform_data.rep: Refreshing state... [id=c306b06c-ad43-0922-33e3-1936a3eee03c]
+terraform_data.each["a"]: Refreshing state... [id=660f8687-de12-8000-180d-ed5ef105d431]
+terraform_data.each["b@x.com"]: Refreshing state... [id=104fd716-184c-ba32-4b49-5a44b87b526e]
+
+OpenTofu used the selected providers to generate the following execution
+plan. Resource actions are indicated with the following symbols:
+-/+ destroy and then create replacement
+ <= read (data resources)
+
+OpenTofu will perform the following actions:
+
+  # data.terraform_remote_state.x will be read during apply
+  # (depends on a resource or a module with changes pending)
+ <= data "terraform_remote_state" "x" {
+      + backend = "local"
+      + config  = {
+          + path = "terraform.tfstate"
+        }
+      + outputs = (known after apply)
+    }
+
+  # terraform_data.keep is tainted, so it must be replaced
+-/+ resource "terraform_data" "keep" {
+      ~ id     = "e86be17e-ab63-ca7f-3b07-f07b78033375" -> (known after apply)
+      ~ output = "one" -> (known after apply)
+        # (1 unchanged attribute hidden)
+    }
+
+Plan: 1 to add, 0 to change, 1 to destroy.
+
+─────────────────────────────────────────────────────────────────────────────
+
+Note: You didn't use the -out option to save this plan, so OpenTofu can't
+guarantee to take exactly these actions if you run "tofu apply" now.

@@ -1,0 +1,27 @@
+terraform_data.imp: Preparing import... [id=abc]
+terraform_data.imp: Refreshing state... [id=abc]
+
+OpenTofu used the selected providers to generate the following execution
+plan. Resource actions are indicated with the following symbols:
+  + create
+
+OpenTofu will perform the following actions:
+
+  # terraform_data.imp will be imported
+  # (imported from "abc")
+    resource "terraform_data" "imp" {
+        id = "abc"
+    }
+
+  # terraform_data.rep2 will be created
+  + resource "terraform_data" "rep2" {
+      + id               = (known after apply)
+      + triggers_replace = "one"
+    }
+
+Plan: 1 to import, 1 to add, 0 to change, 0 to destroy.
+
+─────────────────────────────────────────────────────────────────────────────
+
+Note: You didn't use the -out option to save this plan, so OpenTofu can't
+guarantee to take exactly these actions if you run "tofu apply" now.

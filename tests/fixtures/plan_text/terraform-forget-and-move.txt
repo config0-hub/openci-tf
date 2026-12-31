@@ -1,0 +1,40 @@
+terraform_data.kept: Refreshing state... [id=b8dcac04-87cb-4ec9-8a58-e8e0d7beafdf]
+terraform_data.cbd: Refreshing state... [id=8b7ff9de-a86e-f0b0-4987-706dfd3eca10]
+terraform_data.each["a"]: Refreshing state... [id=6621415a-d290-0d7c-e99e-5e1e89c837de]
+terraform_data.each["b@x.com"]: Refreshing state... [id=d8c49f7e-6240-9a50-4eb9-bf373a675691]
+data.terraform_remote_state.x: Reading...
+data.terraform_remote_state.x: Read complete after 0s
+
+Terraform used the selected providers to generate the following execution
+plan. Resource actions are indicated with the following symbols:
+
+Terraform will perform the following actions:
+
+  # terraform_data.keep has moved to terraform_data.kept
+    resource "terraform_data" "kept" {
+        id     = "b8dcac04-87cb-4ec9-8a58-e8e0d7beafdf"
+        # (2 unchanged attributes hidden)
+    }
+
+ # terraform_data.rep will no longer be managed by Terraform, but will not be destroyed
+ # (destroy = false is set in the configuration)
+ . resource "terraform_data" "rep" {
+        id               = "c4c11844-aab9-fd4e-aad7-31fbff1fefb6"
+        # (1 unchanged attribute hidden)
+    }
+
+Plan: 0 to add, 0 to change, 0 to destroy.
+
+Warning: Some objects will no longer be managed by Terraform
+
+If you apply this plan, Terraform will discard its tracking information for
+the following objects, but it will not delete them:
+ - terraform_data.rep
+
+After applying this plan, Terraform will no longer manage these objects. You
+will need to import them into Terraform to manage them again.
+
+─────────────────────────────────────────────────────────────────────────────
+
+Note: You didn't use the -out option to save this plan, so Terraform can't
+guarantee to take exactly these actions if you run "terraform apply" now.

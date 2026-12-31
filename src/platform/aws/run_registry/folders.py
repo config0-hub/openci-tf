@@ -31,6 +31,8 @@ from ._shared import (
     is_expired,
 )
 
+_PLAN_SUMMARY_FIELDS = ("plan_counts", "resource_changes", "resource_changes_truncated")
+
 
 def put_folder_submission(
     *,
@@ -164,6 +166,7 @@ def put_folder_attempt(
     drift_detected: bool | None = None,
     step_index: int = 1,
     checks: list[dict[str, str]] | None = None,
+    plan_summary: dict[str, Any] | None = None,
 ) -> None:
     if drift_detected is not None and type(drift_detected) is not bool:
         raise ValueError("drift_detected must be a boolean")
@@ -239,6 +242,14 @@ def put_folder_attempt(
         summary_values[":outcome"] = {"error": bounded["error"]}
     else:
         summary_removals.append("#outcome")
+    for key in _PLAN_SUMMARY_FIELDS:
+        if plan_summary and key in plan_summary:
+            item[key] = plan_summary[key]
+            summary_expression += f", {key} = :{key}"
+            summary_values[f":{key}"] = plan_summary[key]
+        else:
+            # A newer attempt must not inherit the previous attempt's plan.
+            summary_removals.append(key)
     if summary_removals:
         summary_expression += " REMOVE " + ", ".join(summary_removals)
     summary_condition = (
@@ -303,7 +314,8 @@ def put_folder_attempt(
                 continue
             if key == "status" and terminal_rank(str(existing.get("status") or "")) == rank:
                 continue
-            if key == "step_index" and existing.get(key) is None:
+            # Rows written before these fields existed can still be replayed.
+            if key in {"step_index", *_PLAN_SUMMARY_FIELDS} and existing.get(key) is None:
                 continue
             if existing.get(key) != value:
                 raise ValueError(f"attempt item replay mismatch on {key}")

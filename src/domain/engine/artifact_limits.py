@@ -108,6 +108,9 @@ MAX_CHECKSUM_SIDECAR_BYTES = 128
 MAX_PLAN_METADATA_BYTES = 4096
 """Bounded plan metadata JSON sidecar."""
 
+MAX_RESOURCE_CHANGES_BYTES = 4_096
+"""Resource change list kept on one folder row, the same budget as its plan checks."""
+
 MAX_ARTIFACT_BYTES = MAX_RAW_ARTIFACT_BYTES
 """Backward-compatible alias for inline API artifact reads."""
 

@@ -441,7 +441,7 @@ def test_render_final_summary_for_multi_folder_plan_and_report(monkeypatch):
     for body in summary_bodies:
         assert "[`good`]" in body
         assert "[`bad`]" in body
-        assert "| Folder | Drift | Security | Cost |" in body
+        assert "| Folder | Plan | Security | Cost |" in body
         assert "Legend" not in body
 
 
@@ -682,10 +682,11 @@ def _assert_render_placeholder_for_action(monkeypatch, action: str, needle: str)
     assert "| `infra/a` | ⏳ | ⏳ | — |" in summary_body
     if action == "report":
         assert "## openci-tf report" in summary_body
-        assert "| Drift |" in summary_body
+        assert "| Folder | Plan | Security | Cost |" in summary_body
     elif action == "drift":
         assert "## openci-tf drift" in summary_body
         assert "**Type:** Drift check" in summary_body
+        assert "| Folder | Drift Check | Security | Cost |" in summary_body
     else:
         assert "## openci-tf plan" in summary_body
         assert "**Type:** Plan" in summary_body

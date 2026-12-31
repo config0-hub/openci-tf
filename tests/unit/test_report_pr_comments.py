@@ -94,7 +94,7 @@ def _report_link_kwargs(**overrides):
     return base
 
 
-def test_report_summary_uses_drift_header_and_icon_cells():
+def test_report_summary_uses_plan_header_and_counts():
     rendered = summary(
         [_outcome("infra/a")],
         {"infra/a": _artifacts()},
@@ -102,8 +102,8 @@ def test_report_summary_uses_drift_header_and_icon_cells():
     )
     assert "## openci-tf report" in rendered
     assert "**Type:** Report" in rendered
-    assert "| Drift |" in rendered
-    assert "| Folder | Drift | Security | Cost |" in rendered
+    assert "| Plan |" in rendered
+    assert "| Folder | Plan | Security | Cost |" in rendered
     assert "| Account |" not in rendered
     assert "✅" in rendered
     assert "CLEAN" not in rendered
@@ -268,7 +268,7 @@ def test_report_folder_collapsible_sections_have_informative_summaries():
         },
         **_report_link_kwargs(),
     )
-    assert "infra/a · Drift ⚠️ · Security 🛑" in rendered.split("</summary>", 1)[0]
+    assert "infra/a · Plan ⚠️ +1 ~0 -0 · Security 🛑" in rendered.split("</summary>", 1)[0]
     assert "> <summary>Security 🛑</summary>" in rendered
     assert "<summary>Cost · $12.50/mo</summary>" in rendered
     assert "> <summary>Setup ✅</summary>" in rendered
@@ -324,9 +324,9 @@ def test_plan_summary_uses_unified_report_layout():
     )
     assert "## openci-tf plan" in rendered
     assert "**Type:** Plan" in rendered
-    assert "| Folder | Drift | Security | Cost |" in rendered
+    assert "| Folder | Plan | Security | Cost |" in rendered
     assert "| Account |" not in rendered
-    assert "| `infra/a` | ✅ | ✅ | $0 |" in rendered
+    assert "| `infra/a` | ✅ no changes | ✅ | $0 |" in rendered
     assert "✅ CLEAN" not in rendered
 
 

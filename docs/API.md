@@ -109,15 +109,57 @@ is `true` when any folder authoritatively detected drift, `false` only when ever
 folder has an authoritative false result, and absent when the aggregate is
 unknown. Consumers must treat an absent field as an unknown drift result.
 
-On pull requests, multi-folder summary tables use a **Plan** column for `plan`,
-`report`, and `plan_destroy` runs. Cells show `+add ~change -destroy` counts or
-`no changes`. Only `drift` runs use a **Drift Check** column with `clean` or
-`changes`. Do not read plan delta counts as drift detection.
+On pull requests, summary tables and folder headings use **Plan** for `plan`,
+`report`, and `plan_destroy` runs. They show `+add ~change -destroy` counts or
+`no changes`. Only `drift` runs use **Drift Check**, with `clean` or `changes`.
+Either can also show `failed`, `pending`, `not run`, or `unknown`. Do not read
+plan counts as drift detection.
 
 Terminal execution status has precedence over the drift result: a failed or
 `infrastructure_error` run remains failed even if one completed folder recorded
 `drift_detected: true`. Consumers should classify failure first, then drift, then
 ordinary success.
+
+## Plan summary
+
+Rows from `GET /runs/{run_id}/folders` can include a summary of the plan for
+`plan`, `drift`, and `report` runs:
+
+```json
+{
+  "plan_counts": {"add": 1, "change": 0, "destroy": 1},
+  "resource_changes": [
+    {"address": "data.aws_ami.base", "action": "read"},
+    {"address": "aws_instance.web", "action": "replace"}
+  ]
+}
+```
+
+Collect builds it once from the plan text, after checking the text against the
+SHA-256 in the manifest. Listing folders does not read the plan again.
+
+- `plan_counts` holds the totals Terraform or OpenTofu printed. A replacement
+  counts once in `add` and once in `destroy`.
+- `resource_changes` lists each address with the action `create`, `update`,
+  `delete`, `replace`, or `read`. A `read` is in none of the totals.
+- `resource_changes_truncated: true` means the list is incomplete. It holds at
+  most 4,096 bytes, and unrecognized plan wording also sets the field.
+- Instance keys that look like credentials appear as `["***"]`, so two rows can
+  show the same address.
+
+An absent field means unknown, never zero. Both are absent when the folder did
+not succeed, or when its plan text is missing, expired, or fails the checksum.
+They are also absent when the plan has only output, import, move, or forget
+changes, because the totals cannot show that work. `resource_changes` alone is
+absent when the list does not agree with the totals. An empty list means the plan
+has no resource changes.
+
+In a drift run the summary shows what applying the code would do now. Only
+`drift_detected` says whether drift was found, and it can be `true` when the totals
+are zero or absent.
+
+Resource addresses come from the plan text. Callers without the `text` artifact
+class receive `plan_counts` but not the two `resource_changes` fields.
 
 ## Admin reference reads
 
