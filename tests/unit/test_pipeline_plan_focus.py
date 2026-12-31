@@ -10,6 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 from src.domain.cmd_builder.script_generator import ScriptParams, render
+from src.domain.config.outer_state import _pipeline_steps
+from src.domain.config.pipeline import flatten_pipeline_folders, load_pipeline
 from src.domain.formatters.artifacts import pipeline_plan_preview_comment
 from src.platform.aws.run_registry.step_index import registry_step_index_from_state
 from src.services.render import handler as render_handler
@@ -118,6 +120,30 @@ def test_preview_numbers_parallel_folders_like_the_registry(action, steps, expec
     recorded = _folder_step_indexes(steps)
     assert [(name, f"{registry_step_index_from_state(recorded[name])}/{len(steps)}") for name, _ in expected] == expected
     assert "Folders with the same step form one parallel group" in body
+
+
+def test_group_note_matches_the_order_mutations_use(tmp_path):
+    path = tmp_path / ".openci_tf/pipelines/core.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text("steps:\n  - folder: a\n  - parallel:\n      - folder: b\n      - folder: c\n")
+    for name in "abc":
+        (tmp_path / name / ".openci_tf").mkdir(parents=True)
+        (tmp_path / name / ".openci_tf/config.yaml").write_text("account_alias: production\n")
+    pipeline = load_pipeline(tmp_path, "core")
+
+    def rows_and_body(action):
+        steps = _pipeline_steps(pipeline.steps, action=action)
+        body = pipeline_plan_preview_comment([], {}, action=action, steps=steps)
+        return re.findall(r"^\| \d+/\d+ \| `(\w)` \|", body, re.M), body
+
+    rows, body = rows_and_body("plan")
+    assert rows == list(flatten_pipeline_folders(pipeline)) == ["a", "b", "c"]
+    assert "Apply takes one folder at a time in the order listed" in body
+    rows, body = rows_and_body("plan_destroy")
+    assert rows == ["b", "c", "a"]
+    assert list(flatten_pipeline_folders(pipeline, reverse=True)) == ["c", "b", "a"]
+    assert "starts with the last folder listed in each group" in body
+    assert "does not follow the rows below" in body
 
 
 def test_preview_without_a_parallel_group_has_no_group_note():

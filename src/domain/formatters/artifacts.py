@@ -1929,6 +1929,19 @@ def _pipeline_preview_order_label(action: str) -> str:
     return "destroy order" if action == "plan_destroy" else "apply order"
 
 
+def _pipeline_preview_group_note(action: str) -> str:
+    note = "Folders with the same step form one parallel group. "
+    if action == "plan_destroy":
+        return note + (
+            "Destroy takes one folder at a time and starts with the last folder listed in each "
+            "group, so `step <n>` in that command does not follow the rows below."
+        )
+    return note + (
+        "Apply takes one folder at a time in the order listed, so `step <n>` in that command "
+        "counts folders, not groups."
+    )
+
+
 def _pipeline_plan_table_cell(counts: tuple[int, int, int] | None, action: str) -> str:
     if counts is None:
         return "unavailable"
@@ -2021,10 +2034,6 @@ def pipeline_plan_preview_comment(
             total_destroy += destroy
     step_count = len(steps) if steps else 1
     unavailable = sum(row.plan_counts is None for row in rows)
-    group_note = (
-        "Folders with the same step form one parallel group. Apply and destroy take one folder "
-        "at a time, so `step <n>` in those commands counts folders, not groups."
-    )
     lines = [
         f"> **Pipeline plan preview · {_pipeline_preview_order_label(action)}**",
         "",
@@ -2035,7 +2044,7 @@ def pipeline_plan_preview_comment(
         f"**{total_change} to change** · **{total_destroy} to destroy**"
         + (f" · **{unavailable} unavailable**" if unavailable else ""),
         "",
-        *([group_note, ""] if any(len(folders) > 1 for folders in steps or []) else []),
+        *([_pipeline_preview_group_note(action), ""] if any(len(folders) > 1 for folders in steps or []) else []),
         "| Step | Folder | Plan |",
         "|---|---|---|",
     ]

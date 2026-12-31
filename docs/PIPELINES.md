@@ -23,7 +23,8 @@ folder order. A destroy preview reverses the steps and keeps the listed order
 within each group. The registry stores the step number for each folder.
 In the example above, the plan records steps 1, 2, 2, and the plan preview shows
 1/2, 2/2, 2/2. Apply and destroy count [one folder at a time](#mutation-checkpoints-apply-and-destroy)
-instead, so `tf apply pipeline <name> step 3` is the second folder of the group.
+instead. `tf apply pipeline <name> step 3` is `infra/ec2`. Destroy reverses every
+folder, so `tf destroy pipeline <name> step 1` is `infra/ec2` and step 2 is `infra/rds`.
 
 Limits and rejects:
 
