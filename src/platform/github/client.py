@@ -19,6 +19,14 @@ class GitHubChangedFilesLimitExceeded(ValueError):
     """Raised when changed-file pagination exceeds a caller-provided cap."""
 
 
+class GitHubCallError(requests.RequestException):
+    """A GitHub call gave no usable answer. The text never holds a header or a request body.
+
+    It carries no ``response``: callers read a 403 or 404 response as an unreadable pull
+    request, and this failure says nothing about the pull request.
+    """
+
+
 @dataclass(frozen=True)
 class PullRequestState:
     """Live pull request state needed at a mutation gate."""
@@ -45,6 +53,38 @@ def retrying_session() -> requests.Session:
         ),
     )
     return session
+
+
+def call_github(
+    session: requests.Session, method: str, path: str, purpose: str, body: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Return the JSON object GitHub answers with, or fail without quoting the exchange."""
+    try:
+        response = session.request(method, f"{GITHUB_API}{path}", json=body, timeout=10, allow_redirects=False)
+    except requests.RequestException as error:
+        raise GitHubCallError(f"{purpose} failed: {type(error).__name__}") from None
+    if response.status_code not in (200, 201):
+        raise GitHubCallError(f"{purpose} failed: HTTP {response.status_code}")
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = None
+    if not isinstance(payload, dict):
+        raise GitHubCallError(f"{purpose} returned malformed JSON")
+    return payload
+
+
+def create_webhook(repo: str, url: str, secret: str, token: str) -> int:
+    """Create the repository webhook and return its id. No retry, so it is never created twice."""
+    session = requests.Session()
+    session.headers.update({"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+    hook = call_github(session, "POST", f"/repos/{repo}/hooks", "GitHub webhook creation", {
+        "name": "web",
+        "active": True,
+        "events": ["issue_comment", "pull_request"],
+        "config": {"url": url, "content_type": "json", "secret": secret, "insecure_ssl": "0"},
+    })
+    return hook["id"]
 
 
 class GitHubClient:
@@ -110,6 +150,14 @@ class GitHubClient:
         resp.raise_for_status()
         body = resp.json().get("body")
         return body if isinstance(body, str) else None
+
+    def owns_comment(self, repo: str, comment_id: int) -> bool:
+        """Say whether the token owner wrote this comment. A deleted comment has no owner."""
+        resp = self.session.get(f"{GITHUB_API}/repos/{repo}/issues/comments/{comment_id}")
+        if resp.status_code == 404:
+            return False
+        resp.raise_for_status()
+        return (resp.json().get("user") or {}).get("login") == self.token_login()
 
     def delete_comment(self, repo: str, comment_id: int) -> None:
         """Delete a PR comment."""

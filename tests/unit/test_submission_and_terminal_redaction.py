@@ -49,6 +49,14 @@ def _assert_bounded(value: object) -> None:
             _assert_bounded(item)
 
 
+def test_redactor_scrubs_basic_credentials_but_not_prose() -> None:
+    encoded = "eC1hY2Nlc3MtdG9rZW46Z2hzXzEyMw=="
+
+    for text in (f"http.extraHeader=Authorization: Basic {encoded}", f"sent Basic {encoded} to GitHub"):
+        assert encoded not in str(redact_and_bound_terminal_evidence(text))
+    assert redact_and_bound_terminal_evidence("Basic authentication failed") == "Basic authentication failed"
+
+
 def test_redactor_scrubs_secrets_and_bounds_every_field_and_collection() -> None:
     access_key = "AKIA1234567890ABCDEF"
     github_token = "ghp_abcdefghijklmnopqrstuvwxyz123456"

@@ -627,6 +627,9 @@ def test_large_checkpoint_post_keeps_commands_and_metadata(monkeypatch, action, 
             posted.append(body)
             return 9001
 
+        def owns_comment(self, repo, comment_id):
+            return comment_id == 9001
+
         def update_comment(self, repo, comment_id, body):
             assert comment_id == 9001
             posted.append(body)

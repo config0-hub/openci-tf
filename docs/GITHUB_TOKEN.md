@@ -176,8 +176,10 @@ names its repository, and registration refuses one that names another.
 
 To switch a registered repository from a PAT to an App, run steps 1 to 4. An existing
 webhook stays valid, so skip `just create-webhook`. Comments that the PAT's owner
-posted stay as they are, because openci-tf only replaces comments of its own login. To
-switch back, run `just install-github-control-token`. To rotate the key, generate a new
+posted stay as they are, because openci-tf only replaces comments of its own login. A
+pipeline that is part way through continues in a new comment. One exception is a
+confirmation prompt that was still open at the switch. openci-tf removes it with your
+commands when that apply or destroy ends. To switch back, run `just install-github-control-token`. To rotate the key, generate a new
 one, repeat step 3, then delete the old key in GitHub.
 
 Deploy this release before you store an App credential. An older Lambda image would send

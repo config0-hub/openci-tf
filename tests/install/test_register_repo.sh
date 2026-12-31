@@ -37,6 +37,26 @@ if [[ "${1:-}" == "-m" && "${2:-}" == "src.platform.github.capability_verifier" 
   echo "mock verifier passed"
   exit 0
 fi
+if [[ "${1:-}" == "-m" && "${2:-}" == "src.platform.github.app_auth" ]]; then
+  # The real helper runs. Only the GitHub answer is faked, and the request is kept.
+  printf '%s\n' "$@" >"${MOCK_LOG:?}.webhook-argv"
+  shift 2
+  exec "${REAL_PYTHON:?}" -c '
+import json, os, sys
+import requests
+from src.platform.github.app_auth import main
+
+def answer(session, method, url, **options):
+    with open(os.environ["MOCK_LOG"] + ".webhook-request", "w") as sent:
+        json.dump({"method": method, "url": url, "auth": session.headers["Authorization"], "body": options["json"]}, sent)
+    response = requests.Response()
+    response.status_code, response._content = 201, b"{\"id\": 77}"
+    return response
+
+requests.Session.request = answer
+raise SystemExit(main(sys.argv[1:]))
+' "$@"
+fi
 exec "${REAL_PYTHON:?}" "$@"
 EOF
   chmod +x "${MOCK_DIR}/python3"
@@ -58,6 +78,10 @@ set -euo pipefail
 printf '%s\n' "$*" >>"${MOCK_LOG:?}.args"
 if [[ "${1:-}" == "ssm" && "${2:-}" == "get-parameter" ]]; then
   printf '%s\n' "ssm" >>"${MOCK_LOG:?}"
+  if [[ "$*" == *" /mock/secret "* ]]; then
+    printf '%s\n' "${MOCK_WEBHOOK_SECRET:?}"
+    exit 0
+  fi
   printf '%s\n' "${MOCK_SSM_TOKEN:?}"
   exit 0
 fi
@@ -171,15 +195,24 @@ fi
 # The webhook and repository registration read secrets in the same region.
 export PATH="${MOCK_DIR}:${PATH}" PYTHONPATH="$ROOT" AWS_REGION=eu-west-1 OPENCI_TF_PROJECT=acme
 export REAL_PYTHON MOCK_LOG MOCK_VERIFIER_STDIN MOCK_VERIFIER_ARGV MOCK_SSM_TOKEN LAST_ITEM
-printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >"$MOCK_LOG.curl"\n' >"$MOCK_DIR/curl"
-chmod +x "$MOCK_DIR/curl"
+MOCK_WEBHOOK_SECRET='hmac"secret\value'
+export MOCK_WEBHOOK_SECRET
 check_registration() {
   local region="$1" table="$2"
   shift 2
   : >"$MOCK_LOG.args"
   "$ROOT/scripts/create_webhook.sh" --repo org/repo --webhook-url https://example.org \
-    --secret-ssm /mock/secret --github-token-ssm /mock/token "${@:1:2}"
-  grep -Fxq -- "Authorization: Bearer $MOCK_SSM_TOKEN" "$MOCK_LOG.curl"
+    --secret-ssm /mock/secret --github-token-ssm /mock/token "${@:1:2}" >"$MOCK_DIR/stdout"
+  jq -e --arg auth "Bearer $MOCK_SSM_TOKEN" --arg secret "$MOCK_WEBHOOK_SECRET" '
+    .method == "POST" and .url == "https://api.github.com/repos/org/repo/hooks" and .auth == $auth
+    and .body.config == {url: "https://example.org", content_type: "json", secret: $secret, insecure_ssl: "0"}
+    and .body.events == ["issue_comment", "pull_request"]' "$MOCK_LOG.webhook-request" >/dev/null
+  grep -Fxq "created webhook 77 for org/repo" "$MOCK_DIR/stdout"
+  if grep -Fq -e "$MOCK_SSM_TOKEN" -e "$MOCK_WEBHOOK_SECRET" \
+      "$MOCK_LOG.webhook-argv" "$MOCK_LOG.args" "$MOCK_DIR/stdout"; then
+    echo "FAIL: webhook setup printed a secret or passed it as an argument" >&2
+    exit 1
+  fi
   "$ROOT/scripts/register_repo.sh" "${COMMON_ARGS[@]}" "$@"
   [[ $(grep -c "^ssm get-parameter .*--region $region " "$MOCK_LOG.args") == 3 ]]
   grep -Fq -- "dynamodb get-item --region $region --table-name $table " "$MOCK_LOG.args"

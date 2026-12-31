@@ -322,6 +322,9 @@ def test_upsert_managed_comment_recovers_only_from_missing_comment():
         def __init__(self) -> None:
             self.created = False
 
+        def owns_comment(self, _repo, _comment_id):
+            return True
+
         def update_comment(self, _repo, _comment_id, _body):
             response = Mock(status_code=404)
             raise requests.HTTPError(response=response)
@@ -350,6 +353,9 @@ def test_upsert_managed_comment_reraises_transient_github_errors():
     from src.services.render.comments import _upsert_managed_comment
 
     class Client:
+        def owns_comment(self, _repo, _comment_id):
+            return True
+
         def update_comment(self, _repo, _comment_id, _body):
             response = Mock(status_code=500)
             raise requests.HTTPError(response=response)

@@ -23,6 +23,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 REPO = "org/repo"
 PR_NUMBER = 7
 HEAD_SHA = "a" * 40
+PULL_UPDATED_AT = "2026-12-30T00:00:10Z"
 
 
 def http_response(status: int, payload: Any) -> requests.Response:
@@ -44,11 +45,13 @@ class FakeGitHub:
             "number": PR_NUMBER,
             "state": "open",
             "merged": False,
+            "updated_at": PULL_UPDATED_AT,
             "head": {"sha": HEAD_SHA, "repo": {"full_name": REPO}},
             "base": {"repo": {"full_name": REPO}},
         }
         self.changed_files: list[dict[str, str]] = []
         self.comments: dict[int, dict[str, Any]] = {}
+        self.hooks: list[dict[str, Any]] = []
         self.calls: list[tuple[str, str, str]] = []
         self._last_comment = 1000
         github = self
@@ -109,8 +112,15 @@ class FakeGitHub:
                 del self.comments[int(match[1])]
                 return http_response(204, None)
             if method == "PATCH":
+                if comment["user"]["login"] != login:
+                    return http_response(403, {"message": "Resource not accessible"})
                 comment["body"] = kwargs["json"]["body"]
             return http_response(200, comment)
+        if (method, rest) == ("POST", "/hooks"):
+            if any(hook["config"]["url"] == kwargs["json"]["config"]["url"] for hook in self.hooks):
+                return http_response(422, {"message": f"Hook already exists: {kwargs['json']}"})
+            self.hooks.append(kwargs["json"])
+            return http_response(201, {"id": 77, "config": {"secret": "********"}})
         if rest in {"", "/contents", "/pulls", "/issues/comments"}:
             return http_response(200, [])
         raise AssertionError(f"unexpected GitHub call: {method} {path}")

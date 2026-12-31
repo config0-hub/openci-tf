@@ -19,11 +19,21 @@ from src.platform.git.origin import validate_clone_source
 logger = get_logger(__name__)
 
 
-def _git_auth_args(token: Optional[str]) -> list[str]:
+def _git_auth_env(token: Optional[str]) -> dict[str, str] | None:
+    """Return an environment that authenticates Git, or None to inherit this one.
+
+    A command line shows in process listings and in the text of a timeout error.
+    """
     if not token:
-        return []
+        return None
     auth = base64.b64encode(f"x-access-token:{token}".encode()).decode()
-    return ["-c", f"http.extraHeader=Authorization: Basic {auth}"]
+    index = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    return {
+        **os.environ,
+        "GIT_CONFIG_COUNT": str(index + 1),
+        f"GIT_CONFIG_KEY_{index}": "http.extraHeader",
+        f"GIT_CONFIG_VALUE_{index}": f"Authorization: Basic {auth}",
+    }
 
 
 _GIT_TRANSPORT_GUARDS = [
@@ -60,7 +70,7 @@ def _checkout(
     validated_url: str, clone_dir: str, token: str | None, commit_hash: str | None, branch: str | None,
     *, no_checkout: bool,
 ) -> None:
-    auth_args = _git_auth_args(token)
+    auth_env = _git_auth_env(token)
 
     if commit_hash and not branch:
         # The fetch is the first network trip, so an unreachable remote reports the fetch error here.
@@ -73,20 +83,20 @@ def _checkout(
                 logger.error("Git clone failed")
                 raise RuntimeError("git clone failed")
         fetch_cmd = [
-            "git", *_GIT_TRANSPORT_GUARDS, *auth_args, "-C", clone_dir, "fetch", "--depth", "1", "origin", commit_hash,
+            "git", *_GIT_TRANSPORT_GUARDS, "-C", clone_dir, "fetch", "--depth", "1", "origin", commit_hash,
         ]
-        fetch_result = subprocess.run(fetch_cmd, capture_output=True, text=True, timeout=60)
+        fetch_result = subprocess.run(fetch_cmd, capture_output=True, text=True, timeout=60, env=auth_env)
         if fetch_result.returncode != 0:
             raise RuntimeError("git fetch of pinned commit failed")
         if no_checkout:
             return
-        checkout_cmd = ["git", *_GIT_TRANSPORT_GUARDS, *auth_args, "-C", clone_dir, "checkout", commit_hash]
-        checkout_result = subprocess.run(checkout_cmd, capture_output=True, text=True, timeout=60)
+        checkout_cmd = ["git", *_GIT_TRANSPORT_GUARDS, "-C", clone_dir, "checkout", commit_hash]
+        checkout_result = subprocess.run(checkout_cmd, capture_output=True, text=True, timeout=60, env=auth_env)
         if checkout_result.returncode != 0:
             raise RuntimeError("git checkout of pinned commit failed")
         return
 
-    cmd = ["git", *_GIT_TRANSPORT_GUARDS, *auth_args, "clone", "--depth", "1"]
+    cmd = ["git", *_GIT_TRANSPORT_GUARDS, "clone", "--depth", "1"]
     if no_checkout:
         cmd.append("--no-checkout")
     if branch:
@@ -98,6 +108,7 @@ def _checkout(
         capture_output=True,
         text=True,
         timeout=60,
+        env=auth_env,
     )
     if result.returncode != 0:
         logger.error("Git clone failed")

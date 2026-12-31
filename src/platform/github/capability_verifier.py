@@ -13,13 +13,12 @@ import requests
 
 from src.platform.github.app_auth import (
     GitHubAppCredentialError,
-    GitHubAppTokenError,
     InstallationToken,
     create_installation_token,
     parse_app_credential,
     require_repository,
 )
-from src.platform.github.client import GITHUB_API
+from src.platform.github.client import GITHUB_API, GitHubCallError
 
 CONTROL_TOKEN_FINE_GRAINED_PERMISSIONS = {
     "Repository access": "Only selected repositories: each explicitly registered repository",
@@ -378,7 +377,7 @@ def main(argv: list[str] | None = None) -> int:
             pr_number=args.github_capability_pr_number,
             collaborator=args.github_capability_collaborator,
         )
-    except (CapabilityVerificationError, GitHubAppCredentialError, GitHubAppTokenError) as exc:
+    except (CapabilityVerificationError, GitHubAppCredentialError, GitHubCallError) as exc:
         print(redact_secret(str(exc), token.strip()), file=sys.stderr)
         return 1
     for line in report.to_lines():

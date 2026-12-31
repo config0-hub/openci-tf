@@ -16,9 +16,7 @@ import sys
 import time
 from dataclasses import dataclass, field
 
-import requests
-
-from src.platform.github.client import GITHUB_API, retrying_session
+from src.platform.github.client import GitHubCallError, call_github, create_webhook, retrying_session
 
 # What a run needs. Registration may use more of what the App was granted.
 RUNTIME_PERMISSIONS = {
@@ -34,19 +32,10 @@ _POSITIVE_ID = re.compile(r"[1-9][0-9]{0,19}")
 _REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _CLOCK_SKEW_SECONDS = 60
 _JWT_LIFETIME_SECONDS = 540
-_TIMEOUT_SECONDS = 10
 
 
 class GitHubAppCredentialError(ValueError):
     """The stored GitHub App credential cannot be used. The text never holds the key."""
-
-
-class GitHubAppTokenError(requests.RequestException):
-    """GitHub issued no installation token.
-
-    It carries no ``response``: callers read a 403 or 404 response as an unreadable pull
-    request, and this failure says nothing about the pull request.
-    """
 
 
 @dataclass(frozen=True)
@@ -113,22 +102,6 @@ def app_jwt(credential: GitHubAppCredential, now: int) -> str:
     return f"{signed}.{_base64url(key.sign(signed.encode(), padding.PKCS1v15(), SHA256()))}"
 
 
-def _call(session: requests.Session, method: str, path: str, purpose: str, body: dict | None = None) -> dict:
-    try:
-        response = session.request(method, f"{GITHUB_API}{path}", json=body, timeout=_TIMEOUT_SECONDS)
-    except requests.RequestException as error:
-        raise GitHubAppTokenError(f"GitHub App {purpose} failed: {type(error).__name__}") from None
-    if response.status_code not in (200, 201):
-        raise GitHubAppTokenError(f"GitHub App {purpose} failed: HTTP {response.status_code}")
-    try:
-        payload = response.json()
-    except ValueError:
-        payload = None
-    if not isinstance(payload, dict):
-        raise GitHubAppTokenError(f"GitHub App {purpose} returned malformed JSON")
-    return payload
-
-
 def create_installation_token(
     credential: GitHubAppCredential, *, permissions: dict[str, str] = RUNTIME_PERMISSIONS
 ) -> InstallationToken:
@@ -140,19 +113,19 @@ def create_installation_token(
         "X-GitHub-Api-Version": "2022-11-28",
     })
     # An installation token cannot read /user. The App's slug names its bot account.
-    slug = _call(session, "GET", "/app", "identity lookup").get("slug")
+    slug = call_github(session, "GET", "/app", "GitHub App identity lookup").get("slug")
     if not isinstance(slug, str) or not slug:
-        raise GitHubAppTokenError("GitHub App identity lookup returned no slug")
-    issued = _call(
+        raise GitHubCallError("GitHub App identity lookup returned no slug")
+    issued = call_github(
         session,
         "POST",
         f"/app/installations/{credential.installation_id}/access_tokens",
-        "installation token request",
+        "GitHub App installation token request",
         {"repositories": [credential.repository.split("/")[1]], "permissions": permissions},
     )
     value = issued.get("token")
     if not isinstance(value, str) or not value:
-        raise GitHubAppTokenError("GitHub App installation token request returned no token")
+        raise GitHubCallError("GitHub App installation token request returned no token")
     token = InstallationToken(value)
     token.bot_login = f"{slug}[bot]"
     return token
@@ -175,23 +148,31 @@ def require_repository(credential: GitHubAppCredential, repo: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Read the stored credential on stdin and print a token that can manage the webhook."""
+    """Create the repository webhook with the stored credential.
+
+    Stdin holds the webhook secret, a NUL byte and the credential, so neither is an argument.
+    """
     import argparse
 
     parser = argparse.ArgumentParser(description=main.__doc__)
     parser.add_argument("--repo", required=True, help="GitHub repository as owner/repo")
+    parser.add_argument("--webhook-url", required=True, help="URL that GitHub delivers events to")
     args = parser.parse_args(argv)
-    raw = sys.stdin.read()
+    secret, _, raw = sys.stdin.read().partition("\0")
+    if not secret.strip() or not raw.strip():
+        print("ERROR: the webhook secret or the GitHub credential is empty", file=sys.stderr)
+        return 1
     try:
+        token = raw.strip()
         credential = parse_app_credential(raw)
-        if credential is None:
-            print(raw.strip())
-            return 0
-        require_repository(credential, args.repo)
-        print(create_installation_token(credential, permissions=WEBHOOK_PERMISSIONS))
-    except (GitHubAppCredentialError, GitHubAppTokenError) as error:
+        if credential is not None:
+            require_repository(credential, args.repo)
+            token = create_installation_token(credential, permissions=WEBHOOK_PERMISSIONS)
+        hook_id = create_webhook(args.repo, args.webhook_url, secret, token)
+    except (GitHubAppCredentialError, GitHubCallError) as error:
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
+    print(f"created webhook {hook_id} for {args.repo}")
     return 0
 
 

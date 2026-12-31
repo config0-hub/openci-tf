@@ -287,7 +287,12 @@ def _upsert_managed_comment(
     marker = _managed_comment_marker(repo, pr, action, folder, report_all=report_all)
     suffix = f"\n\n{marker}" if emit_marker else ""
     bounded = bound_comment(body, suffix=suffix)
-    if isinstance(existing_comment_id, int) and existing_comment_id > 0:
+    # The stored id outlives a change of token, and a comment belongs to who wrote it.
+    if (
+        isinstance(existing_comment_id, int)
+        and existing_comment_id > 0
+        and client.owns_comment(repo, existing_comment_id)
+    ):
         try:
             client.update_comment(repo, existing_comment_id, bounded)
             return existing_comment_id

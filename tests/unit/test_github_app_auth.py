@@ -16,9 +16,10 @@ import requests
 
 from src.core.terminal_evidence import redact_and_bound_terminal_evidence
 from src.platform.aws import ssm
-from src.platform.git.clone import _git_auth_args
+from src.platform.git.clone import _git_auth_env
 from src.platform.github import app_auth, capability_verifier
 from src.platform.github.client import GitHubClient
+from src.services.render.comments import _upsert_managed_comment
 from src.services.run_folder import prepare_and_submit
 from tests.helpers.asl_reachability import render_read_outer_definition
 from tests.helpers.fake_github import PR_NUMBER, REPO, FakeGitHubApp
@@ -212,7 +213,11 @@ def test_the_job_gets_neither_the_key_nor_a_token(
 def test_pinned_clone_uses_the_installation_token_as_git_password(github: FakeGitHubApp) -> None:
     token = app_auth.resolve_github_token(github.credential)
 
-    header = _git_auth_args(token)[1].removeprefix("http.extraHeader=Authorization: Basic ")
+    environment = _git_auth_env(token)
+    assert environment is not None
+    header = environment[f"GIT_CONFIG_VALUE_{int(environment['GIT_CONFIG_COUNT']) - 1}"].removeprefix(
+        "Authorization: Basic "
+    )
 
     assert base64.b64decode(header).decode() == f"x-access-token:{github.issued[0]}"
 
@@ -272,9 +277,10 @@ def test_a_credential_for_another_repository_is_refused(
     monkeypatch: pytest.MonkeyPatch, github: FakeGitHubApp, capsys: pytest.CaptureFixture[str], module: Any
 ) -> None:
     raw = json.dumps({**json.loads(github.credential), "repository": "org/other"})
-    args = ("--token-stdin",) if module is capability_verifier else ()
-
-    assert _run(monkeypatch, module, raw, *args) == 1
+    if module is capability_verifier:
+        assert _run(monkeypatch, module, raw, "--token-stdin") == 1
+    else:
+        assert _run(monkeypatch, module, f"{_HMAC}\0{raw}", *_WEBHOOK) == 1
 
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -282,13 +288,77 @@ def test_a_credential_for_another_repository_is_refused(
     assert github.calls == []
 
 
-def test_webhook_setup_gets_a_token_that_can_only_manage_webhooks(
+_HMAC = 'hmac"secret\\value'
+_WEBHOOK = ("--webhook-url", "https://api.example/webhook/trigger")
+
+
+def test_the_app_creates_the_webhook_with_a_token_for_webhooks_only(
     monkeypatch: pytest.MonkeyPatch, github: FakeGitHubApp, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert _run(monkeypatch, app_auth, github.credential) == 0
+    assert _run(monkeypatch, app_auth, f"{_HMAC}\0{github.credential}", *_WEBHOOK) == 0
 
-    assert capsys.readouterr().out.strip() == github.issued[0]
+    assert github.hooks == [
+        {
+            "name": "web",
+            "active": True,
+            "events": ["issue_comment", "pull_request"],
+            "config": {"url": _WEBHOOK[1], "content_type": "json", "secret": _HMAC, "insecure_ssl": "0"},
+        }
+    ]
     assert github.token_requests[0]["permissions"] == {"metadata": "read", "repository_hooks": "write"}
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("created webhook 77 for org/repo\n", "")
+
+
+def test_a_refused_webhook_reports_the_status_and_no_secret(
+    monkeypatch: pytest.MonkeyPatch, github: FakeGitHubApp, capsys: pytest.CaptureFixture[str]
+) -> None:
+    github.logins["github_pat_testtoken"] = "pat-owner"
+    stdin = f"{_HMAC}\0github_pat_testtoken\n"
+
+    assert _run(monkeypatch, app_auth, stdin, *_WEBHOOK) == 0
+    capsys.readouterr()
+    assert _run(monkeypatch, app_auth, stdin, *_WEBHOOK) == 1
+
+    captured = capsys.readouterr()
+    assert (captured.out, captured.err) == ("", "ERROR: GitHub webhook creation failed: HTTP 422\n")
+
+
+@pytest.mark.parametrize("stdin", ["", "\0github_pat_testtoken", f"{_HMAC}\0", _HMAC])
+def test_webhook_setup_needs_both_secrets(
+    monkeypatch: pytest.MonkeyPatch, github: FakeGitHubApp, capsys: pytest.CaptureFixture[str], stdin: str
+) -> None:
+    assert _run(monkeypatch, app_auth, stdin, *_WEBHOOK) == 1
+
+    assert "is empty" in capsys.readouterr().err
+    assert github.calls == []
+
+
+def _upsert_aggregate(token: str, existing: int | None) -> int:
+    return _upsert_managed_comment(
+        GitHubClient(token), REPO, PR_NUMBER, "checkpoint", "apply", "all", existing_comment_id=existing
+    )
+
+
+def test_a_pipeline_keeps_updating_its_own_comment(github: FakeGitHubApp) -> None:
+    github.logins["github_pat_testtoken"] = "pat-owner"
+
+    for token in ("github_pat_testtoken", app_auth.resolve_github_token(github.credential)):
+        first = _upsert_aggregate(token, None)
+        assert _upsert_aggregate(token, first) == first
+
+
+def test_the_app_starts_its_own_pipeline_comment_after_a_token_switch(github: FakeGitHubApp) -> None:
+    github.logins["github_pat_testtoken"] = "pat-owner"
+    personal = _upsert_aggregate("github_pat_testtoken", None)
+    before = dict(github.comments[personal])
+
+    own = _upsert_aggregate(app_auth.resolve_github_token(github.credential), personal)
+
+    assert own != personal
+    assert github.comments[personal] == before
+    assert github.comments[own]["user"]["login"] == FakeGitHubApp.LOGIN
+    assert not any(method in {"PATCH", "DELETE"} for method, _, _ in github.calls)
 
 
 def test_installation_tokens_are_redacted_whole(github: FakeGitHubApp) -> None:

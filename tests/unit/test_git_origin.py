@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """GitHub clone origin validation."""
 
+import base64
 import subprocess
+import traceback
 from pathlib import Path
 
 import pytest
@@ -64,6 +66,47 @@ def test_clone_inputs_rejects_untrusted_git_url_before_token_fetch(monkeypatch):
     }
     with pytest.raises(ValueError, match="host is not allowed"):
         prepare_and_submit._clone_inputs(event)
+
+
+_TOKEN = "ghs_123_installation-token"
+_ENCODED = base64.b64encode(f"x-access-token:{_TOKEN}".encode()).decode()
+
+
+@pytest.mark.parametrize("pin", [{"commit_hash": _FULL_SHA}, {"branch": "main"}, {"no_checkout": True}])
+def test_a_git_timeout_never_holds_the_token(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, tmp_path: Path, pin: dict[str, object]
+) -> None:
+    commands: list[list[str]] = []
+
+    def run(command: list[str], **options: object) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        if "init" in command or "remote" in command:
+            return subprocess.CompletedProcess(command, 0, "", "")
+        raise subprocess.TimeoutExpired(command, 60)
+
+    monkeypatch.setattr(clone.subprocess, "run", run)
+    monkeypatch.setattr(clone.tempfile, "tempdir", str(tmp_path))
+
+    with pytest.raises(subprocess.TimeoutExpired) as error:
+        clone.shallow_clone(canonical_github_https_url(_REPO), repo_name=_REPO, token=_TOKEN, **pin)
+
+    seen = repr(commands) + repr(error.value) + "".join(traceback.format_exception(error.value)) + caplog.text
+    assert _TOKEN not in seen and _ENCODED not in seen
+    assert not list(tmp_path.iterdir())
+
+
+def test_git_reads_the_token_from_its_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "test.kept")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "yes")
+
+    def read(name: str) -> str:
+        command = ["git", "config", "--get", name]
+        return subprocess.check_output(command, env=clone._git_auth_env(_TOKEN), text=True).strip()
+
+    assert read("http.extraHeader") == f"Authorization: Basic {_ENCODED}"
+    assert read("test.kept") == "yes"
+    assert clone._git_auth_env("") is None
 
 
 def _git(root: Path, *args: str) -> str:

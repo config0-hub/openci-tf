@@ -28,6 +28,8 @@ _GITHUB_TOKEN_RE = re.compile(
     r"\bghs_[A-Za-z0-9._-]{20,}|\bgh[pousr]_[A-Za-z0-9]{20,}\b", re.IGNORECASE
 )
 _BEARER_RE = re.compile(r"(?i)\b(Bearer)\s+[A-Za-z0-9._~+/=-]+")
+# The length keeps prose such as "Basic authentication".
+_BASIC_RE = re.compile(r"(?i)\b(Basic)\s+[A-Za-z0-9+/]{20,}=*")
 _URI_CREDENTIAL_RE = re.compile(r"(?i)(https?://)[^\s/@:]+:[^\s/@]+@")
 _PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
@@ -40,7 +42,7 @@ _LABELED_SECRET_RE = re.compile(
     r"aws_session_token|session_token|authorization|client_secret|api_key|"
     r"password|passwd|secret|token"
     r")\b[\"']?\s*[=:]\s*)"
-    r"(?P<value>Bearer\s+[A-Za-z0-9._~+/=-]+|\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;&}\]]+)"
+    r"(?P<value>(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+|\"[^\"\r\n]*\"|'[^'\r\n]*'|[^\s,;&}\]]+)"
 )
 
 
@@ -57,6 +59,7 @@ def _redact_text(value: str) -> str:
 
     text = _LABELED_SECRET_RE.sub(replace_labeled, text)
     text = _BEARER_RE.sub(r"\1 ***", text)
+    text = _BASIC_RE.sub(r"\1 ***", text)
     text = _AWS_ACCESS_KEY_RE.sub(_REDACTED, text)
     return _GITHUB_TOKEN_RE.sub(_REDACTED, text)
 
