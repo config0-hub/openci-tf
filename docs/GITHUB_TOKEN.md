@@ -208,11 +208,12 @@ Installs from before the foundation key was used for these credentials need this
 Use hub credentials and keep the order. Every step is safe to repeat.
 
 1. Run `just deploy`. It lets the controller roles decrypt with the foundation key and
-   denies the readonly executor. For the add-on, run `just install --mode config0-addon`,
-   which also moves the credentials of the repository it registers.
-2. If the hub account has the poweruser role, run
+   denies the readonly executor. For the add-on, run `just install --mode config0-addon`
+   instead. It also updates the poweruser role and moves the credentials of the
+   repository it registers.
+2. Standalone only: if the hub account has the poweruser role, run
    `just target-create-aws-poweruser <hub-account-id>`. It has its own state, so step 1
-   does not update it.
+   does not update it. Skip this for the add-on, whose deploy owns that role.
 3. Run `just protect-controller-secrets`. It re-encrypts the GitHub credential and
    webhook secret of every registered repository. The values stay the same, so nothing
    has to be registered again. It stops before any change when step 1 or 2 is missing.

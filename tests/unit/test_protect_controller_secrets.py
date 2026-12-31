@@ -30,9 +30,9 @@ state["calls"].append(args)
 def option(name):
     return args[args.index(name) + 1]
 
-def fail(error):
+def fail(error, message=""):
     file.write_text(json.dumps(state))
-    sys.exit(f"An error occurred ({{error}}) when calling {{command}}")
+    sys.exit(f"An error occurred ({{error}}) when calling the {{command}} operation: {{message}}")
 
 if command in state["fail"]:
     fail(state["fail"][command])
@@ -40,9 +40,12 @@ result = {{}}
 if command == "kms describe-key":
     result = {{"KeyMetadata": {{"KeyId": "1234", "Arn": "arn:aws:kms:us-east-1:111111111111:key/1234"}}}}
 elif command == "iam get-role-policy":
-    if option("--role-name") not in state["roles"]:
-        fail("NoSuchEntity")
-    result = {{"PolicyDocument": {{"Statement": [{{"Sid": state["roles"][option("--role-name")]}}]}}}}
+    role, policy = option("--role-name"), option("--policy-name")
+    if role not in state["roles"]:
+        fail("NoSuchEntity", f"The role with name {{role}} cannot be found.")
+    if policy != state["policy_names"].get(role, f"{{role}}-policy"):
+        fail("NoSuchEntity", f"The role policy with name {{policy}} cannot be found.")
+    result = {{"PolicyDocument": {{"Statement": [{{"Sid": state["roles"][role]}}]}}}}
 elif command == "dynamodb query":
     result = {{"Items": state["rows"]}}
 elif command == "ssm describe-parameters":
@@ -90,6 +93,7 @@ def account(tmp_path: Path):
             "openci-tf-executor-readonly": "DenyControllerParameterDecrypt",
             "openci-tf-executor-poweruser": "DenyControllerParameterDecrypt",
         },
+        "policy_names": {"openci-tf-lambda-role": "openci-tf-lambda-policy"},
         "rows": [
             _row(webhook_secret_ssm=_SECRET, ssm_openci_tf_github_token=_TOKEN),
             _row(webhook_secret_ssm=_SECRET, ssm_openci_tf_github_token=_TOKEN),
@@ -149,6 +153,9 @@ def test_the_key_id_and_arn_count_as_the_foundation_key(account, key: str) -> No
          "openci-tf-executor-poweruser predates"),
         ({"fail": {"kms describe-key": "NotFoundException"}}, "install the foundation"),
         ({"fail": {"kms describe-key": "AccessDeniedException"}}, "could not look up"),
+        ({"policy_names": {}}, "could not read the policy of openci-tf-lambda-role"),
+        ({"policy_names": {"openci-tf-lambda-role": "openci-tf-lambda-policy", "openci-tf-executor-poweruser": "renamed"}},
+         "could not read the policy of openci-tf-executor-poweruser"),
         ({"fail": {"iam get-role-policy": "AccessDenied"}}, "could not read the policy"),
         ({"rows": [_row(webhook_secret_ssm="/acme/secret", ssm_openci_tf_github_token=_TOKEN)]}, "outside the controller's paths"),
         ({"parameters": {_TOKEN: _parameter("a", Type="String")}}, "not a SecureString"),

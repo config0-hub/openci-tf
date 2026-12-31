@@ -35,7 +35,7 @@ for kind in readonly poweruser local remote; do
       echo "ERROR: role ${role} predates this protection. Update it first, see docs/EXECUTOR_ROLES.md." >&2
       exit 1
     }
-  elif ! grep -q 'NoSuchEntity' <<<"$policy"; then
+  elif ! role_is_missing "$policy"; then
     printf 'ERROR: could not read the policy of %s:\n%s\n' "$role" "$policy" >&2
     exit 1
   fi

@@ -74,8 +74,9 @@ and the stored module tokens. Private module tokens still reach a job through it
 encrypted secrets file. Other SSM parameters and KMS keys stay available to your
 Terraform code as the role's managed policy allows.
 
-- **Updating:** `just deploy` updates the hub's readonly role. The poweruser role has its
-  own state, so run `just target-create-aws-poweruser <hub-account-id>` as well. Then follow
+- **Updating:** `just deploy` updates the hub's readonly role. In a standalone install the
+  poweruser role has its own state, so run `just target-create-aws-poweruser <hub-account-id>`
+  as well. The add-on install updates both roles. Then follow
   [Move an existing install](GITHUB_TOKEN.md#move-an-existing-install).
 - **Custom roles:** a role you create yourself does not get these rules. Do not give it
   `kms:Decrypt` on the foundation key, or access to `/openci-tf/` parameters.

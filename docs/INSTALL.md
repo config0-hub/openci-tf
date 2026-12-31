@@ -505,6 +505,13 @@ retry `just uninstall` or `just deploy-destroy`.
 
 Every component also has an individual `<name>-destroy` recipe.
 
+`foundation-destroy` removes the KMS key that encrypts the GitHub credential and webhook
+secret. Any copy still in SSM, for example after an uninstall that stopped before
+ssm-cleanup, can be deleted but no longer read, and a reinstall fails when it reads one.
+Before you reinstall, delete the leftover
+`/openci-tf/install/<project>/webhook_secret` and `/openci-tf/clone-token/...` parameters
+with `aws ssm delete-parameter --name <path>`, then store the GitHub credential again.
+
 ## After install
 
 The add-on sets `enable_apply` to true for a new hub alias and account ID
