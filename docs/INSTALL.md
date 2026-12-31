@@ -348,6 +348,10 @@ just deploy       # build/push IMAGE_VERSION, then deploy IAM, state machines, a
 just verify       # post-update checks, including legacy lock-table absence
 ```
 
+An install that stored its GitHub credential or webhook secret before they used the
+foundation key needs [a one-time move](GITHUB_TOKEN.md#move-an-existing-install) after
+`just deploy`.
+
 The engine (`just engine`) and target role recipes only need re-applying when
 their own inputs change (engine release zip, target account list or IAM).
 Changing per-account intent permission uses `just account-set-apply` and does not

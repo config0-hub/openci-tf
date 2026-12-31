@@ -31,6 +31,9 @@ locals {
       "${var.role_prefix}-executor-local",
       "${var.role_prefix}-lambda-role",
       "${var.role_prefix}-api-lambda-role",
+      "${var.role_prefix}-run-folder-prepare-and-submit",
+      "${var.role_prefix}-run-folder-apply-prepare-and-submit",
+      "${var.role_prefix}-run-folder-destroy-prepare-and-submit",
       "${var.role_prefix}-worker",
       "${var.role_prefix}-codebuild",
       "${var.role_prefix}-finalizer",
@@ -50,6 +53,21 @@ locals {
       "arn:aws:states:${data.aws_region.current.name}:${local.hub_account_id}:stateMachine:${var.role_prefix}-codebuild",
       "arn:aws:states:${data.aws_region.current.name}:${local.hub_account_id}:execution:${var.role_prefix}-codebuild:*",
       "arn:aws:ecr:${data.aws_region.current.name}:${local.hub_account_id}:repository/${var.role_prefix}",
+    ],
+    [
+      for name in [
+        # Functions whose roles can read the controller's credentials.
+        "trigger-stepf",
+        "parse-command",
+        "validate-and-resolve",
+        "render-pr",
+        "intent-create",
+        "intent-confirm",
+        "finalize-run",
+        "run-folder-prepare-and-submit",
+        "run-folder-apply-prepare-and-submit",
+        "run-folder-destroy-prepare-and-submit",
+      ] : "arn:aws:lambda:${data.aws_region.current.name}:${local.hub_account_id}:function:${var.role_prefix}-${name}"
     ],
     local.protected_hub_role_arns,
   )

@@ -127,6 +127,25 @@ resource "aws_iam_role_policy" "lambda" {
           Condition = merge(local.foundation_kms_context, local.foundation_kms_via_s3)
         },
         {
+          # The GitHub control credential and the webhook secret use the foundation key.
+          # Execution secrets under /openci-tf/env/ use it too, and stay out of this grant.
+          Sid      = "DecryptControllerParameters"
+          Effect   = "Allow"
+          Action   = ["kms:Decrypt"]
+          Resource = var.kms_key_arn
+          Condition = {
+            StringEquals = {
+              "kms:ViaService" = "ssm.${local.region}.amazonaws.com"
+            }
+            StringLike = {
+              "kms:EncryptionContext:PARAMETER_ARN" = [
+                for path in ["clone-token", "install/${var.project_name}", "webhook"] :
+                "arn:aws:ssm:${local.region}:${local.account_id}:parameter/openci-tf/${path}/*"
+              ]
+            }
+          }
+        },
+        {
           Effect    = "Allow"
           Action    = ["kms:GenerateDataKey"]
           Resource  = var.kms_key_arn

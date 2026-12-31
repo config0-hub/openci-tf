@@ -24,6 +24,12 @@ write_aws_put_parameter_mock() {
   cat >"${MOCK_DIR}/aws" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1:-} ${2:-}" == "kms describe-key" ]]; then
+  [[ "${MOCK_FOUNDATION:-present}" == present ]] && exit 0
+  echo "An error occurred (NotFoundException) when calling the DescribeKey operation" >&2; exit 254
+elif [[ "${1:-} ${2:-}" == "iam get-role-policy" ]]; then
+  echo '{"PolicyDocument": {"Statement": [{"Sid": "DecryptControllerParameters"}]}}'; exit 0
+fi
 if [[ "${1:-}" != "ssm" || "${2:-}" != "put-parameter" ]]; then
   echo "unexpected aws call: $*" >&2
   exit 97
@@ -116,3 +122,15 @@ expect_rc "install accepts token file" 0 env PATH="${MOCK_DIR}:${PATH}" PYTHONPA
 [[ "$(<"$MOCK_VALUE_ARG")" == "file://${TOKEN_FILE}" ]]
 [[ "$(<"$MOCK_VALUE_CONTENT")" == "$FILE_TOKEN" ]]
 assert_token_absent_from_argv_and_output "$FILE_TOKEN"
+grep -q -- '--key-id alias/openci-tf-foundation' "$MOCK_AWS_ARGV"
+echo "PASS: the token uses the foundation key"
+
+env PATH="${MOCK_DIR}:${PATH}" PYTHONPATH="${ROOT}" MOCK_FOUNDATION=absent \
+  MOCK_AWS_ARGV="$MOCK_AWS_ARGV" MOCK_SSM_NAME="$MOCK_SSM_NAME" MOCK_SSM_TYPE="$MOCK_SSM_TYPE" \
+  MOCK_VALUE_ARG="$MOCK_VALUE_ARG" MOCK_VALUE_PATH="$MOCK_VALUE_PATH" MOCK_VALUE_MODE="$MOCK_VALUE_MODE" \
+  MOCK_VALUE_CONTENT="$MOCK_VALUE_CONTENT" \
+  "${ROOT}/scripts/install_github_control_token.sh" --repo org/repo --token-file "$TOKEN_FILE" \
+  >"${MOCK_DIR}/stdout" 2>"${MOCK_DIR}/stderr"
+if grep -q -- '--key-id' "$MOCK_AWS_ARGV"; then echo "FAIL: used a key that does not exist" >&2; exit 1; fi
+grep -q 'just protect-controller-secrets' "${MOCK_DIR}/stderr"
+echo "PASS: a token stored before the foundation says how to protect it"

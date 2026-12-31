@@ -48,10 +48,14 @@ except GitHubAppCredentialError as error:
 PY
 
 ssm_path="/openci-tf/clone-token/${REPO//\//-}-control"
+# shellcheck source=scripts/controller_key.sh
+source "$(dirname "$0")/controller_key.sh"
+key_id="$(controller_key_id "${OPENCI_TF_PROJECT:-openci-tf}" "$REGION")"
 aws ssm put-parameter \
   --region "$REGION" \
   --name "$ssm_path" \
   --value "file://${credential_file}" \
   --type SecureString \
+  ${key_id:+--key-id "$key_id"} \
   --overwrite >/dev/null
 printf 'stored GitHub App credential at %s\n' "$ssm_path"

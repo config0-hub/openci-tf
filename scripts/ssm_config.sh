@@ -52,8 +52,16 @@ put_param_from_stdin() { # <key>
     echo "ERROR: empty value after stripping trailing newline" >&2
     exit 1
   }
-  jq -Rs --arg name "$parameter_name" \
-    '{Name: $name, Value: ., Type: "SecureString", Overwrite: true}' \
+  # The webhook secret is read by the controller only. Other values keep the default key,
+  # because they are also set before the foundation exists and in target accounts.
+  key_id=""
+  if [ "$1" = webhook_secret ]; then
+    # shellcheck source=scripts/controller_key.sh
+    source "$(dirname "$0")/controller_key.sh"
+    key_id="$(controller_key_id "$PROJECT" "${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}")"
+  fi
+  jq -Rs --arg name "$parameter_name" --arg key "$key_id" \
+    '{Name: $name, Value: ., Type: "SecureString", Overwrite: true} + (if $key == "" then {} else {KeyId: $key} end)' \
     <"$value_file" >"$input_file"
   chmod 600 "$value_file" "$input_file"
   aws ssm put-parameter --cli-input-json "file://${input_file}" >/dev/null

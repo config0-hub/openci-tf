@@ -56,6 +56,13 @@ Keep these as three separate SSM/KMS-backed credentials:
    separate from the control token and is not registered as
    `ssm_openci_tf_github_token`.
 
+The first two are encrypted with the installation's foundation KMS key
+(`alias/<project>-foundation`). Only the controller roles that use them can decrypt
+them, and [the executor roles are denied both](EXECUTOR_ROLES.md#controller-credentials).
+A credential stored before the foundation exists uses the default SSM key. The add-on
+install moves it during registration. For a standalone install, run
+`just protect-controller-secrets` after `just register-repo`.
+
 ## Installation and registration
 
 1. Create the fine-grained PAT in GitHub with **Only selected repositories** and
@@ -194,6 +201,39 @@ is separate and does not use the App.
 3. Re-run `just register-repo ... --github-capability-pr-number <existing-pr>` to
    validate read capabilities before the next PR comment.
 4. Revoke the old PAT in GitHub.
+
+### Move an existing install
+
+Installs from before the foundation key was used for these credentials need this once.
+Use hub credentials and keep the order. Every step is safe to repeat.
+
+1. Run `just deploy`. It lets the controller roles decrypt with the foundation key and
+   denies the readonly executor. For the add-on, run `just install --mode config0-addon`,
+   which also moves the credentials of the repository it registers.
+2. If the hub account has the poweruser role, run
+   `just target-create-aws-poweruser <hub-account-id>`. It has its own state, so step 1
+   does not update it.
+3. Run `just protect-controller-secrets`. It re-encrypts the GitHub credential and
+   webhook secret of every registered repository. The values stay the same, so nothing
+   has to be registered again. It stops before any change when step 1 or 2 is missing.
+4. Replace each credential. SSM keeps older versions of a parameter under their old key,
+   so moving the current value does not protect a value stored earlier.
+   - **PAT or App key:** follow [Rotation](#rotation), or repeat
+     [step 3 of the App setup](#use-your-own-github-app-instead). Then revoke the old PAT
+     or delete the old App key in GitHub.
+   - **Webhook secret, standalone:** store a new value with
+     `just config set-stdin webhook_secret`, then set the same value on the repository's
+     webhook in GitHub. Deliveries sent between the two changes are refused. Redeliver
+     them from the webhook's Recent Deliveries page.
+   - **Webhook secret, add-on:** delete the
+     `/openci-tf/install/<project>/webhook_secret` parameter and run
+     `just install --mode config0-addon` again. Registration generates a new secret and
+     updates the webhook. Deliveries sent in between are refused.
+
+Do not go back to an earlier release after step 3. Its webhook role cannot decrypt the
+moved values. If you must, store the credentials again with that release's commands.
+Removing the foundation key also makes them unreadable, so store them again after a
+reinstall.
 
 Token values must not appear in shell tracing, Terraform state, generated source,
 logs, PR comments, or command lines. Runtime GitHub failures are intentionally

@@ -501,6 +501,10 @@ install-github-control-token *ARGS:
 install-github-app *ARGS:
     @if [ $# -gt 0 ]; then ./scripts/install_github_app.sh "$@"; else ./scripts/install_github_app.sh --help; fi
 
+# Move registered repositories' GitHub credentials and webhook secrets to the foundation KMS key.
+protect-controller-secrets *ARGS:
+    ./scripts/protect_controller_secrets.sh "$@"
+
 # Register a repository after read-only GitHub control-token capability verification.
 register-repo *ARGS:
     @if [ $# -gt 0 ]; then ./scripts/register_repo.sh "$@"; else ./scripts/register_repo.sh --help; fi

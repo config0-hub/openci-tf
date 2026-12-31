@@ -573,6 +573,7 @@ _IAM_WORKLOAD_INSTANCE_PROFILE_LIFECYCLE_ACTIONS = [
 def _substitute_policy_vars(block: str) -> str:
     block = block.replace("var.state_bucket_arn", json.dumps(_STATE_BUCKET))
     block = block.replace("var.enable_apply", "true")
+    block = block.replace("${local.hub_account_id}", _HUB_ACCOUNT_ID)
     block = block.replace(
         "local.protected_hub_resource_arns",
         json.dumps(_PROTECTED_HUB_RESOURCES),
