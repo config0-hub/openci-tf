@@ -57,13 +57,17 @@ Both pipeline previews run Terraform plan for every folder. They skip tfsec and
 Infracost. One PR comment shows the ordered summary and a collapsible plan for
 each folder. A regular single-folder `tf plan` includes security and cost analysis.
 
-For `tf drift pipeline` and API drift runs, each folder's **Drift** icon and
-the clean-folder count use the verified `drift_detected` result. Terraform and
-OpenTofu exit with 0 for clean (✅), 2 for changes (⚠️) and 1 for failure (❌).
+For `tf drift pipeline` and API drift runs, each folder's **Drift Check** result
+and the clean-folder count use the verified `drift_detected` result. Terraform and
+OpenTofu exit with 0 for ✅ `clean`, 2 for ⚠️ `changes` and 1 for ❌ `failed`.
 Execution failure takes precedence. Missing or invalid evidence cannot establish
-a clean result and appears as unknown (❔) unless the run failed. The plan text
-can show zero resource changes even when drift was detected. For `tf report`
-and ordinary folder plans the icons still use the resource counts in that text.
+a clean result and appears as ❔ `unknown` unless the run failed. The plan text
+can show zero resource changes even when drift was detected.
+
+Plan results show planned changes, not drift. In a pipeline preview, the **Plan**
+column shows `N to add, N to change, N to destroy`, or `unavailable` when the plan
+text has no usable totals. `tf report` and ordinary folder plans show **Plan** with
+`+add ~change -destroy`, `no changes` or `unknown`.
 
 Read-only runs (`plan`, `plan --destroy`, `drift`) validate the whole pipeline,
 lock every folder up front, then start all folders together, each in its own
