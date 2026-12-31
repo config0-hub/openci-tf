@@ -111,14 +111,16 @@ unknown. Consumers must treat an absent field as an unknown drift result.
 
 On pull requests, summary tables and folder headings use **Plan** for `plan`,
 `report`, and `plan_destroy` runs. They show `+add ~change -destroy` counts or
-`no changes`. Only `drift` runs use **Drift Check**, with `clean` or `changes`.
+`no changes`. Pipeline previews spell out `N to add, N to change, N to destroy`,
+or show `unavailable`. Only `drift` runs use **Drift Check**, with `clean` or `changes`.
 Either can also show `failed`, `pending`, `not run`, or `unknown`. Do not read
 plan counts as drift detection.
 
 Terminal execution status has precedence over the drift result: a failed or
 `infrastructure_error` run remains failed even if one completed folder recorded
 `drift_detected: true`. Consumers should classify failure first, then drift, then
-ordinary success.
+ordinary success. Classify each folder row by its own status. A failed folder
+does not change the result of a folder that succeeded.
 
 ## Plan summary
 

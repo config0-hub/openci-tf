@@ -48,7 +48,9 @@ export function pullRequest(run: RunRecord) {
 
 export function finding(run: RunRecord, folder?: FolderRecord) {
   if (run.action !== "drift") return;
-  if (run.status !== "succeeded" || (folder && folder.status !== "succeeded")) return "Unknown";
+  // A failed or locked folder ends the whole run that way. The other folders keep their own results.
+  const ended = !["in-progress", "unknown"].includes(runState(run));
+  if (folder ? !ended || folder.status !== "succeeded" : run.status !== "succeeded") return "Unknown";
   const value = folder ? folder.drift_detected : run.drift_detected;
   return value === true ? "Drifted" : value === false ? "Clean" : "Unknown";
 }

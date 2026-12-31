@@ -210,10 +210,7 @@ function ResourceChanges({ folder }: { folder: FolderRecord }) {
         {counts && counts.add + counts.change + counts.destroy > 0 && <PlanChanges counts={counts} />}
       </h3>
       {!changes ? (
-        <p>
-          The resource list is unavailable for this check. Older checks have no list, and some roles cannot
-          read it.
-        </p>
+        <p>The resource list is unavailable for this check.</p>
       ) : changes.length ? (
         <>
           <p>What Terraform would do to bring these resources back to the code.</p>

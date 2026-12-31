@@ -115,6 +115,51 @@ describe("needs attention", () => {
   });
 });
 
+describe("a failed folder beside verified folders", () => {
+  const failed = folder("infra/c", { status: "failed" });
+  const partial = run("run", { status: "failed", drift_detected: true });
+  const folders = [drifted("infra/a"), clean("infra/b"), failed];
+  const after = (...checked: FolderRecord[]) =>
+    indexRuns([recheck, partial], new Map([["recheck", checked], ["run", folders]]));
+
+  it("keeps each verified result while the run stays failed and unknown", () => {
+    activity = indexRuns([partial], new Map([["run", folders]]));
+    expect(activity.latest.map((row) => row.result)).toEqual(["Drifted", "Clean", "Unknown"]);
+    expect(activity.rows[0]).toMatchObject({ result: "Unknown", execution: "Failed" });
+    expect(attention(activity)).toEqual(["run"]);
+    expect(renderToStaticMarkup(<DriftCount latest={activity.latest} more={false} />))
+      .toContain("1 drifted target in loaded checks, 1 unknown.");
+    vi.stubGlobal("navigator", {});
+    const client = new QueryClient();
+    client.setQueryData(runRegistryDetailQueryOptions("run").queryKey, { run: partial, folders });
+    const html = renderToStaticMarkup(<QueryClientProvider client={client}><RunDetail /></QueryClientProvider>);
+    client.clear();
+    const [verdict, ...evidence] = html.replace(/<aside>.*/, "").split("<article");
+    expect(verdict).toMatch(/Drift unknown.*Check failed/);
+    expect(evidence[0]).toMatch(/infra\/a.*Drift found.*Check finished/);
+    expect(evidence[1]).toMatch(/infra\/b.*Clean.*Check finished/);
+    expect(evidence[2]).toMatch(/infra\/c.*Drift unknown.*Check failed/);
+  });
+
+  it("follows recency per folder and never clears the failed run", () => {
+    activity = after(clean("infra/a"));
+    expect(activity.latest.map((row) => row.result)).toEqual(["Clean", "Clean", "Unknown"]);
+    expect(activity.rows[1].rechecked).toBe(false);
+    activity = after(clean("infra/a"), clean("infra/c"));
+    expect(activity.rows[1]).toMatchObject({ rechecked: true, historical: false });
+    expect(attention(activity)).toEqual(["run"]);
+  });
+
+  it("lets a verified folder of a newer failed run replace its older result", () => {
+    const head = { ...partial, run_id: "newer", created_at: 3 };
+    activity = indexRuns([head, mixed], new Map([
+      ["newer", [clean("infra/a"), failed]], ["mixed", [drifted("infra/a"), clean("infra/c")]],
+    ]));
+    expect(activity.latest.map((row) => row.result)).toEqual(["Clean", "Unknown"]);
+    expect(attention(activity)).toEqual(["newer"]);
+  });
+});
+
 describe("execution and finding words", () => {
   it("separates a finished check from its drift finding on the map and keeps list columns", () => {
     activity = indexRuns([mixed], new Map([["mixed", [drifted("infra/a")]]]));
@@ -231,6 +276,7 @@ describe("resource changes in drift detail", () => {
     for (const older of [clean("infra/a"), drifted("infra/a"), folder("infra/a")]) {
       const html = detail({}, older);
       expect(html).toContain("The resource list is unavailable for this check.");
+      expect(html).not.toMatch(/older checks|some roles/i);
       expect(html).not.toContain("No resource changes");
     }
   });

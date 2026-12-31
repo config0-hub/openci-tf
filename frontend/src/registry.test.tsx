@@ -39,12 +39,23 @@ describe("drift evidence", () => {
     (status) => {
       for (const drift_detected of [true, false]) {
         expect(finding({ ...run, status, drift_detected })).toBe("Unknown");
-        expect(finding({ ...run, status }, folder)).toBe("Unknown");
         expect(finding(run, { ...folder, status, drift_detected })).toBe("Unknown");
       }
       expect(execution({ status })).not.toBe("Completed");
     },
   );
+  it.each([
+    ["failed", "Drifted", "Clean"],
+    ["infrastructure_error", "Drifted", "Clean"],
+    ["skipped", "Drifted", "Clean"],
+    ["accepted", "Unknown", "Unknown"],
+    ["running", "Unknown", "Unknown"],
+    ["unrecognized", "Unknown", "Unknown"],
+  ])("reads a succeeded folder on its own once the run has ended (%s)", (status, drifted, clean) => {
+    expect(finding({ ...run, status }, { ...folder, drift_detected: true })).toBe(drifted);
+    expect(finding({ ...run, status }, folder)).toBe(clean);
+    expect(finding({ ...run, status }, { ...folder, drift_detected: undefined })).toBe("Unknown");
+  });
   it("does not substitute the run aggregate for missing folder evidence", () => {
     expect(finding(run, { ...folder, drift_detected: undefined })).toBe("Unknown");
     expect(finding({ ...run, action: "plan" })).toBeUndefined();
@@ -66,6 +77,7 @@ describe("drift evidence", () => {
     const folders = new Map<string, FolderRecord[]>(
       [...head, ...older].map((r) => [r.run_id, [{ ...folder, run_id: r.run_id }]]),
     );
+    folders.get("failed")![0].status = "failed";
     folders.get(run.run_id)!.push({ ...folder, account_id: "210987654321" });
     const { rows, latest } = indexRuns([...head, ...older], folders);
     rows.reverse();

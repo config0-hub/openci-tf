@@ -157,14 +157,14 @@ function driftIndex(filters: RunsSearch) {
   return renderToStaticMarkup(<RunsIndex />);
 }
 
-it("filters and links each drift check by folder while keeping the skipped run inconclusive", () => {
+it("filters and links each verified folder while keeping the skipped run inconclusive", () => {
   const completed = driftIndex({ execution: "Completed" });
   expect(completed).toContain("1 target");
-  expect(completed).toContain("infra/cache · Unknown · Completed");
-  expect(completed).toMatch(/title="Latest drift check · [^"]+ · Unknown · Completed"/);
+  expect(completed).toContain("infra/cache · Drifted · Completed");
+  expect(completed).toMatch(/title="Latest drift check · [^"]+ · Drifted · Completed"/);
   expect(completed.match(/hash="folder-123456789012-aW5mcmEvY2FjaGU"/g)).toHaveLength(2);
   expect(completed).not.toMatch(/infra\/queue|Folder unavailable/);
-  expect(activity.rows[0].execution).toBe("Skipped");
+  expect(activity.rows[0]).toMatchObject({ execution: "Skipped", result: "Unknown" });
   const evidence = detail("skipped", activity.rows[0].folders);
   expect(evidence).toContain('id="folder-123456789012-aW5mcmEvY2FjaGU" tabindex="-1">infra/cache');
   expect(evidence).toContain('id="folder-210987654321-aW5mcmEvcXVldWU" tabindex="-1">infra/queue');

@@ -2021,6 +2021,10 @@ def pipeline_plan_preview_comment(
             total_destroy += destroy
     step_count = len(steps) if steps else 1
     unavailable = sum(row.plan_counts is None for row in rows)
+    group_note = (
+        "Folders with the same step form one parallel group. Apply and destroy take one folder "
+        "at a time, so `step <n>` in those commands counts folders, not groups."
+    )
     lines = [
         f"> **Pipeline plan preview · {_pipeline_preview_order_label(action)}**",
         "",
@@ -2031,13 +2035,12 @@ def pipeline_plan_preview_comment(
         f"**{total_change} to change** · **{total_destroy} to destroy**"
         + (f" · **{unavailable} unavailable**" if unavailable else ""),
         "",
+        *([group_note, ""] if any(len(folders) > 1 for folders in steps or []) else []),
         "| Step | Folder | Plan |",
         "|---|---|---|",
     ]
-    step_index = 0
-    for folders in steps or [[]]:
+    for step_index, folders in enumerate(steps or [[]], start=1):
         for folder in folders:
-            step_index += 1
             row = next((item for item in rows if item.folder == folder), None)
             counts = row.plan_counts if row is not None else None
             lines.append(
@@ -2045,10 +2048,8 @@ def pipeline_plan_preview_comment(
                 f"{_pipeline_plan_table_cell(counts, action)} |"
             )
     lines.append("")
-    step_index = 0
-    for folders in steps or [[]]:
+    for step_index, folders in enumerate(steps or [[]], start=1):
         for folder in folders:
-            step_index += 1
             artifacts = artifacts_by_folder.get(folder, {})
             plan_text = _human_plan_text(action, artifacts)
             lines.append(
