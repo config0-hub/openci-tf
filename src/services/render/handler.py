@@ -96,6 +96,16 @@ def _summary_uses_report_all(action: str) -> bool:
     return action == "report"
 
 
+def _folder_comment_key(action: str, folder: str) -> str:
+    """Keep a folder named ``all`` apart from the summary comment, which owns that name.
+
+    No discovered folder starts with ``./``. A report summary has its own comment type.
+    """
+    if folder == "all" and not _summary_uses_report_all(action):
+        return "./all"
+    return folder
+
+
 def _aws_region() -> str:
     return (
         os.environ.get("AWS_REGION")
@@ -655,7 +665,7 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
                     else None,
                 ),
                 action,
-                folder,
+                _folder_comment_key(action, folder),
             )
     if pipeline_plan_focus:
         preview_label = (
@@ -1158,7 +1168,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                         source_plan_run_id=source_plan_run_id,
                     ),
                     action,
-                    folder,
+                    _folder_comment_key(action, folder),
                     emit_marker=should_emit_comment_object_marker(action, terminal=True),
                 )
                 folder_urls[folder] = comment_url(repo, pr, comment_id)

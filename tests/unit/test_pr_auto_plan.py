@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from src.domain.formatters.artifacts import prominent_command_header
+from src.services.render import handler as render_handler
 from tests.helpers.asl_reachability import render_read_outer_definition
 from tests.helpers.fake_github import HEAD_SHA, PULL_UPDATED_AT, FakeGitHub
 from tests.helpers.pull_request_flow import PullRequestFlow
@@ -233,6 +235,64 @@ def test_a_folder_name_in_decomposed_unicode_is_planned(
     assert flow.planned_folders() == [["infra/caf\u00e9"]]
 
 
+def _linked_comments(flow: PullRequestFlow, summary: str) -> list[str]:
+    """The bodies behind the summary's comment links. A dead link fails."""
+    return [flow.github.comments[int(number)]["body"] for number in re.findall(r"#issuecomment-(\d+)", summary)]
+
+
+def _push(flow: PullRequestFlow, definition: dict[str, Any], number: int, *folders: str) -> list[str]:
+    """Deliver one push that changes ``folders`` and return the comments it leaves."""
+    flow.github.changed_files = [{"filename": f"{folder}/main.tf", "status": "modified"} for folder in folders]
+    for record in (flow.executions, flow.read_run.rows, flow.read_run.maps, flow._runs):
+        record.clear()
+    flow.pull_request("synchronize", delivery=f"a1b2c3d4-e5f6-7890-abcd-ef123456789{number}")
+    assert flow.run_execution(definition) == "Done"
+    return flow.github.bodies("pat-owner")
+
+
+@pytest.fixture
+def flow_with_all(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> PullRequestFlow:
+    flow = PullRequestFlow(monkeypatch, tmp_path, FakeGitHub(monkeypatch, pat=_PAT), _PAT, ["all", "infra/e"])
+    flow.settings_row["auto_plan"] = True
+    return flow
+
+
+def test_a_folder_named_all_keeps_its_own_plan_comment(
+    flow_with_all: PullRequestFlow, definition: dict[str, Any]
+) -> None:
+    [body] = _push(flow_with_all, definition, 0, "all")
+
+    assert "# plan of all" in body
+    assert body.endswith("comment_object_id: org/repo:::pr-7::plan:./all")
+
+
+def test_a_folder_named_all_is_linked_from_the_summary(
+    flow_with_all: PullRequestFlow, definition: dict[str, Any]
+) -> None:
+    plan_all, plan_e, summary = _push(flow_with_all, definition, 0, "all", "infra/e")
+
+    assert "# plan of all" in plan_all
+    assert "# plan of infra/e" in plan_e
+    assert summary.endswith("comment_object_id: org/repo:::pr-7::plan:all")
+    assert _linked_comments(flow_with_all, summary) == [plan_all, plan_e]
+
+
+def test_pushes_replace_the_comments_of_a_folder_named_all(
+    flow_with_all: PullRequestFlow, definition: dict[str, Any]
+) -> None:
+    _push(flow_with_all, definition, 0, "all", "infra/e")
+    first = set(flow_with_all.github.comments)
+
+    _, _, summary = _push(flow_with_all, definition, 1, "all", "infra/e")
+    assert first.isdisjoint(flow_with_all.github.comments)
+    assert len(_linked_comments(flow_with_all, summary)) == 2
+
+    # Only the folder's own plan is renewed. The summary goes, and the other plan stays.
+    plan_e, plan_all = _push(flow_with_all, definition, 2, "all")
+    assert "# plan of infra/e" in plan_e
+    assert "# plan of all" in plan_all
+
+
 def test_unreadable_pull_request_reports_a_failed_delivery(flow: PullRequestFlow) -> None:
     flow.github.logins.clear()
 
@@ -257,3 +317,20 @@ def test_run_input_pins_the_event_head_and_carries_no_comment(flow: PullRequestF
 
 def test_header_keeps_the_command_label_for_comments() -> None:
     assert "**Command:** `tf plan infra/a`" in prominent_command_header(action="plan", folders=["infra/a"])
+
+
+@pytest.mark.parametrize(
+    ("action", "folder", "marker"),
+    [
+        ("plan", "all", "plan:./all"),
+        ("plan_destroy", "all", "destroy:./all"),
+        ("drift", "all", "drift:./all"),
+        ("apply", "all", "apply:./all"),
+        ("report", "all", "report:all"),  # Its summary is report-all:all.
+        ("plan", "infra/all", "plan:infra/all"),
+    ],
+)
+def test_only_a_folder_that_shares_the_summary_marker_gets_another(action: str, folder: str, marker: str) -> None:
+    key = render_handler._folder_comment_key(action, folder)
+
+    assert render_handler._managed_comment_marker("org/repo", 7, action, key).endswith(f"::{marker}")
