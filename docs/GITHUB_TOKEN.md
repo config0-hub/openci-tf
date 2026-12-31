@@ -202,6 +202,56 @@ is separate and does not use the App.
    validate read capabilities before the next PR comment.
 4. Revoke the old PAT in GitHub.
 
+### Replace a standalone webhook secret
+
+The controller reads the secret from the parameter named in each registration. That name
+can differ from the default, and several registrations can share one. Use hub credentials
+and the install's region.
+
+1. List the parameter each registration uses.
+
+   ```sh
+   export AWS_REGION=<install-region> AWS_DEFAULT_REGION=<install-region>
+   aws dynamodb query --region "$AWS_REGION" --table-name <project>-settings \
+     --key-condition-expression 'pk = :pk' \
+     --expression-attribute-values '{":pk":{"S":"repo"}}' \
+     --query 'Items[].[webhook_secret_ssm.S, repo_name.S, sk.S]' --output table
+   ```
+
+   The last column is the trigger ID, which ends the webhook's URL. Do steps 2 to 5 once
+   for each parameter name.
+2. Generate the new value in a private file.
+
+   ```sh
+   secret_file="$(mktemp)"
+   openssl rand -hex 32 | tr -d '\n' >"$secret_file"
+   ```
+
+3. Store it under the registered name. For `/openci-tf/install/<project>/webhook_secret`:
+
+   ```sh
+   just config set-stdin webhook_secret <"$secret_file"
+   ```
+
+   `just config` cannot write any other name with the foundation key. For those, run:
+
+   ```sh
+   aws ssm put-parameter --region "$AWS_REGION" --name '<registered-name>' \
+     --type SecureString --key-id alias/<project>-foundation \
+     --value "file://$secret_file" --overwrite
+   ```
+
+   This prints the new version. Version 1 means the name was mistyped and a new parameter
+   was created. Delete that one and use the registered name.
+4. In GitHub, set the value from the file as the secret of every webhook whose registration
+   uses this name. Then run `rm -f "$secret_file"`.
+5. Send a new event to each webhook, for example by commenting `tf plan <folder>` on a pull
+   request. Its response under Recent Deliveries must not be `401`.
+
+From step 3 until a webhook has the new value, its deliveries are refused with `401`. Do
+not rely on redelivering them. Once the values match, post the command again. For a missed
+automatic plan, comment `tf plan <folder>`.
+
 ### Move an existing install
 
 Installs from before the foundation key was used for these credentials need this once.
@@ -222,14 +272,13 @@ Use hub credentials and keep the order. Every step is safe to repeat.
    - **PAT or App key:** follow [Rotation](#rotation), or repeat
      [step 3 of the App setup](#use-your-own-github-app-instead). Then revoke the old PAT
      or delete the old App key in GitHub.
-   - **Webhook secret, standalone:** store a new value with
-     `just config set-stdin webhook_secret`, then set the same value on the repository's
-     webhook in GitHub. Deliveries sent between the two changes are refused. Redeliver
-     them from the webhook's Recent Deliveries page.
+   - **Webhook secret, standalone:** follow
+     [Replace a standalone webhook secret](#replace-a-standalone-webhook-secret).
    - **Webhook secret, add-on:** delete the
      `/openci-tf/install/<project>/webhook_secret` parameter and run
      `just install --mode config0-addon` again. Registration generates a new secret and
-     updates the webhook. Deliveries sent in between are refused.
+     updates that one webhook. Deliveries sent in between are refused. If other
+     registrations use the same parameter, follow the standalone steps instead.
 
 Do not go back to an earlier release after step 3. Its webhook role cannot decrypt the
 moved values. If you must, store the credentials again with that release's commands.
