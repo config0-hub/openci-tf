@@ -149,6 +149,7 @@ assert item["git_url"]["S"] == "https://github.com/org/repo.git"
 assert item["ssm_openci_tf_github_token"]["S"] == "/openci-tf/clone-token/smoke-token"
 assert item["upstream_urls"]["M"]["terraform:1.10.5"]["S"].startswith("https://")
 assert "require_approval" not in item
+assert item["auto_plan"] == {"BOOL": True}
 assert "tamper" not in json.dumps(item)
 print("PASS: register item encoding")
 PY
@@ -198,6 +199,28 @@ echo "PASS repeat registration retains required approval"
 "$ROOT/scripts/register_repo.sh" "${COMMON_ARGS[@]}" --repo-name org/other --git-url https://github.com/org/other.git
 jq -e 'has("require_approval") | not' "$LAST_ITEM" >/dev/null
 echo "PASS a different repository gets the new registration default"
+
+check_auto_plan() {
+  local label="$1" want="$2"
+  shift 2
+  "$ROOT/scripts/register_repo.sh" "${COMMON_ARGS[@]}" "$@" >"$MOCK_DIR/stdout"
+  jq -e --argjson want "$want" '.auto_plan.BOOL == $want' "$LAST_ITEM" >/dev/null
+  grep -q "Automatic PR planning is $([[ "$want" == true ]] && echo on || echo off)" "$MOCK_DIR/stdout"
+  echo "PASS $label"
+}
+rm -f "$LAST_ITEM"
+check_auto_plan "a new registration plans PRs automatically" true
+check_auto_plan "an operator can turn automatic plans off" false --auto-plan off
+check_auto_plan "repeat registration keeps automatic plans off" false
+check_auto_plan "requiring review keeps automatic plans off" false --require-approval
+check_auto_plan "an operator can turn automatic plans on" true --auto-plan on
+check_auto_plan "repeat registration keeps automatic plans on" true
+jq 'del(.auto_plan)' "$LAST_ITEM" >"$MOCK_DIR/older.json" && mv "$MOCK_DIR/older.json" "$LAST_ITEM"
+check_auto_plan "a row without the setting stays off" false
+check_auto_plan "a different repository gets the new default" true \
+  --repo-name org/other --git-url https://github.com/org/other.git
+expect_rc "register rejects an unknown automatic plan value" 1 \
+  "$ROOT/scripts/register_repo.sh" "${COMMON_ARGS[@]}" --auto-plan maybe
 
 : >"$MOCK_LOG"
 expect_rc "failed settings read stops registration" 42 env MOCK_READ_RC=42 \

@@ -35,6 +35,7 @@ def get_repo_settings(
         aws_default_region=item.get("aws_default_region", "us-east-1"),
         ssm_infracost_api_key=item.get("ssm_infracost_api_key", ""), upstream_urls=item.get("upstream_urls", {}),
         require_approval=item.get("require_approval", False) is True,
+        auto_plan=item.get("auto_plan", False) is True,
     )
 
 

@@ -31,6 +31,22 @@ Expected behavior:
 - Artifacts include `manifest.json`, `init.out`, `validate.out`, `tf/plan.out`,
   and, for successful plans, the pinned binary plan plus checksum metadata.
 
+## US-01a — Plan changed folders automatically
+
+| | |
+|---|---|
+| **Command** | None. Opening the PR or pushing to it starts the plan |
+| **Accounts** | Each changed folder's configured target account |
+| **Preconditions** | Same as US-01, and `auto_plan` is on for the repository |
+| **Mutation risk** | `none` |
+
+Expected behavior:
+
+- With folders A to E and a diff in B and E, only B and E are planned.
+- Results use the comments of US-01, plus the summary table for several folders.
+- A diff with no configured folder posts one "Plan skipped" comment.
+- No row is added to the command audit comment.
+
 ## US-02 — Run all read-only folders
 
 | | |

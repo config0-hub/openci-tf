@@ -198,6 +198,10 @@ def _triggering_comment_line(
     return f"- triggering comment: [{comment_id}]({comment_link}){suffix}"
 
 
+# No comment started the run, so there is no command to show or repeat.
+_AUTO_PLAN_TRIGGER = "Automatic plan of changed folders"
+
+
 def prominent_command_header(
     *,
     action: str,
@@ -219,6 +223,9 @@ def prominent_command_header(
             else f"tf {action}"
         )
         label = "Requested command"
+    elif affected_flag and not (comment_body and comment_body.strip()):
+        command_line = ""
+        label = "Trigger"
     else:
         command_line = _describe_command_line(
             action,
@@ -233,7 +240,7 @@ def prominent_command_header(
     lines = [
         "## openci-tf command",
         "",
-        f"**{label}:** `{command_line}`",
+        f"**{label}:** `{command_line}`" if command_line else f"**{label}:** {_AUTO_PLAN_TRIGGER}",
     ]
     if commit_hash:
         lines.append(f"**Commit:** `{_short_hash(commit_hash)}`")

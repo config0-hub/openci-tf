@@ -46,7 +46,8 @@ A shared grant could expose other repositories' tokens.
    and secret. A second hook is never created for the same trigger.
 
 Repeating registration keeps required PR review for the same trigger and
-repository, just as standalone `just register-repo` does. The add-on also
+repository, just as standalone `just register-repo` does. Both also keep the
+[automatic plan setting](#automatic-plans). The add-on also
 keeps apply and destroy disabled if you disabled them for the same hub alias
 and account ID. See [registration defaults](INSTALL.md#after-install).
 
@@ -54,9 +55,63 @@ Nothing is activated before the probe passes. If webhook setup fails after
 the settings writes, registration restores the previous rows and hook or
 removes newly created ones before reporting the error.
 
+## Automatic plans
+
+When a pull request is opened, or someone pushes to it, openci-tf plans the
+folders its diff touches. If a repository has folders A to E and the pull request
+changes B and E, only B and E are planned. No comment is needed. The results
+appear as the same pull request comments that `tf plan <folder-or-csv>` posts,
+labelled "Automatic plan of changed folders".
+
+A changed file belongs to the nearest parent folder with `.openci_tf/config.yaml`.
+A change to the root `.openci_tf/config.yaml` plans every folder. A change to a
+shared module outside the configured folders plans nothing by itself. If no
+configured folder changed, one "Plan skipped" comment says so.
+
+Automatic plans pass the same checks as comments. The event needs a valid
+signature, the pull request must be open and come from the same repository, and
+the person who opened it or pushed needs write or admin permission. The run is
+pinned to the pushed commit. GitHub redelivering an event does not start a second
+run. An event for a commit that is no longer the head is ignored, because the
+newer push has its own event. No command is recorded in the audit comment.
+
+If a folder is still being planned when the next push arrives, its lock is held.
+The new run reports that folder as already in progress and does not queue it.
+Comment `tf plan <folder>` when the first run ends.
+
+### Turn automatic plans on or off
+
+The setting belongs to one registered repository. With hub credentials run:
+
+```sh
+just repo-set-auto-plan <trigger-id> on
+just repo-set-auto-plan <trigger-id> off
+```
+
+It takes effect on the next event. Comment commands work either way. While it is
+off, pull request events return `200 {"reason": "auto_plan_disabled"}`.
+
+| Registration | Automatic plans |
+| --- | --- |
+| New repository with standalone `just register-repo` | On |
+| New repository with the config0 add-on | Off |
+| Either one, with `--auto-plan on` or `--auto-plan off` | As given |
+| Registering the same repository and trigger ID again | Keeps the setting |
+| Row written before this setting existed | Off until you turn it on |
+
+The add-on defaults to off because Config0 already plans through its own marker
+pull request and explicit plan commands. A second automatic plan would compete
+for the same folder locks and comments.
+
+**Upgrading:** deploying this release changes nothing for registered repositories,
+standalone or add-on. Their rows have no setting, so pull request events still
+start nothing. Registering them again records the setting as off. Run
+`just repo-set-auto-plan <trigger-id> on` for each repository that should plan
+automatically. The webhook already subscribes to pull request events.
+
 ## Command set
 
-Only these issue comments start work on an open, non-fork pull request from a
+These issue comments start work on an open, non-fork pull request from a
 collaborator with write or admin permission:
 
 - `tf plan <folder-or-csv>` and `tf plan --destroy <folder-or-csv>`
@@ -69,9 +124,8 @@ collaborator with write or admin permission:
   (see [Apply and destroy](APPLY.md))
 
 Bare `tf plan`, `tf plan all`, bare or folder-targeted `tf drift`, and
-`tf report <folder>` are rejected. PR `opened` and `synchronize` events start
-nothing and return `200 {"reason": "pull_request_event"}`. Comments that do not
-start with `tf` are ignored with no PR comment.
+`tf report <folder>` are rejected. Comments that do not start with `tf` are
+ignored with no PR comment.
 
 ## Durable audit comment
 

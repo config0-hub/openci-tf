@@ -8,6 +8,7 @@ mutation lanes. Each state machine has its own execution list for auditability.
 
 Registration data lives in DynamoDB:
   * per REPOSITORY : require_approval  (PR approval required before mutation intent)
+  * per REPOSITORY : auto_plan         (plan changed folders on PR open and push)
   * per ACCOUNT    : enable_apply      (whether mutation intents are allowed)
   * per ACCOUNT    : role_name         (readonly role for plan/drift/report)
   * per ACCOUNT    : poweruser_role_name (mutation role for apply/destroy)

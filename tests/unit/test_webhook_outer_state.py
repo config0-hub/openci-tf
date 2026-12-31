@@ -310,13 +310,13 @@ def _pull_request_event(*, delivery: str | None = _GUID_A, action: str = "synchr
 
 
 @pytest.mark.parametrize("action", ["opened", "synchronize"])
-def test_pull_request_events_are_ignored_without_starting_run(monkeypatch, action):
+def test_pull_request_events_start_nothing_with_auto_plan_off(monkeypatch, action):
     started, posted, deleted, _audit = _wire_webhook(monkeypatch, "")
     response = webhook.handler(_pull_request_event(action=action), None)
     assert response["statusCode"] == 200
     body = json.loads(response["body"])
     assert body["message"] == "Event ignored"
-    assert body["reason"] == "pull_request_event"
+    assert body["reason"] == "auto_plan_disabled"
     assert started == []
     assert posted == []
     assert deleted == []

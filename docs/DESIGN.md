@@ -2,9 +2,12 @@
 
 `openci-tf` is a safe-path GitHub PR automation service. Authentication requires a
 collaborator with write or admin permission, a pinned PR head SHA, and a non-fork
-pull request. The webhook starts runs only for
-[supported PR comments](GITHUB_WEBHOOK.md#command-set). Opening or
-synchronizing a PR does not start a run.
+pull request. The webhook starts runs for
+[supported PR comments](GITHUB_WEBHOOK.md#command-set). When the repository's
+`auto_plan` setting is on, opening a PR or pushing to it also
+[plans the changed folders](GITHUB_WEBHOOK.md#automatic-plans). That run uses the
+`affected` folder mode, which validate-and-resolve turns into folders from the
+diff of the pinned head.
 
 - `tf plan [--destroy] <folder-or-csv>` previews changes to selected folders.
   Use `tf plan [--destroy] pipeline <name>` for a pipeline.

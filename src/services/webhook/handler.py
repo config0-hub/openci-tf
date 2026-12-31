@@ -14,7 +14,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from src.core.errors import LockHeldError
 from src.core.logging import get_logger
-from src.core.models import Command
+from src.core.models import Command, WebhookInfo
 from src.domain.authorization import can_trigger
 from src.domain.command.grammar import ParseError, parse_command
 from src.domain.engine.invocation_id import (
@@ -30,7 +30,7 @@ from src.domain.github.comment_object_id import (
     body_has_trailing_hidden_marker,
     classify_comment_body,
 )
-from src.domain.run.request import RunRequestValidationError
+from src.domain.run.request import RunRequest, RunRequestValidationError
 from src.platform.aws.audit_lock import AuditLockVersionError, locks_table
 from src.platform.aws.dynamo import get_repo_settings
 from src.platform.aws.ssm import get_github_token
@@ -258,6 +258,36 @@ def _github_info_dict(info: Any) -> dict[str, Any]:
     }
 
 
+def _start_run(request: RunRequest, pr_number: int | None) -> dict[str, Any]:
+    try:
+        run_id, created = start_run_from_request(request)
+    except OrchestrationError as error:
+        logger.warning(
+            "failed to start run for pr %s: %s",
+            pr_number,
+            error.__cause__ or error,
+        )
+        return _response(502, {"error": "Unable to start run"})
+    return _response(200, {"message": "Accepted", "run_id": run_id, "created": created})
+
+
+def _start_auto_plan(info: WebhookInfo, delivery_id: str) -> dict[str, Any]:
+    """Plan the folders the PR changes. No command was posted, so none is audited or deleted."""
+    try:
+        request = github_run_request(
+            _github_info_dict(info),
+            action="plan",
+            folders=[],
+            all_flag=False,
+            affected_flag=True,
+            delivery_id=delivery_id,
+        )
+    except RunRequestValidationError as error:
+        logger.warning("invalid automatic plan request for pr %s: %s", info.pr_number, error)
+        return _response(422, {"error": "Invalid pull request event"})
+    return _start_run(request, info.pr_number)
+
+
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     norm = extract_normalized_event(event)
     if not norm.trigger_id:
@@ -278,11 +308,12 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         return _response(200, {"message": "Event ignored"})
     if info.repo_name.casefold() != settings.repo_name.casefold():
         return _response(403, {"error": "Repository mismatch"})
-    if info.event_type == "pull_request":
-        return _response(200, {"message": "Event ignored", "reason": "pull_request_event"})
+    if info.event_type == "pull_request" and not settings.auto_plan:
+        return _response(200, {"message": "Event ignored", "reason": "auto_plan_disabled"})
     pr_state: str | None = None
     pr_merged: bool | None = None
     pr_unreadable = False
+    live_head: str | None = None
     try:
         token = get_github_token(settings.ssm_openci_tf_github_token)
         if info.pr_api_url:
@@ -291,6 +322,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             pr_state = str(raw_state) if raw_state else None
             raw_merged = pr.get("merged")
             pr_merged = raw_merged if isinstance(raw_merged, bool) else None
+            live_head = (pr.get("head") or {}).get("sha")
             if not info.commit_hash or not info.head_repo_name:
                 info.commit_hash = pr.get("head", {}).get("sha")
                 info.head_repo_name = pr.get("head", {}).get("repo", {}).get("full_name")
@@ -336,6 +368,13 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         return _response(400, {"error": str(error)})
     if delivery_id is None:
         return _response(400, {"error": "missing GitHub delivery id"})
+    if info.event_type == "pull_request":
+        if pr_state != "open" or pr_merged is not False:
+            return _response(200, {"message": "Event ignored", "reason": "pull_request_not_open"})
+        if live_head != info.commit_hash:
+            # A newer push has its own delivery. Planning this head would only post a failure.
+            return _response(200, {"message": "Event ignored", "reason": "pull_request_head_changed"})
+        return _start_auto_plan(info, delivery_id)
     if info.pr_number:
         client = GitHubClient(token)
         try:
@@ -563,13 +602,4 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                     error,
                 )
                 return _response(502, {"error": "Unable to record command audit"})
-    try:
-        run_id, created = start_run_from_request(request)
-    except OrchestrationError as error:
-        logger.warning(
-            "failed to start run for pr %s: %s",
-            info.pr_number,
-            error.__cause__ or error,
-        )
-        return _response(502, {"error": "Unable to start run"})
-    return _response(200, {"message": "Accepted", "run_id": run_id, "created": created})
+    return _start_run(request, info.pr_number)

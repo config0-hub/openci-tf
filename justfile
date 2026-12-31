@@ -510,6 +510,14 @@ account-set-apply *ARGS:
     value="${2:?Usage: just account-set-apply <alias> true|false}"
     ./scripts/account_set_apply.sh --alias "$alias" --enable-apply "$value" --region "{{OPENCI_TF_REGION}}"
 
+# Turn automatic planning of changed folders on or off for one registered repository.
+repo-set-auto-plan *ARGS:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trigger_id="${1:?Usage: just repo-set-auto-plan <trigger-id> on|off}"
+    value="${2:?Usage: just repo-set-auto-plan <trigger-id> on|off}"
+    ./scripts/repo_set_auto_plan.sh --trigger-id "$trigger_id" --auto-plan "$value" --region "{{OPENCI_TF_REGION}}"
+
 # Target account: verify identity, existing state bucket, SSM tfvars, then readonly role.
 target-onboard *ARGS:
     #!/usr/bin/env bash

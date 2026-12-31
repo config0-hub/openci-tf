@@ -50,6 +50,8 @@ resources first.
   retention; run registry rows use a 90-day default DynamoDB TTL.
 - Core concepts: runs, folder executions, manifests, artifacts, locks,
   registered repos/accounts/targets, and apply/destroy gates.
+- Opening a PR or pushing to it plans the changed folders when the repository
+  setting is on.
 - PR comments support `tf plan`, `tf drift pipeline <name>` and `tf report`.
   `tf apply` and `tf destroy` require [confirmation](docs/APPLY.md).
 

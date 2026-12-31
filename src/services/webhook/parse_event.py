@@ -187,7 +187,10 @@ def _parse_issue_comment(
 def _parse_pull_request(
     payload: dict[str, Any], trigger_id: str
 ) -> Optional[WebhookInfo]:
-    """Parse pull_request event for signature and head pinning only."""
+    """Parse a PR open or push, which plans the changed folders.
+
+    ``sender`` is who opened the PR or pushed to it. The PR author can be someone else.
+    """
     action = payload.get("action", "")
     if action not in ACTIONABLE_PR_ACTIONS:
         return None
@@ -199,11 +202,12 @@ def _parse_pull_request(
         action=action,
         repo_name=repo.get("full_name", ""),
         pr_number=pr.get("number"),
-        username=pr.get("user", {}).get("login", ""),
+        username=(payload.get("sender") or {}).get("login", ""),
         commit_hash=pr.get("head", {}).get("sha"),
         trigger_id=trigger_id,
-        head_repo_name=pr.get("head", {}).get("repo", {}).get("full_name"),
-        base_repo_name=pr.get("base", {}).get("repo", {}).get("full_name"),
+        pr_api_url=pr.get("url"),
+        head_repo_name=(pr.get("head", {}).get("repo") or {}).get("full_name"),
+        base_repo_name=(pr.get("base", {}).get("repo") or {}).get("full_name"),
     )
 
 

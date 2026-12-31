@@ -183,14 +183,19 @@ def apply_repo_settings(
     }
     if args.infracost_api_key_ssm:
         item["ssm_infracost_api_key"] = {"S": args.infracost_api_key_ssm}
-    if args.require_approval or (
-        prior_item
-        and prior_item.get("repo_name") == item["repo_name"]
-        and prior_item.get("require_approval") == {"BOOL": True}
-    ):
+    same_repo = prior_item is not None and prior_item.get("repo_name") == item["repo_name"]
+    if args.require_approval or (same_repo and prior_item.get("require_approval") == {"BOOL": True}):
         item["require_approval"] = {"BOOL": True}
+    # Config0 plans through its own marker PR and explicit commands, so a second automatic
+    # plan of the same folders is off unless the operator asked for it.
+    if args.auto_plan is not None:
+        auto_plan = args.auto_plan == "on"
+    else:
+        auto_plan = same_repo and prior_item.get("auto_plan") == {"BOOL": True}
+    item["auto_plan"] = {"BOOL": auto_plan}
     dynamodb.put_item(TableName=args.table, Item=item)
     print(f"applied repo settings for {args.repo} (trigger_id={args.trigger_id}) to {args.table}")
+    print(f"automatic PR planning is {'on' if auto_plan else 'off'}")
 
 
 def apply_account_alias(
@@ -524,6 +529,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--infracost-api-key-ssm", default="", help="Optional SSM path of the Infracost API key")
     parser.add_argument("--require-approval", action="store_true", help="Require PR approval before runs")
+    parser.add_argument(
+        "--auto-plan",
+        choices=["on", "off"],
+        help="Plan changed folders when a PR is opened or pushed to "
+        "(default: keep the setting of this repository, off for a new one)",
+    )
     parser.add_argument("--region", required=True, help="AWS region of the hub install")
     parser.add_argument("--project-name", default="openci-tf", help="Install name prefix (default: openci-tf)")
     parser.add_argument("--table", default="", help="Settings table name (default: <project-name>-settings)")

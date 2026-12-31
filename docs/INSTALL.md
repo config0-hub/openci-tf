@@ -510,6 +510,12 @@ Use `just account-set-apply <alias> false` to disable apply and destroy or
 `just account-set-apply <alias> true` to enable them. Folder and confirmation
 gates still apply.
 
+A new standalone registration plans changed folders when a pull request is opened
+or pushed to. A new add-on registration does not. Use
+`just repo-set-auto-plan <trigger-id> on|off` to change it. Repositories registered
+before this setting existed stay off. See
+[automatic plans](GITHUB_WEBHOOK.md#automatic-plans).
+
 PR review is optional for a new registration. You can require it with
 `--require-approval` on `just register-repo` or `install/register_repo.py`.
 Both install modes keep that requirement when you register the same
@@ -524,8 +530,8 @@ fine-grained PAT scoped to **Only selected repositories** for the registered
 repo, with Metadata read, Contents read, Pull requests read, and Issues
 read/write; see [docs/GITHUB_TOKEN.md](GITHUB_TOKEN.md). `just register-repo`
 runs a read-only GitHub capability verifier before it writes the registration
-row. Without `--require-approval`, it also needs `dynamodb:GetItem` on the
-settings table to check the prior review setting. A failed read stops the
+row. It also needs `dynamodb:GetItem` on the settings table to keep the prior
+review and automatic plan settings. A failed read stops the
 registration before any write. Initialize the repository/default branch
 before registration so the Contents check can pass; pass
 `--github-capability-collaborator` if the token owner is not a direct

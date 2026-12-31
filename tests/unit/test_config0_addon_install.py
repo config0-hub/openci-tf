@@ -458,6 +458,7 @@ def test_register_repo_settings_item_matches_shell_registration_shape():
         table="openci-tf-settings",
         infracost_api_key_ssm="",
         require_approval=False,
+        auto_plan=None,
     )
     dynamo = _FakeDynamo()
     module.apply_repo_settings(dynamo, args, "/openci-tf/install/openci-tf/webhook_secret")
@@ -480,6 +481,7 @@ def _upstream_url_registration(upstream_urls: dict[str, str]) -> SimpleNamespace
         table="openci-tf-settings",
         infracost_api_key_ssm="",
         require_approval=False,
+        auto_plan=None,
     )
 
 
@@ -579,6 +581,7 @@ def _register_args(**overrides):
         table="openci-tf-settings",
         infracost_api_key_ssm="",
         require_approval=False,
+        auto_plan=None,
     )
     for key, value in overrides.items():
         setattr(args, key, value)
@@ -1081,3 +1084,26 @@ def test_registration_defaults_are_scoped_to_each_binding():
     register()
     assert "require_approval" not in dynamodb.items[("repo", args.trigger_id)]
     assert dynamodb.items[("account", args.account_alias)]["enable_apply"] == {"BOOL": False}
+
+
+@pytest.mark.parametrize(
+    ("prior", "flag", "expected"),
+    [
+        (None, None, False),
+        (None, "on", True),
+        ({}, None, False),  # A row from before the setting stays off after an upgrade.
+        ({"auto_plan": {"BOOL": True}}, None, True),
+        ({"auto_plan": {"BOOL": False}}, None, False),
+        ({"auto_plan": {"BOOL": True}}, "off", False),
+        ({"auto_plan": {"BOOL": True}, "repo_name": {"S": "owner/other"}}, None, False),
+    ],
+)
+def test_addon_auto_plan_is_off_until_the_operator_turns_it_on(prior, flag, expected):
+    module = _register_module()
+    args = _register_args(auto_plan=flag)
+    dynamodb = _FakeDynamoDb()
+    row = None if prior is None else {"repo_name": {"S": args.repo}, **prior}
+
+    module.apply_repo_settings(dynamodb, args, "/openci-tf/install/openci-tf/webhook_secret", row)
+
+    assert dynamodb.items[("repo", args.trigger_id)]["auto_plan"] == {"BOOL": expected}

@@ -205,3 +205,5 @@ class RepoSettings:
     ssm_infracost_api_key: str = ""
     upstream_urls: dict[str, str] = field(default_factory=dict)
     require_approval: bool = False
+    # Plan changed folders when a PR is opened or pushed to. Rows without the setting stay off.
+    auto_plan: bool = False

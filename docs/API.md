@@ -57,7 +57,8 @@ set to `pipeline`. API callers can create `plan`, `drift`, and `report` runs, bu
 folder selection from `tf plan <folder-or-csv>` and
 `tf plan --destroy <folder-or-csv>`, `all` from bare `tf report`, and `pipeline`
 from `tf plan pipeline <name>`, `tf plan --destroy pipeline <name>`, and
-`tf drift pipeline <name>`. Folder-targeted or bare `tf drift` is only available
+`tf drift pipeline <name>`. [Automatic plans](GITHUB_WEBHOOK.md#automatic-plans)
+use `affected`, which API callers cannot request. Folder-targeted or bare `tf drift` is only available
 through the API. Every accepted or rejected `tf` comment is recorded in the
 durable audit comment described in [docs/GITHUB_WEBHOOK.md](GITHUB_WEBHOOK.md).
 
