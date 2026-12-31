@@ -77,6 +77,11 @@ pinned to the pushed commit. GitHub redelivering an event does not start a secon
 run. An event for a commit that is no longer the head is ignored, because the
 newer push has its own event. No command is recorded in the audit comment.
 
+If someone pushes a commit and then pushes the branch back, the first event can
+arrive late. openci-tf does not plan the commit that was removed. It posts a
+configuration error for that commit, which can replace the latest summary comment.
+Comment `tf plan <folder-or-csv>` to get a new summary.
+
 If a folder is still being planned when the next push arrives, its lock is held.
 The new run reports that folder as already in progress and does not queue it.
 Comment `tf plan <folder>` when the first run ends. A pipeline command that shares
@@ -93,7 +98,7 @@ same [gates and confirmation](APPLY.md).
 
 ### Turn automatic plans on or off
 
-The setting belongs to one registered repository. With hub credentials run:
+The setting belongs to one registered repository. Run one of these with hub credentials.
 
 ```sh
 just repo-set-auto-plan <trigger-id> on
@@ -115,7 +120,7 @@ The add-on defaults to off because Config0 already plans through its own marker
 pull request and explicit plan commands. A second automatic plan would compete
 for the same folder locks and comments.
 
-**Upgrading:** deploying this release changes nothing for registered repositories,
+Upgrading to this release changes nothing for registered repositories,
 standalone or add-on. Their rows have no setting, so pull request events still
 start nothing. Registering them again records the setting as off. Run
 `just repo-set-auto-plan <trigger-id> on` for each repository that should plan

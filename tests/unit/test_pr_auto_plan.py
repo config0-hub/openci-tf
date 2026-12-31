@@ -165,6 +165,23 @@ def test_a_push_is_planned_when_github_still_shows_the_replaced_head(
     assert flow.planned_folders() == [["infra/b", "infra/e"]]
 
 
+def test_a_late_delivery_after_a_push_back_plans_nothing(
+    flow: PullRequestFlow, definition: dict[str, Any]
+) -> None:
+    """The head went from HEAD_SHA to another commit and back before this event arrived."""
+    replaced = "b" * 40
+
+    assert flow.pull_request("synchronize", sha=replaced, before=HEAD_SHA)[1]["message"] == "Accepted"
+
+    assert flow.run_execution(definition) == "PipelineFailed"
+    assert flow.planned_folders() == []
+    assert {row["status"] for row in flow.read_run.rows.values()} == {"infrastructure_error"}
+    assert flow.read_run.locks == {}
+    [body] = flow.github.bodies("pat-owner")
+    assert "openci-tf did not start" in body
+    assert replaced[:7] in body
+
+
 def test_a_push_replaced_by_a_newer_one_is_ignored(flow: PullRequestFlow) -> None:
     flow.github.pull["head"] = {"sha": "c" * 40}
 

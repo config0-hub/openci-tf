@@ -141,7 +141,7 @@ private key and the token never enter the Terraform job, its encrypted secrets o
 the run input. Logs and errors do not print them.
 
 1. [Register a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)
-   in your account or organization with these repository permissions:
+   in your account or organization. Give it these repository permissions.
 
    | App permission | Access | Why openci-tf needs it |
    | --- | --- | --- |
@@ -157,7 +157,7 @@ the run input. Logs and errors do not print them.
 2. Generate a private key and install the App on the repository. Note the App ID
    from the App's settings page and the installation ID, the number at the end of the
    installation's settings URL.
-3. Store the credential. The key is read from the file, never from an argument:
+3. Store the credential. The key is read from the file, never from an argument.
 
    ```sh
    just install-github-app --repo ORG/REPO --app-id 123456 \
