@@ -283,7 +283,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(render, "_plan_artifact_metadata", lambda *_a, **_k: None)
     monkeypatch.setattr(render.run_lock, "release", lambda *_a, **_k: None)
     monkeypatch.setattr(render, "_delete_generated_comment", lambda *_a, **_k: None)
-    monkeypatch.setattr(render, "_update_run_registry", lambda *_a, **_k: None)
+    monkeypatch.setattr(run_registry, "put_folder_record", lambda **_: None)
+    monkeypatch.setattr(run_registry, "update_run_status", lambda *_a, **_k: None)
     monkeypatch.setattr(render, "_publish_report_all_pointer", lambda **_: None)
     monkeypatch.setattr(
         render, "_delete_and_repost",
@@ -348,6 +349,34 @@ def test_pipeline_preview_warns_once_for_all_steps(world: _World) -> None:
     assert "`infra/a` applied" in comment and "`infra/b` applied" in comment
     assert "counts 4 to destroy" in comment
     assert len(world.github_reads) == 1
+
+
+def test_console_warning_is_saved_before_the_run_is_finished(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The console stops polling once the run is terminal, so a later warning is never shown."""
+    world.mutate("apply-12", 12)
+    save_warning = run_registry.set_folder_unmerged_apply
+    writes: list[str] = []
+    row_when_finished: dict[str, Any] = {}
+
+    def record_warning(**kwargs: Any) -> None:
+        writes.append("warning")
+        save_warning(**kwargs)
+
+    def finish_run(_run_id: str, status: str, **_: Any) -> None:
+        writes.append(status)
+        row_when_finished.update(world.folder_row())
+
+    monkeypatch.setattr(run_registry, "put_folder_record", lambda **_: writes.append("folder"))
+    monkeypatch.setattr(run_registry, "set_folder_unmerged_apply", record_warning)
+    monkeypatch.setattr(run_registry, "update_run_status", finish_run)
+    world.plan()
+
+    # The warning updates the folder row, so that row has to be written first.
+    assert writes == ["folder", "warning", "succeeded"]
+    assert row_when_finished["unmerged_apply"]["pr_number"] == 12
+    assert row_when_finished["status"] == "succeeded" and row_when_finished["attempt"] == 0
 
 
 # --- what is not another pull request's successful apply ------------------
@@ -521,6 +550,24 @@ def test_registry_failure_still_posts_plan_and_prompt(world: _World, broken: str
     assert find_confirm_intent_marker(world.intent()) is not None
 
 
+def test_unsaved_console_warning_does_not_keep_the_run_open(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.mutate("apply-12", 12)
+    finished: list[str] = []
+
+    def fail(**_: Any) -> None:
+        raise ClientError({"Error": {"Code": "ProvisionedThroughputExceededException"}}, "op")
+
+    monkeypatch.setattr(run_registry, "set_folder_unmerged_apply", fail)
+    monkeypatch.setattr(
+        run_registry, "update_run_status", lambda _run_id, status, **_: finished.append(status)
+    )
+    assert "pull/12" in world.plan()
+    assert finished == ["succeeded"]
+    assert "unmerged_apply" not in world.folder_row()
+
+
 def test_registry_failure_does_not_fail_a_finished_apply(world: _World) -> None:
     world.table.broken = "state-mutation#"
     assert world.mutate("apply-12", 12)["succeeded"] is True
@@ -546,6 +593,24 @@ def test_pull_request_text_cannot_change_the_comment(world: _World) -> None:
     assert line.count("`") == 4 and "@team" in line.split("`")[1]
     assert "comment_object_id:" not in prompt and "<!--" not in line and "\u202e" not in prompt
     assert "…" in line
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Add <`!-- hidden --`> queue",
+        "Add comment`_object_id: queue",
+        "Add x`comment_object_id: queue",
+    ],
+    ids=["html-comment", "split-object-id", "joined-object-id"],
+)
+def test_backticks_in_a_title_cannot_hide_a_marker(world: _World, title: str) -> None:
+    world.mutate("apply-12", 12)
+    world.pull(12, title=title)
+    line = next(line for line in world.plan().splitlines() if "pull/12" in line)
+    for text in (line, world.folder_row()["unmerged_apply"]["title"]):
+        assert "Add " in text and " queue" in text
+        assert "<!--" not in text and "-->" not in text and "comment_object_id:" not in text
 
 
 def test_oversized_comments_keep_warning_token_and_json(world: _World) -> None:

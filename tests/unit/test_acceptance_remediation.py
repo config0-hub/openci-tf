@@ -906,7 +906,7 @@ def test_render_defers_registry_terminalization_until_after_github(monkeypatch):
     monkeypatch.setattr(
         render_handler,
         "_update_run_registry",
-        lambda event, outcomes, action, *, skipped=None: updates.append(
+        lambda event, outcomes, action, *, skipped=None, unmerged=None: updates.append(
             (action, str(len(outcomes)))
         ),
     )

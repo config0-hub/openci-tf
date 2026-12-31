@@ -157,6 +157,7 @@ def _update_run_registry(
     action: str,
     *,
     skipped: list[dict[str, Any]] | None = None,
+    unmerged: dict[str, UnmergedApply] | None = None,
 ) -> None:
     if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
         return
@@ -232,6 +233,8 @@ def _update_run_registry(
             else None,
             step_index=registry_step_index_from_state(outcome.get("step_index")),
         )
+    # The console stops polling at the terminal status, so the warnings go first.
+    _save_unmerged_applies(run_id, outcomes, unmerged or {})
     update_run_status(
         run_id,
         terminal,

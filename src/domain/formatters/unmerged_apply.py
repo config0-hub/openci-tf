@@ -54,7 +54,8 @@ class UnmergedApplyFinding:
 def _one_line(text: str) -> str:
     """Make GitHub text safe inside one code span: no line, marker, backtick or hidden character."""
     printable = "".join(character if character.isprintable() else " " for character in text)
-    line = sanitize_command_line(printable).replace("\\|", "|")
+    # The shared cleaner drops backticks last, which could join the halves of a marker.
+    line = sanitize_command_line(printable.replace("`", " ")).replace("\\|", "|")
     return line if len(line) <= _MAX_TITLE_CHARS else f"{line[:_MAX_TITLE_CHARS]}…"
 
 

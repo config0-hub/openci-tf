@@ -85,7 +85,6 @@ from src.services.render.registry_update import (
     _load_folder_checks,
     _resolve_run_id,
     _run_drift_detected as _registry_run_drift_detected,
-    _save_unmerged_applies,
     _terminal_status,
     _update_run_registry,
 )
@@ -1309,8 +1308,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     if action in {"apply", "destroy"}:
         _delete_transient_status_comment(client, repo, pr, _resolve_run_id(event))
         _cleanup_terminal_mutation_comments(client, repo, pr, event)
-    _update_run_registry(event, outcomes, action, skipped=skipped_items)
-    _save_unmerged_applies(run_id, outcomes, unmerged)
+    _update_run_registry(event, outcomes, action, skipped=skipped_items, unmerged=unmerged)
     terminal = _terminal_status(outcomes, skipped_items)
     if action == "report" and isinstance(pr, int):
         _publish_report_all_pointer(

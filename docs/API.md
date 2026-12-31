@@ -187,6 +187,9 @@ merged when the run finished:
   no usable answer. `unknown` does not mean unmerged.
 - `title` and `author` are untrusted GitHub text and can be absent. `author`
   opened the pull request. The registry does not record who applied.
+- Every caller who can read the repository's runs receives the whole field, with
+  the earlier pull request's number, title and author. The `text` artifact class
+  is not required, because none of it comes from the plan text.
 - The field is a snapshot. It does not change when the pull request merges later.
 
 An absent field means no warning was recorded. It does not prove there is no
