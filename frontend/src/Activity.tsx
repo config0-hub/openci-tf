@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { Link, useSearch } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
-import { pullRequest, type Row } from "./registry";
+import { planTotals, pullRequest, type PlanTotals, type Row } from "./registry";
 import { driftResultNote, runState, stateMarks, stateWords, type RunRecord } from "./types";
 
 export function Icon({ name, size = 16 }: { name: string; size?: number }) {
@@ -89,27 +89,69 @@ const looks = {
   Clean: ["ok", "check"],
   Drifted: ["warn", "triangle-alert"],
 };
-export function Status({ label }: { label: keyof typeof looks }) {
+type Label = keyof typeof looks;
+export function Status({ label, children = label }: { label: Label; children?: string }) {
   const [kind, icon] = looks[label];
   return (
     <span className={"status " + kind}>
       <span className="sig">
         <Icon name={icon} />
       </span>
-      {label}
+      {children}
     </span>
   );
 }
-export function Result({ row }: { row: Row }) {
-  if (row.result)
-    return row.historical || row.recencyUnknown ? (
+// List has a column for each. Map and detail put both side by side, so the words must differ.
+const checkWords: Partial<Record<Label, string>> = {
+  Completed: "Check finished",
+  Failed: "Check failed",
+  "In progress": "Checking",
+  Skipped: "Check skipped",
+  Unknown: "Check status unknown",
+};
+export const executionWord = (run: RunRecord, label: Label) =>
+  (run.action === "drift" && checkWords[label]) || label;
+export const findingWord = (label: Label) =>
+  label === "Drifted" ? "Drift found" : label === "Unknown" ? "Drift unknown" : label;
+
+export function PlanChanges({ counts }: { counts: PlanTotals }) {
+  const { add, change, destroy, note } = counts;
+  const empty = !note && !add && !change && !destroy;
+  return (
+    <span className="numbers">
+      {empty ? (
+        "No changes"
+      ) : (
+        <>
+          <span className="sr">{`${add} to add, ${change} to change, ${destroy} to destroy`}</span>
+          {[`+${add}`, `~${change}`, `-${destroy}`].map((text, i) => (
+            <span key={i} aria-hidden="true" className={"op " + ([add, change, destroy][i] ? "o" + i : "zero")}>
+              {text}
+            </span>
+          ))}
+        </>
+      )}
+      {note && <small>{note}</small>}
+    </span>
+  );
+}
+export const resultAge = (row: Pick<Row, "historical" | "rechecked" | "recencyUnknown">) =>
+  row.historical ? "Historical" : row.rechecked ? "Rechecked since" : row.recencyUnknown ? "Recency unknown" : undefined;
+export function Result({ row, words }: { row: Row; words?: boolean }) {
+  if (row.result) {
+    const status = <Status label={row.result}>{words ? findingWord(row.result) : row.result}</Status>;
+    const age = resultAge(row);
+    return age ? (
       <span className="past-result">
-        <Status label={row.result} />
-        <small>{row.historical ? "Historical" : "Recency unknown"}</small>
+        {status}
+        <small>{age}</small>
       </span>
     ) : (
-      <Status label={row.result} />
+      status
     );
+  }
+  const totals = planTotals(row.run, row.folders);
+  if (totals) return <PlanChanges counts={totals} />;
   const count = row.run.folder_count ?? row.folders.length;
   return count ? (
     <span className="muted">
@@ -138,7 +180,7 @@ export function RunLink({
         row.historical ? "Historical check" : verb(row.run),
         row.target,
         row.result,
-        row.recencyUnknown && "Recency unknown",
+        !row.historical && resultAge(row),
         row.execution,
         row.run.run_id,
       ]

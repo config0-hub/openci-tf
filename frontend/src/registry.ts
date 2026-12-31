@@ -3,7 +3,7 @@
 import { createContext, useContext } from "react";
 import { useInfiniteQuery, useQueries } from "@tanstack/react-query";
 import { listFolders, listRuns, serverNow } from "./api";
-import { runState, type FolderRecord, type RunRecord } from "./types";
+import { runState, type FolderRecord, type PlanCounts, type RunRecord } from "./types";
 import { validateCursorSearch, type CursorSearch } from "./Pagination";
 
 export interface RunsSearch extends CursorSearch {
@@ -85,6 +85,7 @@ export interface Row {
   key: string;
   result?: ReturnType<typeof finding>;
   historical?: boolean;
+  rechecked?: boolean;
   recencyUnknown?: boolean;
   checks?: Row[];
 }
@@ -109,6 +110,39 @@ export function isConfigFailure(folder: FolderRecord) {
   return folder.folder === "config" && folder.status === "infrastructure_error" && folder.account_id === "";
 }
 
+export function runTarget(run: RunRecord, folders: FolderRecord[]) {
+  if (run.pipeline) return run.pipeline;
+  if (!folders.length) return `Trigger ${run.trigger_id}`;
+  const more = Math.max(folders.length, run.folder_count ?? 0) - 1;
+  return folders[0].folder + (more ? ` + ${more} more` : "");
+}
+
+export interface PlanTotals extends PlanCounts {
+  note?: string;
+}
+export function planTotals(run: RunRecord, folders: FolderRecord[]): PlanTotals | undefined {
+  if (!["plan", "report", "plan_destroy"].includes(run.action)) return;
+  const counts = folders.flatMap((folder) => folder.plan_counts ?? []);
+  if (!counts.length) return;
+  const sum = (key: keyof PlanCounts) => counts.reduce((total, count) => total + count[key], 0);
+  const note =
+    runState(run) === "in-progress"
+      ? "So far"
+      : counts.length < folders.length
+        ? `${counts.length} of ${folders.length} folders`
+        : undefined;
+  return { add: sum("add"), change: sum("change"), destroy: sum("destroy"), note };
+}
+
+// True when newer checks cover every folder behind a drifted or unknown result.
+export function resultRechecked(run: RunRecord, folders: FolderRecord[], superseded: (folder: FolderRecord) => boolean) {
+  const result = finding(run);
+  if ((result !== "Drifted" && result !== "Unknown") || runState(run) === "in-progress") return false;
+  const open = folders.filter((folder) => finding(run, folder) !== "Clean");
+  const explained = result === "Unknown" ? open.length > 0 : open.some((folder) => finding(run, folder) === "Drifted");
+  return explained && open.every(superseded);
+}
+
 // The API creation key is the tie breaker. Never rebuild history from sorted or filtered rows.
 export function indexRuns(runs: RunRecord[], foldersByRun: Map<string, FolderRecord[]>, historyIncomplete = false) {
   const histories = new Map<string, Row[]>();
@@ -116,22 +150,20 @@ export function indexRuns(runs: RunRecord[], foldersByRun: Map<string, FolderRec
   const unresolved: Row[] = [];
   for (const run of runs) {
     const folders = (foldersByRun.get(run.run_id) ?? []).filter((folder) => !isConfigFailure(folder));
-    const target =
-      run.pipeline || (folders.length === 1 && (run.folder_count ?? 1) === 1 ? folders[0].folder : run.trigger_id);
-    const row: Row = { run, folders, target, key: run.run_id, execution: execution(run), result: finding(run) };
+    const row: Row = { run, folders, target: runTarget(run, folders), key: run.run_id, execution: execution(run), result: finding(run) };
     rows.push(row);
     if (run.action !== "drift") continue;
     if (!folders.length) unresolved.push(row);
-    let historical = folders.length > 0;
+    const superseded = new Set(folders.filter((folder) => histories.has(targetKey(run, folder))));
+    row.historical = folders.length > 0 && superseded.size === folders.length;
+    row.rechecked = resultRechecked(run, folders, (folder) => superseded.has(folder));
     for (const folder of folders) {
       const key = targetKey(run, folder);
       const checks = histories.get(key) ?? [];
-      if (!checks.length) historical = false;
       checks.push(checkRow(run, folder, !!checks.length));
       histories.set(key, checks);
     }
-    row.historical = historical;
-    row.recencyUnknown = historyIncomplete && !historical;
+    row.recencyUnknown = historyIncomplete && !row.historical && !row.rechecked;
   }
   const latest = Array.from(histories.values(), (checks) => ({ ...checks[0], checks }));
   return { rows, latest, histories, unresolved, historyIncomplete };

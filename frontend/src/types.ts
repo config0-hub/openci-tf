@@ -36,7 +36,18 @@ export interface RunRecord {
   expire_ttl: number;
 }
 
+export interface PlanCounts {
+  add: number;
+  change: number;
+  destroy: number;
+}
+
 export interface FolderRecord {
+  // Absent means unknown. A replacement counts in both add and destroy.
+  plan_counts?: PlanCounts;
+  // Absent means unavailable, empty means none. Masked addresses can repeat.
+  resource_changes?: Array<{ address: string; action: string }>;
+  resource_changes_truncated?: boolean;
   checks?: Array<{ kind: string; status: string; name?: string; message?: string; resource?: string }>;
   step_index?: number;
   run_id?: string;

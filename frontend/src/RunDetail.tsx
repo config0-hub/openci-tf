@@ -6,9 +6,12 @@ import { Link, useLocation, useParams, useSearch } from "@tanstack/react-router"
 import { getRunManifest, getRunRegistryDetail, readArtifact } from "./api";
 import type { ArtifactEntry, FolderRecord, RunRecord } from "./types";
 import { runState } from "./types";
-import { Checks, Copy, Icon, RunIcon, Source, Status, utc, verb } from "./Activity";
 import {
-  checksForSelection, execution, finding, folderAnchor, folderLocked, isConfigFailure, pullRequest, targetKey, useActivity,
+  Checks, Copy, executionWord, findingWord, Icon, PlanChanges, RunIcon, Source, Status, utc, verb,
+} from "./Activity";
+import {
+  checksForSelection, execution, finding, folderAnchor, folderLocked, isConfigFailure, planTotals, pullRequest,
+  resultRechecked, runTarget, targetKey, useActivity,
 } from "./registry";
 
 const dateTime = new Intl.DateTimeFormat("en-GB", {
@@ -194,6 +197,49 @@ function FolderHistory({ run, folder }: { run: RunRecord; folder: FolderRecord }
   );
 }
 
+const actionLooks: Record<string, string> = {
+  create: "o0", update: "o1", delete: "o2", replace: "o2",
+};
+function ResourceChanges({ folder }: { folder: FolderRecord }) {
+  const { resource_changes: changes, resource_changes_truncated: truncated, plan_counts: counts } = folder;
+  if (!changes && folder.status !== "succeeded") return null;
+  return (
+    <section className="resource-changes">
+      <h3>
+        Resource changes
+        {counts && (!changes || changes.length > 0 || truncated) && <PlanChanges counts={counts} />}
+      </h3>
+      {!changes ? (
+        <p>
+          The resource list is unavailable for this check. Older checks have no list, and some roles cannot
+          read it.
+        </p>
+      ) : changes.length ? (
+        <>
+          <p>What Terraform would do to bring these resources back to the code.</p>
+          <ul>
+            {changes.map(({ address, action }, i) => (
+              <li key={i}>
+                <span className={"op " + (actionLooks[action] ?? "zero")}>{action}</span>
+                <code>{address}</code>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        !truncated && (
+          <p>
+            {folder.drift_detected
+              ? "Drift found, but no resource change was recorded. An output value may differ."
+              : "No resource changes."}
+          </p>
+        )
+      )}
+      {truncated && <p className="warn">This list is incomplete. At least one resource is not shown.</p>}
+    </section>
+  );
+}
+
 export function RunDetail() {
   const { runId } = useParams({ from: "/runs/$runId" });
   const search = useSearch({ from: "/runs/$runId" });
@@ -263,7 +309,8 @@ export function RunDetail() {
   );
   const historical = folders.length > 0 && pastFolders.size === folders.length;
   const unknownRecency = result && historyIncomplete ? "Recency unknown" : undefined;
-  const recency = historical ? "Historical check" : unknownRecency;
+  const rechecked = resultRechecked(run, folders, (folder) => pastFolders.has(folder));
+  const recency = historical ? "Historical check" : rechecked ? "Rechecked since" : unknownRecency;
   return (
     <main className="frame detail" key={runId}>
       <div className="crumb">
@@ -278,8 +325,7 @@ export function RunDetail() {
         <h1>
           {verb(run)}
           <span className="divide">/</span>
-          {run.pipeline ||
-            (folders.length === 1 && (run.folder_count ?? 1) === 1 ? folders[0].folder : run.trigger_id)}
+          {runTarget(run, folders)}
         </h1>
         <div className={recency ? "verdict past-result" : "verdict"}>
           {recency && (
@@ -288,8 +334,8 @@ export function RunDetail() {
               {recency}
             </span>
           )}
-          {result && <Status label={result} />}
-          <Status label={execution(run)} />
+          {result && <Status label={result}>{findingWord(result)}</Status>}
+          <Status label={execution(run)}>{executionWord(run, execution(run))}</Status>
         </div>
         <div className="runwhen">
           <Icon name="clock-3" />
@@ -347,6 +393,8 @@ export function RunDetail() {
               const locked = folderLocked(run, folder);
               const check = finding(run, folder);
               const age = pastFolders.has(folder) ? "Historical" : unknownRecency;
+              const counts = planTotals(run, [folder]);
+              const state = locked ? "Skipped" : execution(folder);
               const output = run.action === "drift" ? "drift.json" : "tf/plan.out";
               return (
                 <article key={folder.folder_id} className="folder-evidence">
@@ -354,8 +402,9 @@ export function RunDetail() {
                     <h2 id={folderAnchor(folder)} tabIndex={-1}>{folder.folder}</h2>
                     <div>
                       {age && <small>{age}</small>}
-                      {check && <Status label={check} />}
-                      <Status label={locked ? "Skipped" : execution(folder)} />
+                      {counts && <PlanChanges counts={counts} />}
+                      {check && <Status label={check}>{findingWord(check)}</Status>}
+                      <Status label={state}>{executionWord(run, state)}</Status>
                     </div>
                   </div>
                   <p>
@@ -371,6 +420,7 @@ export function RunDetail() {
                       {[item.kind, item.status, item.name, item.message, item.resource].filter(Boolean).join(" · ")}
                     </p>
                   ))}
+                  {run.action === "drift" && !locked && <ResourceChanges folder={folder} />}
                   <FolderHistory run={run} folder={folder} />
                   {request?.isPending && <p>Loading manifest…</p>}
                   {request?.error && (
@@ -431,9 +481,9 @@ export function RunDetail() {
               {[
                 [run.created_at, "Accepted"],
                 ...folders
-                  .map((f) => [f.updated_at, f.folder + " · " + (folderLocked(run, f) ? "Skipped · Folder locked" : execution(f))])
+                  .map((f) => [f.updated_at, f.folder + " · " + (folderLocked(run, f) ? "Skipped · Folder locked" : executionWord(run, execution(f)))])
                   .sort(([a], [b]) => Number(a) - Number(b)),
-                [run.updated_at, execution(run)],
+                [run.updated_at, executionWord(run, execution(run))],
               ].map(([at, name], i) => (
                 <li key={i}>
                   <Icon name="circle-dot" />

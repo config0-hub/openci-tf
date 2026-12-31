@@ -6,7 +6,7 @@ import { Link, Outlet, useNavigate, useRouterState, useSearch } from "@tanstack/
 import { AuthGate } from "./AuthGate";
 import { TOKEN_CHANGED, TOKEN_KEY } from "./api";
 import { Icon, Brand } from "./Activity";
-import { RegistryContext, useRegistry } from "./registry";
+import { RegistryContext, useRegistry, type Row } from "./registry";
 
 const pages = [
   ["/runs/new", "New run", "plus"],
@@ -37,6 +37,23 @@ export function AppShell() {
     <AuthGate theme={<Theme />}>
       <Console />
     </AuthGate>
+  );
+}
+export function DriftCount({ latest, more }: { latest: Row[]; more: boolean }) {
+  const drifted = latest.filter((row) => row.result === "Drifted").length;
+  const unknown = latest.filter((row) => row.result === "Unknown").length;
+  const scope =
+    `${drifted} drifted target${drifted === 1 ? "" : "s"} in loaded checks` +
+    (unknown ? `, ${unknown} unknown` : "") +
+    (more ? ". Older checks not loaded." : ".");
+  return (
+    <span className="nav-count" title={scope}>
+      <span aria-hidden="true">
+        {drifted}
+        {more && "+"} drifted
+      </span>
+      <span className="sr">{scope}</span>
+    </span>
   );
 }
 function Console() {
@@ -169,18 +186,15 @@ function Console() {
                 aria-current={drift ? "page" : undefined}
               >
                 <Icon name="radar" size={18} />
-                Drift
+                <span>
+                  Drift<small>Loaded runs</small>
+                </span>
                 {activity &&
                   !search.cursor &&
                   query.data &&
                   !registry.pending &&
                   !registry.folderError &&
-                  !query.error && (
-                    <span className="nav-count">
-                      {registry.latest.length}
-                      {suffix}
-                    </span>
-                  )}
+                  !query.error && <DriftCount latest={registry.latest} more={query.hasNextPage} />}
               </Link>
             </nav>
             <div className="resources">

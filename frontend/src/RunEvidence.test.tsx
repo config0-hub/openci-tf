@@ -81,7 +81,7 @@ it("keeps pipeline evidence visible while folder history loads, fails and recove
   expect(renderToStaticMarkup(<RunsIndex />)).toContain("Clean</span><small>Recency unknown");
   const uncertain = detail(run, selected);
   expect(uncertain.match(/Recency unknown/g)).toHaveLength(2);
-  expect(uncertain).toMatch(/Recency unknown.*Clean.*Completed/);
+  expect(uncertain).toMatch(/Recency unknown.*Clean.*Check finished/);
   expect(uncertain).not.toContain("Latest drift check");
 
   folders.set("new", [{ ...folder, status: "succeeded", drift_detected: true }]);
