@@ -880,6 +880,7 @@ def test_render_defers_registry_terminalization_until_after_github(monkeypatch):
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
     monkeypatch.setattr(render_handler, "_uses_github_pr", lambda _event: True)
     monkeypatch.setattr(render_handler, "get_github_token", lambda _path: "token")
+    monkeypatch.setattr("src.services.unmerged_apply.get_folder_submission", lambda *_: None)
     monkeypatch.setattr(
         render_handler, "list_text_prefix", lambda *_args, **_kwargs: {}
     )

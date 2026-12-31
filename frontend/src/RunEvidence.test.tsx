@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RunDetail, runManifestQueryOptions, runRegistryDetailQueryOptions } from "./RunDetail";
 import { RunsIndex } from "./RunsIndex";
 import { PipelinesPage } from "./PlaceholderScreens";
@@ -186,4 +186,45 @@ it("retains active selections after polling or a reload removes their last loade
   expect(html).toContain('<option selected="">org/archive</option>');
   expect(html).toContain('<option selected="">In progress</option>');
   expect(html).toContain("No matching runs");
+});
+
+describe("unmerged apply warning", () => {
+  const earlier = {
+    pr_number: 12, applied_at: 1_786_352_460, checked_at: 1_786_360_000, pr_state: "open" as const,
+    title: "Add <b>job</b> queue", author: "sample-author",
+  };
+  const warned = (extra: Partial<FolderRecord> = {}) => ({
+    ...folder, status: "succeeded", plan_counts: { add: 1, change: 0, destroy: 2 }, unmerged_apply: earlier, ...extra,
+  });
+
+  it("links the earlier pull request and names its author, date and deletions", () => {
+    const html = detail("succeeded", [warned()]);
+    expect(html).toContain('href="https://github.com/org/repo/pull/12"');
+    expect(html).toContain("PR #12");
+    expect(html).toContain("PR author sample-author");
+    expect(html).toContain("10 Aug 2026");
+    expect(html).toContain("open and not merged when this run finished");
+    expect(html).toContain("2 to destroy, replacements included");
+    expect(html).toContain("not necessarily the person who applied");
+    expect(html).toContain("&lt;b&gt;job&lt;/b&gt;");
+    expect(html).not.toContain("<b>job</b>");
+  });
+
+  it("does not claim an unchecked pull request is unmerged, and needs no title or counts", () => {
+    const html = detail("succeeded", [warned({
+      plan_counts: undefined,
+      unmerged_apply: { pr_number: 12, applied_at: 1, checked_at: 2, pr_state: "unknown" },
+    })]);
+    expect(html).toContain("merge status could not be checked");
+    expect(html).not.toContain("not merged");
+    expect(html).not.toContain("PR author sample");
+    expect(html).not.toContain("The plan counts");
+  });
+
+  it("stays on the affected folder and is absent without the field", () => {
+    const other = { ...folder, folder: "infra/b", folder_id: "aW5mcmEvYg", status: "succeeded" };
+    const headline = "Another pull request applied to this Terraform state";
+    expect(detail("succeeded", [warned(), other]).split(headline)).toHaveLength(2);
+    expect(detail("succeeded", [other])).not.toContain(headline);
+  });
 });

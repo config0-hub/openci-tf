@@ -29,10 +29,17 @@ from src.domain.formatters.artifacts import (
     pending_summary,
     pipeline_plan_preview_comment,
     pipeline_mutation_aggregate_comment,
+    plan_destroy_count,
     summary,
+    _human_plan_text,
     _pipeline_mutation_result_label,
 )
 from src.domain.formatters.console_urls import step_functions_execution_url
+from src.domain.formatters.unmerged_apply import (
+    UnmergedApply,
+    UnmergedApplyFinding,
+    unmerged_apply_warning,
+)
 from src.domain.intent.models import intent_record_matches_current_request
 from src.domain.locks import run_lock
 from src.domain.run.outcome import normalize_map_outcome as _outcome
@@ -78,9 +85,11 @@ from src.services.render.registry_update import (
     _load_folder_checks,
     _resolve_run_id,
     _run_drift_detected as _registry_run_drift_detected,
+    _save_unmerged_applies,
     _terminal_status,
     _update_run_registry,
 )
+from src.services.unmerged_apply import UnmergedApplyLookup
 
 _TERMINAL_CLEANUP_ATTEMPTS = 3
 _TERMINAL_CLEANUP_RETRY_SECONDS = 0.25
@@ -545,6 +554,7 @@ def _render_folder_body(
     pr_number: int | None = None,
     existing_names: frozenset[str] | None = None,
     approved_plan_pointer_key: str | None = None,
+    warning: str = "",
 ) -> str:
     if action in {"apply", "destroy"}:
         return _mutation_folder_comment(
@@ -560,7 +570,7 @@ def _render_folder_body(
             existing_names=existing_names,
             source_plan_run_id=source_plan_run_id,
         )
-    return folder_comment(
+    body = folder_comment(
         folder,
         outcome,
         artifacts,
@@ -578,6 +588,8 @@ def _render_folder_body(
         identity_center_role_name=os.environ.get("AWS_CONSOLE_ROLE_NAME") or None,
         approved_plan_pointer_key=approved_plan_pointer_key,
     )
+    # Above the collapsed block, where GitHub renders an alert and nobody has to open it.
+    return f"{warning}\n\n{body}" if warning else body
 
 
 def _pipeline_plan_focus_enabled(event: dict[str, Any]) -> bool:
@@ -1093,8 +1105,17 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     table = cast(Any, boto3.resource("dynamodb")).Table(os.environ["LOCKS_TABLE_NAME"])
     pipeline_plan_focus = _pipeline_plan_focus_enabled(event)
     pipeline_mutation = _is_pipeline_mutation(event, action)
+    unmerged_lookup = UnmergedApplyLookup(
+        trigger_id=str(webhook.get("trigger_id") or ""),
+        repo_name=repo,
+        pr_number=pr,
+        read_token=lambda: token,
+    )
+    unmerged: dict[str, UnmergedApply] = {}
+    unmerged_findings: list[UnmergedApplyFinding] = []
     for outcome in render_items:
         folder = outcome["folder"]
+        warning = ""
         try:
             if _should_list_execution_artifacts(outcome):
                 prefix = _artifact_list_prefix(
@@ -1131,6 +1152,17 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                         folder_path=folder,
                         pointer_type=pointer_type,
                     )
+            if action not in {"apply", "destroy"} and outcome.get("succeeded") is True:
+                earlier = unmerged_lookup.for_run_folder(
+                    run_id, folder, int(outcome.get("attempt") or 0)
+                )
+                if earlier is not None:
+                    unmerged[folder] = earlier
+                    finding = UnmergedApplyFinding(
+                        folder, earlier, plan_destroy_count(_human_plan_text(action, artifacts))
+                    )
+                    unmerged_findings.append(finding)
+                    warning = unmerged_apply_warning(repo, [finding])
             if not pipeline_plan_focus and not pipeline_mutation:
                 source_plan_run_id = (
                     _source_plan_run_id(outcome)
@@ -1157,6 +1189,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                                 pr_number=scoped_pr,
                                 existing_names=existing_names,
                                 approved_plan_pointer_key=approved_plan_pointer_key,
+                                warning=warning,
                             ),
                             pipeline_footer,
                         ),
@@ -1213,6 +1246,9 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             action=action,
             steps=steps,
         )
+        preview_warning = unmerged_apply_warning(repo, unmerged_findings)
+        if preview_warning:
+            preview_body = f"{preview_warning}\n\n{preview_body}"
         _delete_and_repost(
             client,
             repo,
@@ -1274,6 +1310,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         _delete_transient_status_comment(client, repo, pr, _resolve_run_id(event))
         _cleanup_terminal_mutation_comments(client, repo, pr, event)
     _update_run_registry(event, outcomes, action, skipped=skipped_items)
+    _save_unmerged_applies(run_id, outcomes, unmerged)
     terminal = _terminal_status(outcomes, skipped_items)
     if action == "report" and isinstance(pr, int):
         _publish_report_all_pointer(

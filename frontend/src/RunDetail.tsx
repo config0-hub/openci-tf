@@ -4,14 +4,14 @@ import { useEffect, useState } from "react";
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { Link, useLocation, useParams, useSearch } from "@tanstack/react-router";
 import { getRunManifest, getRunRegistryDetail, readArtifact } from "./api";
-import type { ArtifactEntry, FolderRecord, RunRecord } from "./types";
+import type { ArtifactEntry, FolderRecord, RunRecord, UnmergedApply } from "./types";
 import { runState } from "./types";
 import {
   Checks, Copy, executionWord, findingWord, Icon, PlanChanges, RunIcon, Source, Status, utc, verb,
 } from "./Activity";
 import {
   checksForSelection, execution, finding, folderAnchor, folderLocked, isConfigFailure, isPlan, pullRequest,
-  resultRechecked, runTarget, targetKey, useActivity,
+  pullRequestUrl, resultRechecked, runTarget, targetKey, useActivity,
 } from "./registry";
 
 const dateTime = new Intl.DateTimeFormat("en-GB", {
@@ -56,6 +56,41 @@ function bytes(value: number): string {
   if (value < 1_024) return `${value} B`;
   if (value < 1_048_576) return `${(value / 1_024).toFixed(1)} KB`;
   return `${(value / 1_048_576).toFixed(1)} MB`;
+}
+
+const earlierState: Record<UnmergedApply["pr_state"], string> = {
+  open: "It was open and not merged when this run finished.",
+  closed: "It was closed without merging when this run finished.",
+  unknown: "Its merge status could not be checked when this run finished.",
+};
+
+function UnmergedApplyWarning({ run, folder }: { run: RunRecord; folder: FolderRecord }) {
+  const earlier = folder.unmerged_apply;
+  if (!earlier) return null;
+  const url = pullRequestUrl(run.repo_name, earlier.pr_number);
+  const name = "PR #" + earlier.pr_number;
+  const destroys = folder.plan_counts?.destroy;
+  return (
+    <div className="banner warn" role="note">
+      <div>
+        <p>
+          <strong>Another pull request applied to this Terraform state.</strong>{" "}
+          {url ? <a href={url} target="_blank" rel="noopener noreferrer"><u>{name}</u></a> : name}
+          {earlier.title && " · " + earlier.title}
+          {earlier.author && " · PR author " + earlier.author}
+          {" · applied " + dateTime.format(earlier.applied_at * 1_000) + " UTC"}
+        </p>
+        <p>
+          {earlierState[earlier.pr_state]} If this branch lacks those changes, this plan can remove or revert them.
+          {destroys ? ` The plan counts ${destroys} to destroy, replacements included.` : ""}
+        </p>
+        <p>
+          Review the earlier pull request. If its changes should stay, merge them, update this branch and plan again.
+          The PR author is not necessarily the person who applied.
+        </p>
+      </div>
+    </div>
+  );
 }
 
 // The artifact route rejects paths and only exposes these inline files.
@@ -412,6 +447,7 @@ export function RunDetail() {
                       " · Step " + folder.step_index + (run.step_count ? " of " + run.step_count : "")}
                   </p>
                   {error && <pre className="banner bad">{error}</pre>}
+                  <UnmergedApplyWarning run={run} folder={folder} />
                   {folder.checks?.map((item, i) => (
                     <p className="banner" key={i}>
                       {[item.kind, item.status, item.name, item.message, item.resource].filter(Boolean).join(" · ")}

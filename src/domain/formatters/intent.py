@@ -66,10 +66,14 @@ def intent_plan_summary(pin: FolderPlanPin, state_location: str, output: str) ->
     return "\n".join(lines)
 
 
-def intent_success_comment(record: IntentRecord, *, plan_summaries: list[str]) -> str:
+def intent_success_comment(
+    record: IntentRecord, *, plan_summaries: list[str], warning: str = ""
+) -> str:
     lines = [f"## tf {record.action} intent created", "", f"Pinned commit `{record.commit_hash}`", ""]
     lines.extend(plan_summaries)
     lines.append("")
+    if warning:
+        lines.extend([warning, ""])
     lines.append(f"To proceed within 10 min: `tf {record.action} confirm {record.token}`")
     lines.append("")
     lines.append(intent_json_block(record))

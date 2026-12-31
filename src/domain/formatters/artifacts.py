@@ -810,6 +810,12 @@ def _plan_counts(plan_text: str) -> tuple[int, int, int] | None:
     return parse_plan_summary(_strip_ansi(plan_text)).counts
 
 
+def plan_destroy_count(plan_text: str) -> int | None:
+    """Return the destroy total, replacements included, or None when it is unknown."""
+    counts = _plan_counts(plan_text)
+    return counts[2] if counts is not None else None
+
+
 def _plan_counts_text(counts: tuple[int, int, int] | None) -> str:
     if counts is None:
         return "unknown"

@@ -9,6 +9,8 @@ import os
 import time
 from datetime import datetime, timezone
 
+from botocore.exceptions import BotoCoreError, ClientError
+
 from src.core.logging import get_logger
 from src.core.terminal_evidence import redact_and_bound_terminal_evidence
 from src.domain.engine.artifact_limits import MAX_DONE_MARKER_BYTES, MAX_MANIFEST_BYTES, MAX_RAW_ARTIFACT_BYTES
@@ -30,7 +32,13 @@ from src.domain.engine.plan_summary import parse_plan_summary
 from src.domain.engine.result import ExecutionResult
 from src.domain.engine.summary import bounded_summary, validate_outer_child_output
 from src.domain.engine.pointer_publish import publish_execution_pointer
-from src.platform.aws.run_registry import put_folder_attempt
+from src.platform.aws.run_registry import (
+    RunRegistryError,
+    get_folder_submission,
+    get_run,
+    put_folder_attempt,
+    put_state_mutation,
+)
 from src.platform.aws.run_registry.step_index import registry_step_index_from_state
 from src.platform.aws.s3 import (
     get_bounded_json,
@@ -266,6 +274,33 @@ def _expected_plan_metadata_key(action: str, folder_keys: object) -> str:
     if action == "plan_destroy":
         return str(getattr(folder_keys, "destroy_plan_metadata"))
     return str(getattr(folder_keys, "plan_metadata"))
+
+
+def _record_state_mutation(*, run_id: str, folder: str, attempt: int, action: str, pr_number: int) -> None:
+    """Note which pull request changed this state last. Later plans of others warn from it.
+
+    The mutation is already done and recorded, so a failure here must not report it as failed.
+    """
+    try:
+        run = get_run(run_id)
+        submission = get_folder_submission(run_id, folder, attempt)
+        if not run or not submission or not submission.get("state_location"):
+            logger.warning("state mutation not recorded, no state location", extra={"run_id": run_id, "folder": folder})
+            return
+        put_state_mutation(
+            trigger_id=run["trigger_id"],
+            repo_name=run["repo_name"],
+            state_location=submission["state_location"],
+            run_id=run_id,
+            folder=folder,
+            action=action,
+            pr_number=pr_number,
+            submitted_at=float(submission["submitted_at"]),
+        )
+    except (BotoCoreError, ClientError, RunRegistryError) as error:
+        logger.warning(
+            "state mutation not recorded: %s", type(error).__name__, extra={"run_id": run_id, "folder": folder}
+        )
 
 
 def handler(event: dict, _context: object) -> dict:
@@ -519,5 +554,14 @@ def handler(event: dict, _context: object) -> dict:
                 time.sleep(0.2 * (attempt_no + 1))
     if registry_error is not None:
         raise RuntimeError("collect registry reconciliation failed") from registry_error
+    if (
+        authoritative_succeeded
+        and action in {"apply", "destroy"}
+        and layout.pr_number is not None
+        and os.environ.get("RUN_REGISTRY_TABLE_NAME")
+    ):
+        _record_state_mutation(
+            run_id=run_id, folder=folder, attempt=attempt, action=action, pr_number=layout.pr_number
+        )
     logger.info("collect handler completed", extra={"run_id": run_id, "folder": folder, "exec_id": exec_id})
     return summary

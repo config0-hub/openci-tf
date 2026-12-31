@@ -22,11 +22,13 @@ from ._shared import (
 from .folders import (
     get_folder_attempt,
     get_folder_record,
+    get_folder_submission,
     list_folder_records,
     put_folder_attempt,
     put_folder_record,
     put_folder_submission,
     record_folder_submission_notification,
+    set_folder_unmerged_apply,
 )
 from .queries import (
     find_latest_successful_pipeline_checkpoint,
@@ -46,6 +48,7 @@ from .runs import (
     set_run_pipeline_metadata,
     update_run_status,
 )
+from .state_mutations import get_state_mutation, put_state_mutation
 
 __all__ = [
     "DEFAULT_RUN_HISTORY_RETENTION_DAYS",
@@ -60,8 +63,10 @@ __all__ = [
     "folder_submission_sk",
     "get_folder_attempt",
     "get_folder_record",
+    "get_folder_submission",
     "get_idempotency",
     "get_run",
+    "get_state_mutation",
     "is_expired",
     "list_folder_gate_projections",
     "list_folder_records",
@@ -72,7 +77,9 @@ __all__ = [
     "put_folder_gate_observations",
     "put_folder_record",
     "put_folder_submission",
+    "put_state_mutation",
     "record_folder_submission_notification",
+    "set_folder_unmerged_apply",
     "set_run_deadline",
     "set_run_pipeline_metadata",
     "update_run_status",
