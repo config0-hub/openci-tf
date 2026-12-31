@@ -195,6 +195,30 @@ resource "aws_iam_role_policy" "executor_readonly" {
         ]
       },
       {
+        # The controller's own credentials share the hub account with same-account work. A
+        # by-path read is authorized on the path it asks for, so its parents are listed too.
+        Sid    = "DenyControllerParameterAccess"
+        Effect = "Deny"
+        Action = "ssm:*"
+        Resource = [
+          "arn:aws:ssm:*:${local.hub_account_id}:parameter/",
+          "arn:aws:ssm:*:${local.hub_account_id}:parameter/openci-tf",
+          "arn:aws:ssm:*:${local.hub_account_id}:parameter/openci-tf/*",
+        ]
+      },
+      {
+        # Matches only decrypts of those parameters, on any key and through any read.
+        Sid      = "DenyControllerParameterDecrypt"
+        Effect   = "Deny"
+        Action   = ["kms:Decrypt", "kms:ReEncryptFrom"]
+        Resource = "*"
+        Condition = {
+          StringLike = {
+            "kms:EncryptionContext:PARAMETER_ARN" = "arn:aws:ssm:*:${local.hub_account_id}:parameter/openci-tf/*"
+          }
+        }
+      },
+      {
         Sid    = "DenyStateBucketNonBackendPrimitives"
         Effect = "Deny"
         NotAction = [

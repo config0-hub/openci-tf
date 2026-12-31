@@ -18,6 +18,7 @@ from src.domain.engine.artifact_paths import (
     pointer_type_for_action,
 )
 from src.domain.engine.outer_execution_id import validate_outer_run_id
+from src.domain.engine.plan_summary import parse_plan_summary
 from src.domain.formatters.console_urls import s3_object_console_url
 from src.domain.formatters.comment_bounds import (  # noqa: F401  (re-exported)
     _MAX_COMMENT_CHARS,
@@ -623,14 +624,6 @@ def _human_plan_text(action: str, artifacts: dict[str, str]) -> str:
     return artifacts.get(_human_plan_output_key(action), "")
 
 
-_REPORT_DRIFT_LABELS = {
-    "clean": "✅ CLEAN",
-    "drift": "⚠️ DRIFT",
-    "failed": "❌ FAILED",
-    "unknown": "❔ UNKNOWN",
-    "pending": "⏳ PENDING",
-    "skipped": "⏭️ NOT RUN",
-}
 _REPORT_SECURITY_LABELS = {
     "clean": "✅ CLEAN",
     "critical": "🛑 CRITICAL",
@@ -658,7 +651,8 @@ class _ReportRow:
     status: str
     succeeded: bool | None
     plan_counts: tuple[int, int, int] | None
-    drift_detected: bool | None
+    # Verified drift for a drift check. Any planned change for the other actions.
+    changes_detected: bool | None
     is_drift_check: bool
     security: str
     finding_count: int | None
@@ -686,7 +680,7 @@ class _ReportRow:
             and not self.skipped
             and (
                 self.status == "unknown"
-                or self.drift_detected is None
+                or self.changes_detected is None
                 or (not self.is_drift_check and self.security == "unknown")
             )
         )
@@ -706,7 +700,7 @@ class _ReportRow:
             and not self.pending
             and not self.skipped
             and self.status != "unknown"
-            and self.drift_detected is False
+            and self.changes_detected is False
             # Drift skips tfsec, so a missing scan is expected.
             and (
                 self.security == "clean"
@@ -720,7 +714,7 @@ class _ReportRow:
             return 0
         if self.security in {"critical", "high"} or self.destroy_count > 0:
             return 1
-        if self.security in {"medium", "low"} or self.drift_detected:
+        if self.security in {"medium", "low"} or self.changes_detected:
             return 2
         return 3
 
@@ -755,23 +749,22 @@ class _ReportRow:
         return not self.clean
 
     def folder_summary(self) -> str:
-        return f"{self.folder} · Drift {self.drift_icon()} · Security {self.security_icon()}"
+        return f"{self.folder} · {_result_label(self.is_drift_check)} {self.result_cell()} · Security {self.security_icon()}"
 
-    def drift_cell(self) -> str:
+    def result_cell(self) -> str:
+        """Plan totals, or the verified result of a drift check."""
+        icon = self.result_icon()
         if self.failed:
-            return _REPORT_DRIFT_LABELS["failed"]
+            return f"{icon} failed"
         if self.pending:
-            return _REPORT_DRIFT_LABELS["pending"]
+            return f"{icon} pending"
         if self.skipped:
-            return _REPORT_DRIFT_LABELS["skipped"]
-        if self.status == "unknown" or self.drift_detected is None:
-            return _REPORT_DRIFT_LABELS["unknown"]
-        if not self.drift_detected:
-            return _REPORT_DRIFT_LABELS["clean"]
-        if self.plan_counts is None:
-            return _REPORT_DRIFT_LABELS["drift"]
-        add, change, destroy = self.plan_counts
-        return f"{_REPORT_DRIFT_LABELS['drift']} +{add} ~{change} -{destroy}"
+            return f"{icon} not run"
+        if self.status == "unknown" or self.changes_detected is None:
+            return f"{icon} unknown"
+        if self.is_drift_check:
+            return f"{icon} changes" if self.changes_detected else f"{icon} clean"
+        return f"{icon} {_plan_counts_text(self.plan_counts)}"
 
     def security_cell(self) -> str:
         if self.failed:
@@ -784,16 +777,16 @@ class _ReportRow:
             return _REPORT_SECURITY_LABELS["unknown"]
         return _report_security_label(self.security, count=self.finding_count)
 
-    def drift_icon(self) -> str:
+    def result_icon(self) -> str:
         if self.failed:
             return "❌"
         if self.pending:
             return "⏳"
         if self.skipped:
             return "⏭️"
-        if self.status == "unknown" or self.drift_detected is None:
+        if self.status == "unknown" or self.changes_detected is None:
             return "❔"
-        return "⚠️" if self.drift_detected else "✅"
+        return "⚠️" if self.changes_detected else "✅"
 
     def security_icon(self) -> str:
         if self.failed:
@@ -814,10 +807,18 @@ class _ReportRow:
 
 
 def _plan_counts(plan_text: str) -> tuple[int, int, int] | None:
-    summary = extract_plan_summary(plan_text)
-    if summary is None:
-        return None
-    return int(summary["add"]), int(summary["change"]), int(summary["destroy"])
+    return parse_plan_summary(_strip_ansi(plan_text)).counts
+
+
+def _plan_counts_text(counts: tuple[int, int, int] | None) -> str:
+    if counts is None:
+        return "unknown"
+    add, change, destroy = counts
+    return f"+{add} ~{change} -{destroy}" if any(counts) else "no changes"
+
+
+def _result_label(is_drift_check: bool) -> str:
+    return "Drift Check" if is_drift_check else "Plan"
 
 
 def _report_security_label(security: str, *, count: int | None = None) -> str:
@@ -855,7 +856,7 @@ def _report_row(
         status=status,
         succeeded=outcome.get("succeeded"),
         plan_counts=counts,
-        drift_detected=detected,
+        changes_detected=detected,
         is_drift_check=action == "drift",
         security=security,
         finding_count=finding_count,
@@ -1361,7 +1362,7 @@ def _report_folder_comment(
         ),
         _report_plan_collapsible(
             plan_text,
-            drift_icon=row.drift_icon() if row.is_drift_check else None,
+            drift_icon=row.result_icon() if row.is_drift_check else None,
         ),
         _report_tfsec_collapsible(
             artifacts.get("tfsec.json", ""),
@@ -1395,14 +1396,14 @@ def _report_folder_comment(
 
 def _report_summary_row(
     folder: str,
-    drift_icon: str,
+    result: str,
     security_icon: str,
     cost: str,
     *,
     folder_urls: dict[str, str] | None = None,
 ) -> str:
     folder_cell = _folder_table_cell(folder, folder_urls=folder_urls)
-    return f"| {folder_cell} | {drift_icon} | {security_icon} | {cost} |"
+    return f"| {folder_cell} | {result} | {security_icon} | {cost} |"
 
 
 def _report_summary(
@@ -1415,6 +1416,7 @@ def _report_summary(
 ) -> str:
     artifacts = artifacts_by_folder or {}
     report_rows = _report_rows(outcomes, artifacts, action=action)
+    table_header = f"| Folder | {_result_label(action == 'drift')} | Security | Cost |"
     attention = sorted(
         (row for row in report_rows if row.needs_attention),
         key=lambda row: row.sort_key,
@@ -1439,7 +1441,7 @@ def _report_summary(
             [
                 "### Needs attention",
                 "",
-                "| Folder | Drift | Security | Cost |",
+                table_header,
                 "|--------|-------|----------|------|",
             ]
         )
@@ -1447,7 +1449,7 @@ def _report_summary(
             lines.append(
                 _report_summary_row(
                     row.folder,
-                    row.drift_icon(),
+                    row.result_cell(),
                     row.security_icon(),
                     row.cost,
                     folder_urls=folder_urls,
@@ -1456,14 +1458,14 @@ def _report_summary(
         lines.append("")
     if clean:
         clean_table = [
-            "| Folder | Drift | Security | Cost |",
+            table_header,
             "|--------|-------|----------|------|",
         ]
         for row in clean:
             clean_table.append(
                 _report_summary_row(
                     row.folder,
-                    row.drift_icon(),
+                    row.result_cell(),
                     row.security_icon(),
                     row.cost,
                     folder_urls=folder_urls,
@@ -1720,7 +1722,7 @@ def pending_plan_comment(
         f"{_action_heading(action)}\n\n"
         f"{_running_label(action)} at `{_short_hash(commit_hash)}`…"
     )
-    return _wrap_collapsed(f"{folder} · Drift ⏳ · Security ⏳", body)
+    return _wrap_collapsed(f"{folder} · {_result_label(action == 'drift')} ⏳ · Security ⏳", body)
 
 
 def pending_summary(
@@ -1734,7 +1736,7 @@ def pending_summary(
         "",
         _action_type_line(action),
         "",
-        "| Folder | Drift | Security | Cost |",
+        f"| Folder | {_result_label(action == 'drift')} | Security | Cost |",
         "|--------|-------|----------|------|",
     ]
     for item in folders:
@@ -1927,6 +1929,19 @@ def _pipeline_preview_order_label(action: str) -> str:
     return "destroy order" if action == "plan_destroy" else "apply order"
 
 
+def _pipeline_preview_group_note(action: str) -> str:
+    note = "Folders with the same step form one parallel group. "
+    if action == "plan_destroy":
+        return note + (
+            "Destroy takes one folder at a time and starts with the last folder listed in each "
+            "group, so `step <n>` in that command does not follow the rows below."
+        )
+    return note + (
+        "Apply takes one folder at a time in the order listed, so `step <n>` in that command "
+        "counts folders, not groups."
+    )
+
+
 def _pipeline_plan_table_cell(counts: tuple[int, int, int] | None, action: str) -> str:
     if counts is None:
         return "unavailable"
@@ -1956,14 +1971,13 @@ def _pipeline_plan_step_collapsible(
     action: str,
 ) -> str:
     counts = _plan_counts(_strip_ansi(plan_text))
-    if action == "plan_destroy" and counts is not None:
-        title_counts = f"{counts[2]} to destroy"
-    elif counts is not None and counts[0]:
-        title_counts = f"{counts[0]} to add"
-    elif counts is not None:
-        title_counts = f"{counts[2]} to destroy" if action == "plan_destroy" else "no changes"
-    else:
+    if counts is None:
         title_counts = "plan unavailable"
+    elif action == "plan_destroy":
+        title_counts = f"{counts[2]} to destroy"
+    else:
+        words = zip(counts, ("add", "change", "destroy"))
+        title_counts = ", ".join(f"{count} to {word}" for count, word in words if count) or "no changes"
     clean = _neutralize_comment_identity_lines(_strip_ansi(plan_text))
     bounded = _bound_plan_display_text(clean, max_chars=_REPORT_PLAN_CHARS)
     body_parts = [
@@ -2019,6 +2033,7 @@ def pipeline_plan_preview_comment(
             total_change += change
             total_destroy += destroy
     step_count = len(steps) if steps else 1
+    unavailable = sum(row.plan_counts is None for row in rows)
     lines = [
         f"> **Pipeline plan preview · {_pipeline_preview_order_label(action)}**",
         "",
@@ -2026,15 +2041,15 @@ def pipeline_plan_preview_comment(
         _pipeline_plan_preview_note(action),
         "",
         f"**{len(rows)} folders** · **{total_add} resources to add** · "
-        f"**{total_change} to change** · **{total_destroy} to destroy**",
+        f"**{total_change} to change** · **{total_destroy} to destroy**"
+        + (f" · **{unavailable} unavailable**" if unavailable else ""),
         "",
+        *([_pipeline_preview_group_note(action), ""] if any(len(folders) > 1 for folders in steps or []) else []),
         "| Step | Folder | Plan |",
         "|---|---|---|",
     ]
-    step_index = 0
-    for folders in steps or [[]]:
+    for step_index, folders in enumerate(steps or [[]], start=1):
         for folder in folders:
-            step_index += 1
             row = next((item for item in rows if item.folder == folder), None)
             counts = row.plan_counts if row is not None else None
             lines.append(
@@ -2042,10 +2057,8 @@ def pipeline_plan_preview_comment(
                 f"{_pipeline_plan_table_cell(counts, action)} |"
             )
     lines.append("")
-    step_index = 0
-    for folders in steps or [[]]:
+    for step_index, folders in enumerate(steps or [[]], start=1):
         for folder in folders:
-            step_index += 1
             artifacts = artifacts_by_folder.get(folder, {})
             plan_text = _human_plan_text(action, artifacts)
             lines.append(

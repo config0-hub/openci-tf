@@ -56,6 +56,13 @@ Keep these as three separate SSM/KMS-backed credentials:
    separate from the control token and is not registered as
    `ssm_openci_tf_github_token`.
 
+The first two are encrypted with the installation's foundation KMS key
+(`alias/<project>-foundation`). Only the controller roles that use them can decrypt
+them, and [the executor roles are denied both](EXECUTOR_ROLES.md#controller-credentials).
+A credential stored before the foundation exists uses the default SSM key. The add-on
+install moves it during registration. For a standalone install, run
+`just protect-controller-secrets` after `just register-repo`.
+
 ## Installation and registration
 
 1. Create the fine-grained PAT in GitHub with **Only selected repositories** and
@@ -67,6 +74,11 @@ Keep these as three separate SSM/KMS-backed credentials:
    # or: pass token on stdin
    printf '%s' "$GITHUB_CONTROL_TOKEN" | just install-github-control-token --repo ORG/REPO --token-file -
    ```
+
+   Both write `/openci-tf/clone-token/ORG-REPO-control` and replace what is there. If this
+   repository is registered already, follow [Rotation](#rotation) instead. If only another
+   repository's registration uses that name, [store the PAT](#store-a-replacement-pat)
+   under a new name and pass that name as `--github-token-ssm` in step 3.
 
 3. Register the repo through the path used by the installation:
 
@@ -166,7 +178,10 @@ the run input. Logs and errors do not print them.
 
    This writes `/openci-tf/clone-token/ORG-REPO-control` and replaces a PAT stored
    there. The command checks that the key can sign before it writes. Delete the
-   downloaded key file afterwards.
+   downloaded key file afterwards. If this repository is registered already, follow
+   [Rotation](#rotation) instead of steps 3 and 4. If only another repository's
+   registration uses that name, first
+   [give that one its own name](#store-a-replacement-pat).
 4. Register the repository with the same `just register-repo` command as above. An App
    is not a collaborator, so `--github-capability-collaborator` is required. Then run
    `just create-webhook` with the same `--github-token-ssm` path.
@@ -174,13 +189,13 @@ the run input. Logs and errors do not print them.
 Store one credential per repository, even when the App is installed on several. Each
 names its repository, and registration refuses one that names another.
 
-To switch a registered repository from a PAT to an App, run steps 1 to 4. An existing
-webhook stays valid, so skip `just create-webhook`. Comments that the PAT's owner
-posted stay as they are, because openci-tf only replaces comments of its own login. A
-pipeline that is part way through continues in a new comment. A confirmation prompt
-that was open at the switch still works and stays on the pull request afterwards. To
-switch back, run `just install-github-control-token`. To rotate the key, generate a new
-one, repeat step 3, then delete the old key in GitHub.
+To switch a registered repository from a PAT to an App, do steps 1 and 2, then follow
+[Rotation](#rotation). To replace the App's key, generate a new one and follow the same
+section. To switch back, follow it with a new PAT. An existing webhook stays valid, so skip
+`just create-webhook`. Comments that the PAT's owner posted stay as they are, because
+openci-tf only replaces comments of its own login. A pipeline that is part way through
+continues in a new comment. A confirmation prompt that was open at the switch still works
+and stays on the pull request afterwards.
 
 Deploy this release before you store an App credential. An older Lambda image would send
 the stored text to GitHub as if it were a token. [Private module access](PRIVATE_MODULE_AUTH.md)
@@ -188,12 +203,235 @@ is separate and does not use the App.
 
 ## Rotation
 
-1. Create a replacement fine-grained PAT with the same selected repository and
-   permissions.
-2. Overwrite the same SSM SecureString path using `just install-github-control-token`.
-3. Re-run `just register-repo ... --github-capability-pr-number <existing-pr>` to
-   validate read capabilities before the next PR comment.
-4. Revoke the old PAT in GitHub.
+The controller reads the GitHub credential from the parameter named in each registration.
+The install commands always write the default name,
+`/openci-tf/clone-token/ORG-REPO-control`. A registration can use another name, and
+several can share one. Keep the old credential valid until step 5.
+
+Do not run `just register-repo` again to rotate. It rewrites the whole registration and
+keeps only the review requirement and the automatic plan setting. A custom webhook secret
+name, download URLs or Infracost key are lost unless you pass them again.
+
+Deploy this release first. Use hub credentials and run the commands from the repository
+root. With a custom project name, export `OPENCI_TF_PROJECT` too. On a config0 add-on,
+read [the add-on differences](#rotate-on-a-config0-add-on) first.
+
+1. List the name that each registration uses.
+
+   ```sh
+   export AWS_REGION=<install-region> AWS_DEFAULT_REGION=<install-region>
+   fingerprint() {
+     local value; value="$(cat)"
+     case "$value" in '{'*) value="$(printf '%s' "$value" | jq -r .private_key)" ;; esac
+     if [ -z "$value" ]; then echo unreadable; return; fi
+     printf '%s' "$value" | openssl dgst -sha256 -r | cut -c1-12
+   }
+   list_credentials() {
+     aws dynamodb query --region "$AWS_REGION" --table-name <project>-settings \
+       --key-condition-expression 'pk = :pk' \
+       --expression-attribute-values '{":pk":{"S":"repo"}}' --output json |
+       jq -r '.Items[] | [.ssm_openci_tf_github_token.S // "none", .repo_name.S, .sk.S] | @tsv' |
+       while read -r name repo trigger; do
+         printf '%s  %s  %s  %s\n' "$(aws ssm get-parameter --region "$AWS_REGION" \
+           --name "$name" --with-decryption --query Parameter.Value --output text |
+           fingerprint)" "$name" "$repo" "$trigger"
+       done
+   }
+   list_credentials
+   ```
+
+   Each line shows a fingerprint, the parameter name, the repository and the trigger ID.
+   Lines with the same fingerprint hold the same PAT or App key, even under different
+   names. Replace all of them before you revoke it. If the account and Region have another
+   install, list its `<project>-settings` table too.
+2. Store the replacement. Use one of these for each name or repository.
+   - [A PAT](#store-a-replacement-pat)
+   - [A GitHub App credential](#store-a-replacement-app-credential)
+3. Run `list_credentials` again. Every line you are replacing must show the new
+   fingerprint, and the other lines must be unchanged. The new fingerprint is
+   `fingerprint <"$credential_file"` for a PAT and `fingerprint <./my-app.private-key.pem`
+   for an App.
+4. Comment `tf plan <folder>` on an open pull request of every affected repository. In the
+   webhook's Recent Deliveries, the response for each affected trigger ID must be `200`
+   with `"message": "Accepted"`, and the plan result must appear on the pull request. A
+   `200` that says `Event ignored` proves nothing.
+5. Wait until every run that started before you finished step 2 has ended. Then revoke the old PAT or
+   delete the old App key in GitHub, and repeat step 4. Delete the local credential files.
+
+### Store a replacement PAT
+
+Create the PAT with the [permission table](#exact-minimum-fine-grained-repository-permissions)
+above. If several repositories share the name, select all of them.
+
+1. Put it in a private file. Paste it when `read` waits. It is not shown.
+
+   ```sh
+   credential_file="$(mktemp)"
+   IFS= read -rs token && printf '%s' "$token" >"$credential_file"; unset token
+   ```
+
+2. Check it for every repository that uses the name. This only reads from GitHub.
+
+   ```sh
+   python3 -m src.platform.github.capability_verifier --token-stdin --repo ORG/REPO \
+     --github-capability-pr-number <existing-pr> \
+     --github-capability-collaborator <direct-collaborator> <"$credential_file"
+   ```
+
+3. Store it under the exact name from the list.
+
+   ```sh
+   aws ssm put-parameter --region "$AWS_REGION" --name '<registered-name>' \
+     --type SecureString --key-id alias/<project>-foundation \
+     --value "file://$credential_file" --overwrite
+   ```
+
+   This prints the new version. Version 1 means the name was mistyped and a new parameter
+   was created. Delete that one and use the registered name.
+
+If one PAT cannot cover every repository that shares a name, or two installs share it,
+give a repository its own name. Run step 3 with a new `/openci-tf/clone-token/<name>` and
+without `--overwrite`, so that it cannot replace another credential. Version 1 is right
+here. `<name>` may hold letters, digits, `.`, `_` and `-`. Then
+[change the registered name](#change-the-registered-name).
+
+### Store a replacement App credential
+
+An App credential works for one repository, and `just install-github-app` writes only that
+repository's default name. Do this for each repository.
+
+1. In the list, check who uses this default name. If another repository does, or a trigger
+   of this one that must keep its PAT, first give that registration its own name with a
+   PAT, as described above. `a-b/c` and `a/b-c` have the same default name, so only one of
+   the two can use an App.
+2. Run `just install-github-app` as in [the App setup](#use-your-own-github-app-instead),
+   but keep the key file until the last step of the rotation.
+   Registrations that already use the default name switch at once, so do step 3 right
+   away.
+3. Check the stored credential. This only reads from GitHub.
+
+   ```sh
+   aws ssm get-parameter --region "$AWS_REGION" --with-decryption \
+     --name /openci-tf/clone-token/ORG-REPO-control --query Parameter.Value --output text |
+     python3 -m src.platform.github.capability_verifier --token-stdin --repo ORG/REPO \
+       --github-capability-pr-number <existing-pr> \
+       --github-capability-collaborator <direct-collaborator>
+   ```
+
+4. For every trigger ID of this repository that is listed with another name,
+   [change the registered name](#change-the-registered-name) to the default one.
+
+### Change the registered name
+
+This changes one field and keeps the rest of the registration. It fails if the trigger ID
+does not use the old name. The webhook in GitHub stays as it is.
+
+```sh
+aws dynamodb update-item --region "$AWS_REGION" --table-name <project>-settings \
+  --key '{"pk":{"S":"repo"},"sk":{"S":"<trigger-id>"}}' \
+  --update-expression 'SET ssm_openci_tf_github_token = :new' \
+  --condition-expression 'ssm_openci_tf_github_token = :old' \
+  --expression-attribute-values '{":new":{"S":"<new-name>"},":old":{"S":"<old-name>"}}'
+```
+
+### Rotate on a config0 add-on
+
+Use a PAT only, with the full permission table. The steps above are otherwise the same.
+You do not need to run `just install --mode config0-addon` again after you store the PAT.
+
+That install command, which also deploys a release, registers the default token name, the
+configured `upstream_urls_json` and no Infracost key. If your registration uses other
+values, run `install/register_repo.py` with them afterwards. Then make the list in step 1.
+
+### Replace a standalone webhook secret
+
+The controller reads the secret from the parameter named in each registration. That name
+can differ from the default, and several registrations can share one. Deploy this release
+first. Use hub credentials and the install's region.
+
+1. List the parameter each registration uses.
+
+   ```sh
+   export AWS_REGION=<install-region> AWS_DEFAULT_REGION=<install-region>
+   aws dynamodb query --region "$AWS_REGION" --table-name <project>-settings \
+     --key-condition-expression 'pk = :pk' \
+     --expression-attribute-values '{":pk":{"S":"repo"}}' \
+     --query 'Items[].[webhook_secret_ssm.S, repo_name.S, sk.S]' --output table
+   ```
+
+   The last column is the trigger ID, which ends the webhook's URL. Do steps 2 to 5 once
+   for each parameter name.
+2. Generate the new value in a private file.
+
+   ```sh
+   secret_file="$(mktemp)"
+   openssl rand -hex 32 | tr -d '\n' >"$secret_file"
+   ```
+
+3. Store it under the registered name. For `/openci-tf/install/<project>/webhook_secret`:
+
+   ```sh
+   just config set-stdin webhook_secret <"$secret_file"
+   ```
+
+   `just config` cannot write any other name with the foundation key. For another name
+   under `/openci-tf/install/<project>/` or `/openci-tf/webhook/`, run:
+
+   ```sh
+   aws ssm put-parameter --region "$AWS_REGION" --name '<registered-name>' \
+     --type SecureString --key-id alias/<project>-foundation \
+     --value "file://$secret_file" --overwrite
+   ```
+
+   This prints the new version. Version 1 means the name was mistyped and a new parameter
+   was created. Delete that one and use the registered name.
+
+   The controller cannot decrypt a secret outside these two paths. Store such a secret
+   under a new `/openci-tf/webhook/<name>` without `--overwrite`. Version 1 is right here.
+   Then change the name in
+   each registration with [this command](#change-the-registered-name), using
+   `webhook_secret_ssm` in place of `ssm_openci_tf_github_token`.
+4. In GitHub, set the value from the file as the secret of every webhook whose registration
+   uses this name. Then run `rm -f "$secret_file"`.
+5. Send a new event to each webhook, for example by commenting `tf plan <folder>` on a pull
+   request. Its response under Recent Deliveries must be `200` with
+   `"message": "Accepted"`.
+
+From step 3 until a webhook has the new value, its deliveries are refused with `401`. Do
+not rely on redelivering them. Once the values match, post the command again. For a missed
+automatic plan, comment `tf plan <folder>`.
+
+### Move an existing install
+
+Installs from before the foundation key was used for these credentials need this once.
+Use hub credentials and keep the order. Every step is safe to repeat.
+
+1. Run `just deploy`. It lets the controller roles decrypt with the foundation key and
+   denies the readonly executor. For the add-on, run `just install --mode config0-addon`
+   instead. It also updates the poweruser role and moves the credentials of the
+   repository it registers.
+2. Standalone only: if the hub account has the poweruser role, run
+   `just target-create-aws-poweruser <hub-account-id>`. It has its own state, so step 1
+   does not update it. Skip this for the add-on, whose deploy owns that role.
+3. Run `just protect-controller-secrets`. It re-encrypts the GitHub credential and
+   webhook secret of every registered repository. The values stay the same, so nothing
+   has to be registered again. It stops before any change when step 1 or 2 is missing.
+4. Replace each credential. SSM keeps older versions of a parameter under their old key,
+   so moving the current value does not protect a value stored earlier.
+   - **PAT or App key:** follow [Rotation](#rotation) to its last step, which revokes the
+     old one.
+   - **Webhook secret, standalone:** follow
+     [Replace a standalone webhook secret](#replace-a-standalone-webhook-secret).
+   - **Webhook secret, add-on:** delete the
+     `/openci-tf/install/<project>/webhook_secret` parameter and run
+     `just install --mode config0-addon` again. Registration generates a new secret and
+     updates that one webhook. Deliveries sent in between are refused. If other
+     registrations use the same parameter, follow the standalone steps instead.
+
+Do not go back to an earlier release after step 3. Its webhook role cannot decrypt the
+moved values. If you must, store the credentials again with that release's commands.
+Removing the foundation key also makes them unreadable, so store them again after a
+reinstall.
 
 Token values must not appear in shell tracing, Terraform state, generated source,
 logs, PR comments, or command lines. Runtime GitHub failures are intentionally

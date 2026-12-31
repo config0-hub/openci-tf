@@ -8,6 +8,12 @@ export MOCK_DIR PYTHONPATH="$ROOT" PATH="$MOCK_DIR:$PATH" AWS_REGION=eu-west-1
 cat >"$MOCK_DIR/aws" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1:-} ${2:-}" == "kms describe-key" ]]; then
+  [[ "${MOCK_FOUNDATION:-present}" == present ]] && exit 0
+  echo "An error occurred (NotFoundException) when calling the DescribeKey operation" >&2; exit 254
+elif [[ "${1:-} ${2:-}" == "iam get-role-policy" ]]; then
+  echo '{"PolicyDocument": {"Statement": [{"Sid": "DecryptControllerParameters"}]}}'; exit 0
+fi
 printf '%s\n' "$@" >"$MOCK_DIR/args"
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == --value ]]; then
@@ -26,7 +32,7 @@ install_app() {
 }
 
 install_app --app-id 123 --private-key-file "$MOCK_DIR/app.pem"
-for want in put-parameter eu-west-1 /openci-tf/clone-token/org-repo-control SecureString; do
+for want in put-parameter eu-west-1 /openci-tf/clone-token/org-repo-control SecureString alias/openci-tf-foundation; do
   grep -Fxq -- "$want" "$MOCK_DIR/args"
 done
 jq -e --rawfile key "$MOCK_DIR/app.pem" \

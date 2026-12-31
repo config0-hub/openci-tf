@@ -12,6 +12,12 @@ write_aws_mock() {
   cat >"${MOCK_DIR}/aws" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1:-} ${2:-}" == "kms describe-key" ]]; then
+  [[ "${MOCK_FOUNDATION:-present}" == present ]] && exit 0
+  echo "An error occurred (NotFoundException) when calling the DescribeKey operation" >&2; exit 254
+elif [[ "${1:-} ${2:-}" == "iam get-role-policy" ]]; then
+  echo '{"PolicyDocument": {"Statement": [{"Sid": "DecryptControllerParameters"}]}}'; exit 0
+fi
 if [[ "${1:-}" == "ssm" && "${2:-}" == "put-parameter" && "${3:-}" == "--cli-input-json" ]]; then
   json_file="${4#file://}"
   printf '%s' "$(<"$json_file")" >"${MOCK_PUT_JSON:?}"
@@ -42,6 +48,12 @@ export SSM_CONFIG_PROJECT="test-ssm-config-stdin"
 
 printf 'secret-value\n' | "${ROOT}/scripts/ssm_config.sh" set-stdin webhook_secret
 assert_json_value "strips one trailing newline" "secret-value"
+[[ "$(jq -r .KeyId "$MOCK_PUT_JSON")" == alias/test-ssm-config-stdin-foundation ]]
+echo "PASS: the webhook secret uses the foundation key"
+
+printf 'console\n' | "${ROOT}/scripts/ssm_config.sh" set-stdin console_token
+[[ "$(jq -r .KeyId "$MOCK_PUT_JSON")" == null ]]
+echo "PASS: other values keep the default key"
 
 printf 'secret-with-two-lines\nsecond-line\n' | "${ROOT}/scripts/ssm_config.sh" set-stdin webhook_secret
 assert_json_value "keeps internal newline" $'secret-with-two-lines\nsecond-line'

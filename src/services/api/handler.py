@@ -110,11 +110,17 @@ def _run_response_record(record: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def _folder_response_rows(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _folder_response_rows(
+    records: list[dict[str, Any]], *, include_plan_text: bool
+) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for record in records:
         row = dict(record)
         row["step_index"] = _api_step_index(row.get("step_index"))
+        if not include_plan_text:
+            # These addresses come from the plan text, which this caller cannot read.
+            row.pop("resource_changes", None)
+            row.pop("resource_changes_truncated", None)
         folder = row.get("folder")
         if isinstance(folder, str):
             row["folder_id"] = encode_folder_id(folder)
@@ -315,11 +321,15 @@ def _list_folders(event: dict[str, Any]) -> dict[str, Any]:
     if not record:
         return _error_response(404, "run not found or expired")
     try:
-        authorize_read_run(event, trigger_id=str(record.get("trigger_id") or ""), action=str(record.get("action") or ""))
+        policy = authorize_read_run(
+            event, trigger_id=str(record.get("trigger_id") or ""), action=str(record.get("action") or "")
+        )
     except ApiAuthorizationError as error:
         return _error_response(403, str(error))
     try:
-        folders = _folder_response_rows(list_folder_records(run_id))
+        folders = _folder_response_rows(
+            list_folder_records(run_id), include_plan_text="text" in policy.artifact_classes
+        )
     except ValueError as error:
         return _error_response(500, str(error))
     return _response(200, {"folders": folders})

@@ -9,7 +9,9 @@ Converging registration flow (safe to re-run):
      commit yet), then use a throwaway branch and pull request to prove the
      control token can push contents, open PRs, and comment; the probe
      artifacts are removed even when the probe fails.
-  3. Generate the webhook secret (reused when it already exists in SSM).
+  3. Move the control token to the install's foundation KMS key when it was
+     stored before that key existed, and generate the webhook secret under the
+     same key (reused, and moved the same way, when it already exists in SSM).
   4. Apply repository and hub-account-alias settings to <project>-settings.
   5. Create or reconcile the GitHub webhook. An existing hook is found by the
      hook id recorded in SSM, then by its config.url (also matching a URL
@@ -109,14 +111,32 @@ class GitHub:
             raise
 
 
-def get_or_create_secret(ssm, path: str) -> str:
+def protect_parameter(ssm, path: str, key_id: str) -> None:
+    """Move one existing SecureString to key_id. The deploy already lets the readers decrypt it."""
+    pages = ssm.get_paginator("describe_parameters").paginate(
+        ParameterFilters=[{"Key": "Name", "Option": "Equals", "Values": [path]}]
+    )
+    (metadata,) = [parameter for page in pages for parameter in page["Parameters"]]
+    if metadata.get("KeyId") == key_id:
+        return
+    value = ssm.get_parameter(Name=path, WithDecryption=True)["Parameter"]["Value"]
+    ssm.put_parameter(
+        Name=path, Value=value, Type="SecureString", Tier=metadata.get("Tier", "Standard"),
+        KeyId=key_id, Overwrite=True,
+    )
+    print(f"moved {path} to {key_id}")
+
+
+def get_or_create_secret(ssm, path: str, key_id: str) -> str:
     try:
-        return ssm.get_parameter(Name=path, WithDecryption=True)["Parameter"]["Value"]
+        value = ssm.get_parameter(Name=path, WithDecryption=True)["Parameter"]["Value"]
     except ssm.exceptions.ParameterNotFound:
         value = secrets.token_hex(32)
-        ssm.put_parameter(Name=path, Value=value, Type="SecureString", Overwrite=False)
+        ssm.put_parameter(Name=path, Value=value, Type="SecureString", KeyId=key_id, Overwrite=False)
         print(f"generated webhook secret at {path}")
         return value
+    protect_parameter(ssm, path, key_id)
+    return value
 
 
 def require_repo_compatible(dynamodb, table: str, repo: str) -> None:
@@ -586,7 +606,9 @@ def main(argv: list[str] | None = None) -> int:
     comment_probe(github, args)
 
     webhook_secret_ssm = f"/openci-tf/install/{args.project_name}/webhook_secret"
-    secret = get_or_create_secret(ssm, webhook_secret_ssm)
+    key_id = f"alias/{args.project_name}-foundation"
+    protect_parameter(ssm, args.github_token_ssm, key_id)
+    secret = get_or_create_secret(ssm, webhook_secret_ssm, key_id)
     hook_id = activate_registration(
         github,
         ssm,

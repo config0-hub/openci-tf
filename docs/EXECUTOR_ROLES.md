@@ -65,3 +65,22 @@ runner stops without shortening the key or widening permissions.
 
 Executor roles cannot access the install control-plane state, source snapshots
 or engine artifacts in the same bucket.
+
+## Controller credentials
+
+The supplied executor roles cannot read or decrypt anything under the hub account's
+`/openci-tf/` SSM path. That covers the GitHub control credential, the webhook secret
+and the stored module tokens. Private module tokens still reach a job through its
+encrypted secrets file. Other SSM parameters and KMS keys stay available to your
+Terraform code as the role's managed policy allows.
+
+- **Updating:** `just deploy` updates the hub's readonly role. In a standalone install the
+  poweruser role has its own state, so run `just target-create-aws-poweruser <hub-account-id>`
+  as well. The add-on install updates both roles. Then follow
+  [Move an existing install](GITHUB_TOKEN.md#move-an-existing-install).
+- **Custom roles:** a role you create yourself does not get these rules. Do not give it
+  `kms:Decrypt` on the foundation key, or access to `/openci-tf/` parameters.
+- **Apply in the hub account:** the poweruser role can manage IAM, so it is an
+  administrator-level role in its account. For a firm boundary between Terraform applies
+  and the controller, use a [separate target account](ACCOUNTS.md) and do not create the
+  poweruser role in the hub account.

@@ -25,3 +25,11 @@
 .operations summary>svg:first-child{margin-left:0;transform:none}
 .operations summary>svg:last-child{margin-left:0}
 .operations details:has(.warn) summary{color:var(--warn)}
+.resource-changes{margin:16px 0}
+.resource-changes h3{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+.resource-changes p{margin:6px 0}
+.resource-changes ul{list-style:none;margin:8px 0;padding:0;border:1px solid var(--line);border-radius:12px}
+.resource-changes li{display:grid;grid-template-columns:72px minmax(0,1fr);align-items:start;gap:12px;padding:9px 12px}
+.resource-changes li+li{border-top:1px solid var(--line)}
+.resource-changes li code{overflow-wrap:anywhere;line-height:22px}
+.resource-changes li .op{padding-inline:6px;text-transform:capitalize}

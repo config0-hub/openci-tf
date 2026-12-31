@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Config0, Inc.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useId, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
-import { Age, Copy, Icon, Result, RunIcon, RunLink, RunStateEvidence, Source, Status, utc, verb } from "./Activity";
+import { Age, Copy, executionWord, Icon, Result, RunIcon, RunLink, RunStateEvidence, Source, Status, utc, verb } from "./Activity";
 import { execution, type Row } from "./registry";
 
 export const needsAttention = (r: Row) =>
-  execution(r.run) === "Failed" || r.result === "Unknown" || r.result === "Drifted";
+  execution(r.run) === "Failed" || (!r.rechecked && (r.result === "Unknown" || r.result === "Drifted"));
 export function openRow(event: MouseEvent<HTMLElement>) {
   if ((event.target as HTMLElement).closest("button,a,.info") || window.getSelection()?.toString()) return;
   event.currentTarget.querySelector<HTMLAnchorElement>(".open")?.click();
@@ -24,7 +24,7 @@ function Leaf({ row, now }: { row: Row; now?: number }) {
               <RunIcon run={run} />
               <RunLink row={row}>{target}</RunLink>
             </span>
-            <Status label={execution(run)} />
+            <Status label={execution(run)}>{executionWord(run, execution(run))}</Status>
           </div>
           <div className="meta">
             <strong>{verb(run)}</strong>
@@ -37,7 +37,7 @@ function Leaf({ row, now }: { row: Row; now?: number }) {
           </div>
         </div>
         <div className="out">
-          <Result row={row} />
+          <Result row={row} words />
         </div>
         <button
           className="expand"
@@ -119,7 +119,8 @@ function Branch({ repo, rows, now }: { repo: string; rows: Row[]; now?: number }
               <i
                 key={rows[i].key}
                 className={
-                  word === "Clean" && (rows[i].historical || rows[i].recencyUnknown)
+                  (word === "Clean" && (rows[i].historical || rows[i].recencyUnknown)) ||
+                  (word === "Drifted" && rows[i].rechecked)
                     ? "neutral"
                     : {
                         Clean: "ok",

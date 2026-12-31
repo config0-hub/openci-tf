@@ -57,11 +57,15 @@ else
   token_value_arg="file://${TOKEN_FILE}"
 fi
 
+# shellcheck source=scripts/controller_key.sh
+source "$(dirname "$0")/controller_key.sh"
+key_id="$(controller_key_id "${OPENCI_TF_PROJECT:-openci-tf}" "$REGION")"
 aws ssm put-parameter \
   --region "$REGION" \
   --name "$ssm_path" \
   --value "$token_value_arg" \
   --type SecureString \
+  ${key_id:+--key-id "$key_id"} \
   --overwrite >/dev/null
 
 printf 'stored GitHub control token at %s\n' "$ssm_path"

@@ -43,7 +43,11 @@ to the configured API, including any run you explicitly submit.
    tile shows the latest recorded check. Select an older tile and follow
    Latest drift check back. Failed, incomplete and missing results stay
    unknown. Use Refresh for new activity. Active runs poll every five seconds.
+   The Drift badge in the wide sidebar counts drifted targets in the loaded
+   checks. A plus sign means older pages may hold more. Phones show the same
+   count on the Drifted filter.
 3. Open a run and compare its pinned SHA, folders and manifest with the API.
+   A drift check lists each resource change when the API supplies it.
    View output reads a text or JSON artifact on demand when authorized.
    Plan binaries stay in storage. Apply and destroy stay on GitHub.
 4. Use the phone menu to check the admin pages if the role has admin reads.
@@ -94,12 +98,24 @@ Runs reads authorized `GET /runs` pages newest first and requests the folder
 summaries for those runs with bounded concurrency. Ten rows make a display
 page. The plus sign in the rail means older API pages remain. The registry
 order determines recency before display filters or sorting. Runs without a
-resolved folder remain available by run ID. The pipeline view uses the same
-records. The API does not supply plan change totals on the registry rows.
+resolved folder show their trigger and remain available by run ID. Other runs
+show the pipeline name or the first folder and how many more ran. The pipeline
+view uses the same records.
+
+Plan and report totals add up `plan_counts` from the folder records. A partial
+total says how many folders it covers. A missing count is unknown, never zero.
+A replacement counts as one add and one destroy. `resource_changes` lists what
+a drift check would change. An absent list means unavailable, an empty one
+means none. The console never reads the plan file for either.
 
 Execution and drift findings are separate. Only a successful drift execution
 and an explicit boolean from the applicable run or folder establish its result.
-A missing folder result never inherits a clean run result. FILED refers to a
+When one folder fails or is locked, the run has no overall result, but each
+folder that succeeded keeps its own.
+A missing folder result never inherits a clean run result. Needs attention
+drops an old drift or unknown result once newer checks cover every folder
+behind it. The old run keeps its evidence, marked Historical or Newer
+check exists. Failed runs stay counted. FILED refers to a
 manifest entry, independently of whether the step succeeded. A gate
 observation describes the last observed pinned config for one folder.
 

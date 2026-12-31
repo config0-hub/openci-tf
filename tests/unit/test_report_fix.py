@@ -238,17 +238,17 @@ def test_summary_uses_icon_cells_without_legend():
     assert "**Type:** Plan" in rendered
     assert "**2 folders** · **1 need attention** · **1 clean**" in rendered
     assert "### Needs attention" in rendered
-    assert "| Folder | Drift | Security | Cost |" in rendered
+    assert "| Folder | Plan | Security | Cost |" in rendered
     assert "| Account |" not in rendered
-    assert "| [`eks`](https://github.com/org/repo/pull/1#issuecomment-2) | ⚠️ | ⚠️ | $12.50 |" in rendered
+    assert "| [`eks`](https://github.com/org/repo/pull/1#issuecomment-2) | ⚠️ +15 ~0 -0 | ⚠️ | $12.50 |" in rendered
     assert "<summary>1 clean folder ✅</summary>" in rendered
-    assert "| [`vpc`](https://github.com/org/repo/pull/1#issuecomment-1) | ✅ | ✅ | $0 |" in rendered
+    assert "| [`vpc`](https://github.com/org/repo/pull/1#issuecomment-1) | ✅ no changes | ✅ | $0 |" in rendered
     assert "Drift:" not in rendered
     assert "Security:" not in rendered
     assert "Legend" not in rendered
 
 
-def test_plan_all_summary_renders_drift_and_security_icons_for_each_folder():
+def test_plan_all_summary_renders_plan_counts_and_security_icons_for_each_folder():
     """Regression: tf plan all summary must show icon cells, not blank table columns."""
     rendered = summary(
         [
@@ -270,9 +270,9 @@ def test_plan_all_summary_renders_drift_and_security_icons_for_each_folder():
     )
     assert "## openci-tf plan" in rendered
     assert "**1 need attention** · **1 clean**" in rendered
-    assert "| `terraform/eu-west-1` | ⚠️ | 🛑 | $5.00 |" in rendered
+    assert "| `terraform/eu-west-1` | ⚠️ +2 ~1 -0 | 🛑 | $5.00 |" in rendered
     assert "<summary>1 clean folder ✅</summary>" in rendered
-    assert "| `terraform/ap-northeast-1` | ✅ | ✅ | $0 |" in rendered
+    assert "| `terraform/ap-northeast-1` | ✅ no changes | ✅ | $0 |" in rendered
     assert "Drift:" not in rendered
 
 
@@ -282,7 +282,7 @@ def test_summary_renders_not_configured_cost_column():
         {"infra/a": {"tf/plan.out": "Plan: 0 to add, 0 to change, 0 to destroy", "tfsec.json": '{"results":[]}', "infracost.json": '{"skipped":true,"reason":"not configured"}'}},
     )
     assert "<summary>1 clean folder ✅</summary>" in rendered
-    assert "| `infra/a` | ✅ | ✅ | not configured |" in rendered
+    assert "| `infra/a` | ✅ no changes | ✅ | not configured |" in rendered
 
 
 @pytest.mark.parametrize(
@@ -309,7 +309,7 @@ def test_summary_tfsec_security_unknown_unless_valid_empty(
         [{"folder": "infra/a", "succeeded": True, "account_id": "123456789012"}],
         {"infra/a": artifacts},
     )
-    row = f"| `infra/a` | ✅ | {expected_security_icon} |"
+    row = f"| `infra/a` | ✅ no changes | {expected_security_icon} |"
     assert row in rendered
     if expects_attention:
         assert "### Needs attention" in rendered
@@ -712,7 +712,7 @@ def test_folder_comment_parses_both_report_artifacts(tmp_path):
         identity_center_start_url="https://d-9567aa6b98.awsapps.com/start",
         identity_center_role_name="AWSAdministratorAccess",
     )
-    assert "infra/a · Drift" in rendered
+    assert "infra/a · Plan" in rendered
     assert "> <summary>Security" in rendered
     assert "not configured" in rendered
     assert "> <summary>Setup" in rendered
@@ -786,11 +786,11 @@ def test_render_plan_all_posts_linked_multi_folder_summary(monkeypatch):
     assert f"[`infra/a`]({comment_url('org/repo', 7, comment_ids['infra/a'])})" in summary_body
     assert f"[`infra/b`]({comment_url('org/repo', 7, comment_ids['infra/b'])})" in summary_body
     assert (
-        f"| [`infra/a`]({comment_url('org/repo', 7, comment_ids['infra/a'])}) | ✅ | ✅ | $0 |"
+        f"| [`infra/a`]({comment_url('org/repo', 7, comment_ids['infra/a'])}) | ✅ no changes | ✅ | $0 |"
         in summary_body
     )
     assert (
-        f"| [`infra/b`]({comment_url('org/repo', 7, comment_ids['infra/b'])}) | ✅ | ✅ | $0 |"
+        f"| [`infra/b`]({comment_url('org/repo', 7, comment_ids['infra/b'])}) | ✅ no changes | ✅ | $0 |"
         in summary_body
     )
     assert "<summary>2 clean folders ✅</summary>" in summary_body
@@ -867,11 +867,11 @@ def test_render_plan_destroy_posts_linked_multi_folder_summary(monkeypatch):
     assert f"[`infra/a`]({comment_url('org/repo', 9, comment_ids['infra/a'])})" in summary_body
     assert f"[`infra/b`]({comment_url('org/repo', 9, comment_ids['infra/b'])})" in summary_body
     assert (
-        f"| [`infra/a`]({comment_url('org/repo', 9, comment_ids['infra/a'])}) | ⚠️ | ✅ | $0 |"
+        f"| [`infra/a`]({comment_url('org/repo', 9, comment_ids['infra/a'])}) | ⚠️ +0 ~0 -1 | ✅ | $0 |"
         in summary_body
     )
     assert (
-        f"| [`infra/b`]({comment_url('org/repo', 9, comment_ids['infra/b'])}) | ⚠️ | ✅ | $0 |"
+        f"| [`infra/b`]({comment_url('org/repo', 9, comment_ids['infra/b'])}) | ⚠️ +0 ~0 -1 | ✅ | $0 |"
         in summary_body
     )
     assert "❔" not in summary_body

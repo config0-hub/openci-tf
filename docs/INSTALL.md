@@ -348,6 +348,10 @@ just deploy       # build/push IMAGE_VERSION, then deploy IAM, state machines, a
 just verify       # post-update checks, including legacy lock-table absence
 ```
 
+An install that stored its GitHub credential or webhook secret before they used the
+foundation key needs [a one-time move](GITHUB_TOKEN.md#move-an-existing-install) after
+`just deploy`.
+
 The engine (`just engine`) and target role recipes only need re-applying when
 their own inputs change (engine release zip, target account list or IAM).
 Changing per-account intent permission uses `just account-set-apply` and does not
@@ -500,6 +504,13 @@ unlocks automatically. Confirm no deploy is running, run that command, then
 retry `just uninstall` or `just deploy-destroy`.
 
 Every component also has an individual `<name>-destroy` recipe.
+
+`foundation-destroy` removes the KMS key that encrypts the GitHub credential and webhook
+secret. Any copy still in SSM, for example after an uninstall that stopped before
+ssm-cleanup, can be deleted but no longer read, and a reinstall fails when it reads one.
+Before you reinstall, delete the leftover
+`/openci-tf/install/<project>/webhook_secret` and `/openci-tf/clone-token/...` parameters
+with `aws ssm delete-parameter --name <path>`, then store the GitHub credential again.
 
 ## After install
 

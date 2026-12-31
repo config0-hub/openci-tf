@@ -93,7 +93,8 @@ nav a,.resources :is(a,button,summary),.dialog-body :is(a,button){gap:11px;color
 nav a:hover,.resources :is(a,button,summary):hover,.dialog-body :is(a,button):hover{background:var(--raise);color:var(--ink);text-decoration:underline;text-underline-offset:4px}
 :is(nav,.resources,.dialog-body) a[aria-current]{background:var(--nav-pick);color:var(--ink);font-weight:700}
 :is(nav,.resources,.dialog-body) a[aria-current] svg{color:var(--icon)}
-.nav-count{margin-left:auto;min-width:23px;padding-inline:6px;border-radius:12px;text-align:center;font-size:12px;font-weight:650;line-height:23px}
+nav a small{display:block;white-space:nowrap;font-size:11px;font-weight:400;line-height:14px}
+.nav-count{white-space:nowrap;margin-left:auto;min-width:23px;padding-inline:6px;border-radius:12px;text-align:center;font-size:12px;font-weight:650;line-height:23px}
 nav [aria-current] .nav-count{background:var(--primary);color:var(--primary-ink)}
 .tools{padding:0 28px;gap:16px;width:100%}
 .path{display:flex;align-items:center;gap:10px;font-weight:600;flex:1}
@@ -124,7 +125,7 @@ nav [aria-current] .nav-count{background:var(--primary);color:var(--primary-ink)
  #mast{background:var(--side);-webkit-tap-highlight-color:color-mix(in srgb,var(--accent) 9%,transparent)}
  .mast{padding-inline:20px;gap:20px}
  .rail,.resources,.tools{display:contents}
- .path,.nav-count,.product-name small{display:none}
+ .path,.nav-count,.product-name small,nav a small{display:none}
  .product{padding:5px 7px;font-size:15px;gap:7px}
  .brand{font-size:18px;gap:7px}
  nav{gap:4px}nav a{padding-inline:11px;gap:7px;min-height:36px}

@@ -60,8 +60,8 @@ Expected behavior:
 
 - One folder comment is posted per folder.
 - A final summary table is posted after folder comments complete.
-- Folder rows show drift, security, and cost outcomes only from authoritative
-  artifacts.
+- Folder rows show plan counts, security, and cost outcomes only from authoritative
+  artifacts. Planned changes are not labeled as drift.
 - The outer Step Functions execution succeeds only when every required folder
   execution succeeds.
 
@@ -174,16 +174,19 @@ Expected behavior:
 
 The multi-folder summary table is posted only for `report` and multi-folder runs.
 Single-folder `plan_destroy` posts one folder comment only. Multi-folder destroy
-plans derive their summary counts from `destroy.plan.out`.
+plans derive their summary counts from `destroy.plan.out`. The **Plan** column
+becomes **Drift Check** only for drift runs, which show `clean` or `changes` from
+the verified drift result.
 
 ## Report presentation
 
 `tf report` posts two managed comment types:
 
 - **Summary (`report-all`)** — `## openci-tf report` with folder counts, a
-  needs-attention table (Drift and Security icon cells only; Cost shows amounts),
+  needs-attention table (Plan shows `+add ~change -destroy` or `no changes`,
+  Security shows an icon, Cost shows amounts),
   and a collapsed clean-folder section.
-- **Per-folder (`report`)** — compact outer summary (`<folder> · Drift · Security`),
+- **Per-folder (`report`)** — compact outer summary (`<folder> · Plan · Security`),
   then blockquote-indented child sections in order: Setup, Plan, Security, Cost,
   Execution, Artifacts.
 

@@ -77,6 +77,9 @@ locals {
       "${var.role_prefix}-executor-local",
       "${var.role_prefix}-lambda-role",
       "${var.role_prefix}-api-lambda-role",
+      "${var.role_prefix}-run-folder-prepare-and-submit",
+      "${var.role_prefix}-run-folder-apply-prepare-and-submit",
+      "${var.role_prefix}-run-folder-destroy-prepare-and-submit",
       "${var.role_prefix}-worker",
       "${var.role_prefix}-codebuild",
       "${var.role_prefix}-finalizer",
@@ -96,6 +99,21 @@ locals {
       "arn:aws:states:${data.aws_region.current.name}:${local.hub_account_id}:stateMachine:${var.role_prefix}-codebuild",
       "arn:aws:states:${data.aws_region.current.name}:${local.hub_account_id}:execution:${var.role_prefix}-codebuild:*",
       "arn:aws:ecr:${data.aws_region.current.name}:${local.hub_account_id}:repository/${var.role_prefix}",
+    ],
+    [
+      for name in [
+        # Functions whose roles can read the controller's credentials.
+        "trigger-stepf",
+        "parse-command",
+        "validate-and-resolve",
+        "render-pr",
+        "intent-create",
+        "intent-confirm",
+        "finalize-run",
+        "run-folder-prepare-and-submit",
+        "run-folder-apply-prepare-and-submit",
+        "run-folder-destroy-prepare-and-submit",
+      ] : "arn:aws:lambda:${data.aws_region.current.name}:${local.hub_account_id}:function:${var.role_prefix}-${name}"
     ],
     local.protected_hub_role_arns,
   )
@@ -287,6 +305,30 @@ resource "aws_iam_role_policy" "executor_poweruser" {
         Effect   = "Deny"
         Action   = "*"
         Resource = local.protected_hub_resource_arns
+      },
+      {
+        # The controller's own credentials share the hub account with same-account work. A
+        # by-path read is authorized on the path it asks for, so its parents are listed too.
+        Sid    = "DenyControllerParameterAccess"
+        Effect = "Deny"
+        Action = "ssm:*"
+        Resource = [
+          "arn:aws:ssm:*:${local.hub_account_id}:parameter/",
+          "arn:aws:ssm:*:${local.hub_account_id}:parameter/openci-tf",
+          "arn:aws:ssm:*:${local.hub_account_id}:parameter/openci-tf/*",
+        ]
+      },
+      {
+        # Matches only decrypts of those parameters, on any key and through any read.
+        Sid      = "DenyControllerParameterDecrypt"
+        Effect   = "Deny"
+        Action   = ["kms:Decrypt", "kms:ReEncryptFrom"]
+        Resource = "*"
+        Condition = {
+          StringLike = {
+            "kms:EncryptionContext:PARAMETER_ARN" = "arn:aws:ssm:*:${local.hub_account_id}:parameter/openci-tf/*"
+          }
+        }
       },
       {
         Sid    = "DenyStateBucketNonBackendPrimitives"

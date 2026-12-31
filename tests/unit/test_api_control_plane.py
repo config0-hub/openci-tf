@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from botocore.exceptions import ClientError
@@ -274,7 +274,7 @@ def test_api_list_folders_returns_step_index_and_orders_by_step():
         {"folder": "infra/ec2", "status": "succeeded", "step_index": 2},
     ]
     with patch("src.services.api.handler.get_run", return_value={"trigger_id": "trigger-1", "action": "plan"}), patch(
-        "src.services.api.handler.authorize_read_run", return_value=object()
+        "src.services.api.handler.authorize_read_run", return_value=Mock(artifact_classes={"text"})
     ), patch("src.services.api.handler.list_folder_records", return_value=records):
         response = api_handler.handler(
             {

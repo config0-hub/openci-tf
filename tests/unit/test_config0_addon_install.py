@@ -517,6 +517,7 @@ def test_register_repo_accepts_pinned_opa_and_runtime_keys_outside_the_old_pinne
 class _FakeSsm:
     def __init__(self, parameters=None, fail_put=False):
         self.parameters = dict(parameters or {})
+        self.keys = dict.fromkeys(self.parameters, "alias/aws/ssm")
         self.fail_put = fail_put
         self.exceptions = SimpleNamespace(ParameterNotFound=KeyError)
 
@@ -525,10 +526,22 @@ class _FakeSsm:
             raise KeyError(Name)
         return {"Parameter": {"Value": self.parameters[Name]}}
 
-    def put_parameter(self, Name, Value, Type, Overwrite=False):
+    def put_parameter(self, Name, Value, Type, Overwrite=False, KeyId="alias/aws/ssm", Tier="Standard"):
         if self.fail_put:
             raise RuntimeError("ssm put_parameter failed")
+        assert Overwrite or Name not in self.parameters
         self.parameters[Name] = Value
+        self.keys[Name] = KeyId
+
+    def get_paginator(self, operation):
+        assert operation == "describe_parameters"
+
+        def paginate(ParameterFilters):
+            ((name,),) = [parameter_filter["Values"] for parameter_filter in ParameterFilters]
+            # AWS can answer a filtered call with an empty page before the match.
+            return [{"Parameters": []}, {"Parameters": [{"Name": name, "KeyId": self.keys[name], "Tier": "Standard"}]}]
+
+        return SimpleNamespace(paginate=paginate)
 
 
 class _FakeDynamoDb:
@@ -633,7 +646,7 @@ def test_main_runs_comment_probe_before_any_activation(monkeypatch):
     module = _register_module()
     order = []
     monkeypatch.setattr(module, "comment_probe", lambda github, args: order.append("probe"))
-    monkeypatch.setattr(module, "get_or_create_secret", lambda ssm, path: (order.append("secret"), "s")[1])
+    monkeypatch.setattr(module, "get_or_create_secret", lambda ssm, path, key_id: (order.append("secret"), "s")[1])
     monkeypatch.setattr(module, "apply_repo_settings", lambda dynamodb, args, path, prior: order.append("settings"))
     monkeypatch.setattr(module, "reconcile_webhook", lambda github, args, secret, **kw: (order.append("webhook"), (1, True, None))[1])
     monkeypatch.setattr(module, "record_hook_id", lambda ssm, args, hook_id: (order.append("record"), "p")[1])
@@ -667,6 +680,25 @@ def test_main_runs_comment_probe_before_any_activation(monkeypatch):
     assert rc == 0
     assert order == ["probe", "secret", "settings", "webhook", "record"]
     assert ("account", "hub-111122223333") in dynamodb.items
+
+
+def test_registration_keeps_credentials_under_the_foundation_key(capsys):
+    module = _register_module()
+    key = "alias/openci-tf-foundation"
+    ssm = _FakeSsm({"/openci-tf/clone-token/r-control": "token", "/reused": "old-secret"})
+
+    module.protect_parameter(ssm, "/openci-tf/clone-token/r-control", key)
+    generated = module.get_or_create_secret(ssm, "/generated", key)
+
+    assert module.get_or_create_secret(ssm, "/reused", key) == "old-secret"
+    assert set(ssm.keys.values()) == {key}
+    assert ssm.parameters == {
+        "/openci-tf/clone-token/r-control": "token", "/reused": "old-secret", "/generated": generated,
+    }
+    ssm.fail_put = True
+    module.protect_parameter(ssm, "/reused", key)
+    output = capsys.readouterr().out
+    assert not any(value in output for value in ("token\n", "old-secret", generated))
 
 
 def test_main_failed_probe_never_activates(monkeypatch):

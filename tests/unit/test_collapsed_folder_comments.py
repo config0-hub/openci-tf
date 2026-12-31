@@ -44,7 +44,7 @@ def _artifacts():
 def _assert_report_folder_shell(body: str, *, folder: str) -> None:
     assert body.startswith("<details>\n<summary>")
     assert ' open' not in body.split("</summary>", 1)[0]
-    assert f"{folder} · Drift" in body
+    assert f"{folder} · Plan" in body
     assert "Security" in body.split("</summary>", 1)[0]
     assert body.count("<details>") == body.count("</details>")
     assert "| Account |" not in body
@@ -68,7 +68,7 @@ def test_folder_comment_terminal_paths_use_report_summary_line(outcome):
 def test_folder_comment_escapes_html_in_summary():
     folder = "infra/<bad>"
     rendered = folder_comment(folder, _outcome(folder=folder), _artifacts(), commit_hash=_FULL_SHA)
-    assert "<summary>infra/&lt;bad&gt; · Drift" in rendered
+    assert "<summary>infra/&lt;bad&gt; · Plan" in rendered
 
 
 def test_folder_comment_requires_account_id():
@@ -79,7 +79,7 @@ def test_folder_comment_requires_account_id():
 def test_pending_plan_comment_uses_report_pending_summary_line():
     rendered = pending_plan_comment("infra/a", _ACCOUNT, _FULL_SHA, "plan")
     assert rendered.startswith("<details>")
-    assert "infra/a · Drift ⏳ · Security ⏳" in rendered
+    assert "infra/a · Plan ⏳ · Security ⏳" in rendered
     assert "## openci-tf plan" in rendered
 
 
@@ -88,7 +88,7 @@ def test_pending_summary_uses_report_columns_without_account():
         [{"folder": "infra/a", "account_id": _ACCOUNT}],
         [{"folder": "infra/b", "account_id": "210987654321", "status": "in_progress"}],
     )
-    assert "| Folder | Drift | Security | Cost |" in rendered
+    assert "| Folder | Plan | Security | Cost |" in rendered
     assert "| Account |" not in rendered
     assert "| `infra/a` | ⏳ | ⏳ | — |" in rendered
     assert "| `infra/b` | ⏳ | ⏳ | — |" in rendered
@@ -103,11 +103,11 @@ def test_summary_table_uses_report_columns_without_account():
         ],
         {"infra/good": _artifacts()},
     )
-    assert "| Folder | Drift | Security | Cost |" in rendered
+    assert "| Folder | Plan | Security | Cost |" in rendered
     assert "| Account |" not in rendered
-    assert "| `infra/good` | ✅ |" in rendered
-    assert "| `infra/bad` | ❌ |" in rendered
-    assert "| `config` | ❌ |" in rendered
+    assert "| `infra/good` | ✅ no changes |" in rendered
+    assert "| `infra/bad` | ❌ failed |" in rendered
+    assert "| `config` | ❌ failed |" in rendered
 
 
 def test_bound_comment_preserves_collapsed_summary_and_balanced_details():
@@ -121,7 +121,7 @@ def test_bound_comment_preserves_collapsed_summary_and_balanced_details():
     assert len(rendered) <= 8_000
     assert rendered.count(tag) == 1
     assert rendered.startswith("<details>\n<summary>")
-    assert "infra/a · Drift" in rendered
+    assert "infra/a · Plan" in rendered
     assert rendered.count("```") % 2 == 0
     assert rendered.lower().count("<details>") == rendered.lower().count("</details>")
 
@@ -201,4 +201,4 @@ def test_render_placeholder_appends_metadata_with_account(monkeypatch):
     assert "<summary>Metadata</summary>" in body
     assert "### openci-tf command" not in body
     assert f"- account: `{_ACCOUNT}`" in body
-    assert "infra/a · Drift ⏳ · Security ⏳" in body
+    assert "infra/a · Plan ⏳ · Security ⏳" in body

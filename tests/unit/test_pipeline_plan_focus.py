@@ -4,13 +4,18 @@
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 
 import pytest
 
 from src.domain.cmd_builder.script_generator import ScriptParams, render
+from src.domain.config.outer_state import _pipeline_steps
+from src.domain.config.pipeline import flatten_pipeline_folders, load_pipeline
 from src.domain.formatters.artifacts import pipeline_plan_preview_comment
+from src.platform.aws.run_registry.step_index import registry_step_index_from_state
 from src.services.render import handler as render_handler
+from src.services.resolve.validate_and_resolve import _folder_step_indexes
 
 
 def test_pipeline_plan_script_omits_tfsec_and_infracost():
@@ -100,6 +105,50 @@ def test_destroy_pipeline_plan_preview_reverses_step_order():
     assert "Pipeline plan preview · destroy order" in body
     assert body.index(folder_b) < body.index(folder_a)
     assert "**3 to destroy**" in body or "3 to destroy" in body
+
+
+@pytest.mark.parametrize(("action", "steps", "expected"), [
+    ("plan", [["a"], ["b", "c"]], [("a", "1/2"), ("b", "2/2"), ("c", "2/2")]),
+    ("plan_destroy", [["b", "c"], ["a"]], [("b", "1/2"), ("c", "1/2"), ("a", "2/2")]),
+])
+def test_preview_numbers_parallel_folders_like_the_registry(action, steps, expected):
+    outcomes = [{"folder": name, "account_id": "123456789012", "succeeded": True} for name in "abc"]
+    body = pipeline_plan_preview_comment(outcomes, {}, action=action, steps=steps)
+
+    assert re.findall(r"^\| (\d+/\d+) \| `(\w)` \|", body, re.M) == [(step, name) for name, step in expected]
+    assert re.findall(r"<summary>Step (\d+/\d+) · `(\w)`", body) == [(step, name) for name, step in expected]
+    recorded = _folder_step_indexes(steps)
+    assert [(name, f"{registry_step_index_from_state(recorded[name])}/{len(steps)}") for name, _ in expected] == expected
+    assert "Folders with the same step form one parallel group" in body
+
+
+def test_group_note_matches_the_order_mutations_use(tmp_path):
+    path = tmp_path / ".openci_tf/pipelines/core.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text("steps:\n  - folder: a\n  - parallel:\n      - folder: b\n      - folder: c\n")
+    for name in "abc":
+        (tmp_path / name / ".openci_tf").mkdir(parents=True)
+        (tmp_path / name / ".openci_tf/config.yaml").write_text("account_alias: production\n")
+    pipeline = load_pipeline(tmp_path, "core")
+
+    def rows_and_body(action):
+        steps = _pipeline_steps(pipeline.steps, action=action)
+        body = pipeline_plan_preview_comment([], {}, action=action, steps=steps)
+        return re.findall(r"^\| \d+/\d+ \| `(\w)` \|", body, re.M), body
+
+    rows, body = rows_and_body("plan")
+    assert rows == list(flatten_pipeline_folders(pipeline)) == ["a", "b", "c"]
+    assert "Apply takes one folder at a time in the order listed" in body
+    rows, body = rows_and_body("plan_destroy")
+    assert rows == ["b", "c", "a"]
+    assert list(flatten_pipeline_folders(pipeline, reverse=True)) == ["c", "b", "a"]
+    assert "starts with the last folder listed in each group" in body
+    assert "does not follow the rows below" in body
+
+
+def test_preview_without_a_parallel_group_has_no_group_note():
+    body = pipeline_plan_preview_comment([], {}, steps=[["a"], ["b"]])
+    assert "parallel group" not in body
 
 
 def test_render_pipeline_plan_focus_posts_single_preview_comment(monkeypatch):
