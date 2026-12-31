@@ -55,6 +55,11 @@ def _run(name: str) -> str:
     return f"1786352400000.{hashlib.sha256(name.encode()).hexdigest()[:8]}"
 
 
+def _plan_text(text: str | dict[str, str], folder: str) -> str:
+    """Return one folder's plan text, when the folders of a run have different plans."""
+    return text if isinstance(text, str) else text[folder]
+
+
 class _Table:
     """The few DynamoDB operations the registry uses for these records."""
 
@@ -178,7 +183,7 @@ class _World:
 
     def plan(
         self, pr: int = 7, *, run_id: str = "plan-run", action: str = "plan",
-        folders: tuple[str, ...] = ("infra/a",), text: str = _DELETES, location: str | None = None,
+        folders: tuple[str, ...] = ("infra/a",), text: str | dict[str, str] = _DELETES, location: str | None = None,
         succeeded: bool = True, trigger: str = "trigger", **event: Any,
     ) -> str:
         """Render one plan run and return its posted comments."""
@@ -194,7 +199,16 @@ class _World:
                 "attempt": 0, "succeeded": succeeded, "status": "succeeded" if succeeded else "failed",
             })
         name = "destroy.plan.out" if action == "plan_destroy" else "tf/plan.out"
-        self.monkeypatch.setattr(render, "list_text_prefix", lambda *_: {name: text})
+        folder_of = {
+            render._artifact_list_prefix(
+                repo_name="org/repo", run_id=_run(run_id), folder=folder, action=action, pr_number=pr
+            ): folder
+            for folder in folders
+        }
+        self.monkeypatch.setattr(
+            render, "list_text_prefix",
+            lambda _bucket, prefix, *_: {name: _plan_text(text, folder_of[prefix])},
+        )
         self.posted.clear()
         result = render.handler(
             {
@@ -213,7 +227,7 @@ class _World:
 
     def intent(
         self, pr: int = 7, *, action: str = "apply", folders: tuple[str, ...] = ("infra/a",),
-        text: str = _DELETES,
+        text: str | dict[str, str] = _DELETES,
     ) -> str:
         """Request an apply or destroy and return the confirmation prompt."""
         record = IntentRecord(
@@ -234,7 +248,7 @@ class _World:
             intent_handler, "create_intent",
             lambda **_: (None, {**record.to_dict(), "state_locations": locations}),
         )
-        self.monkeypatch.setattr(intent_handler, "pinned_plan_output", lambda **_: text)
+        self.monkeypatch.setattr(intent_handler, "pinned_plan_output", lambda *, pin, **_: _plan_text(text, pin.folder))
         self.posted.clear()
         result = intent_handler.create_handler(
             {
@@ -308,7 +322,7 @@ def test_plan_prompt_and_console_name_the_earlier_pull_request(world: _World) ->
     assert "not necessarily the person who applied" in " ".join(comment.replace(">", " ").split())
     assert "`infra/a` applied 2026-08-10 09:01 UTC" in comment
     assert "Open, not merged." in comment
-    assert "counts 2 to destroy, replacements included" in comment
+    assert "The plan for `infra/a` counts 2 to destroy, replacements included." in comment
     assert "merge them, update this branch and plan again" in comment
     # The alert is above the collapsed plan, and the plan itself is still there.
     assert comment.index("[!WARNING]") < comment.index("<details>")
@@ -402,7 +416,7 @@ def test_pipeline_preview_warns_once_for_all_steps(world: _World) -> None:
     assert len(world.posted) == 1
     assert comment.count(_HEADLINE) == comment.count("pull/12") == 1
     assert "`infra/a` applied" in comment and "`infra/b` applied" in comment
-    assert "counts 4 to destroy" in comment
+    assert "The plans for the 2 affected folders listed above count 4 to destroy in total" in comment
     assert len(world.github_reads) == 1
 
 
@@ -432,6 +446,74 @@ def test_console_warning_is_saved_before_the_run_is_finished(
     assert writes == ["folder", "warning", "succeeded"]
     assert row_when_finished["unmerged_apply"]["pr_number"] == 12
     assert row_when_finished["status"] == "succeeded" and row_when_finished["attempt"] == 0
+
+
+# --- the count covers the affected folders, not the whole run --------------
+
+_PAIR = ("infra/a", "infra/b")
+_ONLY_LISTED = "This count leaves out any folder that is not listed in this notice."
+_NO_TOTALS = "Terraform stopped before it printed the totals.\n"
+
+
+@pytest.mark.parametrize("action", ["plan", "plan_destroy"])
+def test_pipeline_count_names_the_one_affected_folder(world: _World, action: str) -> None:
+    world.mutate("apply-12", 12, folder="infra/a")
+    comment = world.plan(
+        action=action, folders=_PAIR, pipeline_plan_focus=True, steps=[["infra/a"], ["infra/b"]]
+    )
+    warning = next(line for line in comment.splitlines() if "replacements included" in line)
+    assert "The plan for `infra/a` counts 2 to destroy, replacements included." in warning
+    assert _ONLY_LISTED in warning
+    # The pipeline still totals both folders.
+    assert "**4 to destroy**" in comment
+
+
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+def test_prompt_count_names_the_one_affected_folder(world: _World, action: str) -> None:
+    world.mutate("apply-12", 12, folder="infra/a")
+    prompt = world.intent(action=action, folders=_PAIR)
+    assert "The plan for `infra/a` counts 2 to destroy, replacements included." in prompt
+    assert _ONLY_LISTED in prompt
+    # Each pinned plan keeps its own totals.
+    assert prompt.count("1 to add, 0 to change, 2 to destroy") == 2
+
+
+@pytest.mark.parametrize("surface", ["pipeline", "prompt"])
+def test_partial_counts_say_how_many_folders_they_cover(world: _World, surface: str) -> None:
+    folders = ("infra/a", "infra/b", "infra/c")
+    for folder in folders:
+        world.mutate(f"apply-{folder}", 12, folder=folder)
+    text = {"infra/a": _DELETES, "infra/b": _DELETES, "infra/c": _NO_TOTALS}
+    body = (
+        world.intent(folders=folders, text=text)
+        if surface == "prompt"
+        else world.plan(
+            folders=folders, text=text, pipeline_plan_focus=True, steps=[[folder] for folder in folders]
+        )
+    )
+    assert (
+        "The plans for 2 of the 3 affected folders listed above count 4 to destroy in total, "
+        "replacements included." in body
+    )
+    assert "The change count is unknown for 1 affected folder listed above." in body
+    if surface == "pipeline":
+        assert "**4 to destroy** · **1 unavailable**" in body
+
+
+def test_one_known_count_names_its_folder_among_several(world: _World) -> None:
+    for folder in _PAIR:
+        world.mutate(f"apply-{folder}", 12, folder=folder)
+    prompt = world.intent(folders=_PAIR, text={"infra/a": _NO_TOTALS, "infra/b": _DELETES})
+    assert "The plan for `infra/b` counts 2 to destroy" in prompt
+    assert "The change count is unknown for 1 affected folder listed above." in prompt
+
+
+def test_unknown_counts_give_no_number(world: _World) -> None:
+    for folder in _PAIR:
+        world.mutate(f"apply-{folder}", 12, folder=folder)
+    prompt = world.intent(folders=_PAIR, text=_NO_TOTALS)
+    assert "The change count is unknown for 2 affected folders listed above." in prompt
+    assert "to destroy" not in prompt and _ONLY_LISTED not in prompt
 
 
 # --- what is not another pull request's successful apply ------------------
@@ -668,6 +750,78 @@ def test_backticks_in_a_title_cannot_hide_a_marker(world: _World, title: str) ->
         assert "<!--" not in text and "-->" not in text and "comment_object_id:" not in text
 
 
+def _fake_token() -> str:
+    """Build a made-up value in the shape of a GitHub token."""
+    return "_".join(("ghp", "Sample" * 6))
+
+
+def _title_surfaces(world: _World, title: str, *, merged: bool | None = False) -> list[str]:
+    """Return everything the title reaches: comments, prompts, the stored row and the API row."""
+    world.pull(12, title=title, merged=merged)
+    world.mutate("apply-12", 12)
+    surfaces = [
+        world.plan(),
+        world.plan(action="plan_destroy"),
+        world.plan(pipeline_plan_focus=True, steps=[["infra/a"]]),
+        world.intent(),
+        world.intent(action="destroy"),
+        json.dumps(world.folder_row()["unmerged_apply"], ensure_ascii=False),
+    ]
+    stored = [row["unmerged_apply"] for row in world.table.rows.values() if "unmerged_apply" in row]
+    assert len(stored) == 1
+    return [*surfaces, json.dumps(stored, ensure_ascii=False)]
+
+
+@pytest.mark.parametrize("merged", [False, None], ids=["unmerged", "unknown"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        "Rotate {token} now",
+        "Rotate `{token}` now",
+        "Set password={value} now",
+        "Set `password`=`{value}` now",
+        "Set password={left}`{right} now",
+        "Set password={left}\u200b{right} now",
+        "Set token\u200b={value} now",
+        "Set password=<!-- x -->{value} now",
+        "Send Authorization: `Bearer {value}` now",
+        "Send Bearer `{value}` now",
+        "Clone https://sample:{value}@example.com/x now",
+    ],
+)
+def test_secrets_in_a_title_are_redacted_everywhere(
+    world: _World, template: str, merged: bool | None
+) -> None:
+    token = _fake_token()
+    left, right = "Left" * 3, "Right" * 3
+    secrets = (token, left + right, left, right)
+    title = template.format(token=token, value=left + right, left=left, right=right)
+    for text in _title_surfaces(world, title, merged=merged):
+        assert "***" in text and " now" in text
+        for secret in secrets:
+            assert secret not in text
+
+
+@pytest.mark.parametrize("shown", [1, 4, 12, 39, 40])
+def test_a_secret_cut_by_the_title_limit_leaves_no_fragment(world: _World, shown: int) -> None:
+    token = _fake_token()
+    # The title limit is 120 characters, so it would cut the token after ``shown`` of them.
+    title = "t" * (119 - shown) + " " + token + " and more" * 5
+    for text in _title_surfaces(world, title):
+        assert "ghp" not in text and "Sample" not in text
+        assert "t" * (119 - shown) + " *" in text
+
+
+@pytest.mark.parametrize(
+    "title",
+    ["Add job queue | 50% faster", "Basic authentication for the token page", "\u65b0\u3057\u3044" * 35],
+    ids=["punctuation", "security-words", "long-non-ascii"],
+)
+def test_an_ordinary_title_is_unchanged(world: _World, title: str) -> None:
+    for text in _title_surfaces(world, title):
+        assert title in text
+
+
 def test_oversized_comments_keep_warning_token_and_json(world: _World) -> None:
     folders = tuple(f"infra/service-{index:02d}" for index in range(50))
     for index, folder in enumerate(folders):
@@ -696,5 +850,5 @@ def test_no_change_and_unknown_counts_are_worded_as_such() -> None:
     clean = unmerged_apply_warning("org/repo", [UnmergedApplyFinding("infra/a", earlier, 0)], "plan")
     assert "to destroy" not in clean and "unknown" not in clean and "author `" not in clean
     unknown = unmerged_apply_warning("org/repo", [UnmergedApplyFinding("infra/a", earlier, None)], "plan")
-    assert "change counts are unknown" in unknown
+    assert "The change count is unknown for 1 affected folder listed above." in unknown
     assert unmerged_apply_warning("org/repo", [], "plan") == ""

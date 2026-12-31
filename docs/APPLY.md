@@ -107,6 +107,8 @@ applied. OpenCI TF warns about it in three places:
 The warning links the earlier pull request with its title, author, and apply
 date. The author opened the pull request and is not necessarily the person who
 applied. The warning blocks nothing and changes no plan, lock, or approval.
+Its destroy count covers only the folders it lists, so it can be lower than the
+total of a pipeline preview. Recognized secrets in the title are redacted.
 
 For an ordinary plan or apply, review the earlier pull request, merge the changes
 that should stay, update the branch, and plan again. For a destroy, merging or

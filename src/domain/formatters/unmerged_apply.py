@@ -4,13 +4,17 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Literal
 
+from src.core.terminal_evidence import redact_text
 from src.domain.formatters.command_text import sanitize_command_line
 
 _MAX_TITLE_CHARS = 120
+# Markup inside one word. Cleaning turns it into a space, which would split a secret in two.
+_MARKUP_IN_WORD_RE = re.compile(r"<!--.*?-->|(?<=[^\s=:`])`(?=[^\s=:`])")
 _PR_STATE_TEXT = {
     "open": "Open, not merged.",
     "closed": "Closed without merging.",
@@ -36,9 +40,10 @@ class UnmergedApply:
             "pr_state": self.pr_state,
             "checked_at": checked_at,
         }
-        for key, value in (("title", self.title), ("author", self.author)):
-            if value:
-                field[key] = _one_line(value)
+        if self.title:
+            field["title"] = _title_line(self.title)
+        if self.author:
+            field["author"] = _one_line(self.author)
         return field
 
 
@@ -51,12 +56,51 @@ class UnmergedApplyFinding:
     destroys: int | None
 
 
-def _one_line(text: str) -> str:
+def _clean(text: str) -> str:
     """Make GitHub text safe inside one code span: no line, marker, backtick or hidden character."""
     printable = "".join(character if character.isprintable() else " " for character in text)
     # The shared cleaner drops backticks last, which could join the halves of a marker.
-    line = sanitize_command_line(printable.replace("`", " ")).replace("\\|", "|")
+    return sanitize_command_line(printable.replace("`", " ")).replace("\\|", "|")
+
+
+def _cut(line: str) -> str:
     return line if len(line) <= _MAX_TITLE_CHARS else f"{line[:_MAX_TITLE_CHARS]}…"
+
+
+def _one_line(text: str) -> str:
+    return _cut(_clean(text))
+
+
+def _title_line(title: str) -> str:
+    """Return the title as one line. Redact before the cut, which could leave part of a secret."""
+    # Redact before cleaning can split a secret, and again after it joins a label to its value.
+    whole_words = _MARKUP_IN_WORD_RE.sub("\u200b", title).replace("`", " ")
+    return _cut(redact_text(_clean(redact_text(whole_words))))
+
+
+def _count_lines(findings: list[UnmergedApplyFinding]) -> list[str]:
+    """Say what the plans of the listed folders destroy, and that no other folder is counted."""
+    known = [(finding.folder, finding.destroys) for finding in findings if finding.destroys is not None]
+    destroys = sum(count for _, count in known)
+    unknown = len(findings) - len(known)
+    lines = []
+    if destroys:
+        if len(known) == 1:
+            count = f"The plan for `{_one_line(known[0][0])}` counts {destroys} to destroy"
+        else:
+            covered = f"{len(known)} of the {len(findings)}" if unknown else f"the {len(findings)}"
+            count = f"The plans for {covered} affected folders listed above count {destroys} to destroy in total"
+        lines.append(
+            f"{count}, replacements included. This count leaves out any folder that is not listed "
+            "in this notice. Check whether any deletion belongs to the earlier pull request."
+        )
+    if unknown:
+        folders = "folder" if unknown == 1 else "folders"
+        lines.append(
+            f"The change count is unknown for {unknown} affected {folders} listed above. "
+            "Check the plan for deletions and replacements."
+        )
+    return lines
 
 
 def unmerged_apply_warning(repo_name: str, findings: list[UnmergedApplyFinding], action: str) -> str:
@@ -88,7 +132,7 @@ def unmerged_apply_warning(repo_name: str, findings: list[UnmergedApplyFinding],
     ]
     for pr_number, group in by_pr.items():
         earlier = group[0].apply
-        title = f" `{_one_line(earlier.title)}`" if earlier.title and _one_line(earlier.title) else ""
+        title = f" `{_title_line(earlier.title)}`" if earlier.title and _title_line(earlier.title) else ""
         author = (
             f", PR author `{_one_line(earlier.author)}`"
             if earlier.author and _one_line(earlier.author)
@@ -101,16 +145,10 @@ def unmerged_apply_warning(repo_name: str, findings: list[UnmergedApplyFinding],
         for finding in group:
             applied = datetime.fromtimestamp(finding.apply.applied_at, timezone.utc)
             lines.append(f"  - `{_one_line(finding.folder)}` applied {applied:%Y-%m-%d %H:%M} UTC")
-    lines += ["", risk]
-    destroys = sum(finding.destroys or 0 for finding in findings)
-    if destroys:
-        lines.append(
-            f"The plan counts {destroys} to destroy, replacements included. "
-            "Check whether any of them came from the earlier pull request."
-        )
-    if any(finding.destroys is None for finding in findings):
-        lines.append("Some change counts are unknown. Check the plan for deletions and replacements.")
     lines += [
+        "",
+        risk,
+        *_count_lines(findings),
         "",
         f"{advice} This notice blocks nothing. The PR author is not necessarily "
         "the person who applied.",
