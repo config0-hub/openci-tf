@@ -196,6 +196,7 @@ def _parse_pull_request(
         return None
 
     pr = payload.get("pull_request", {})
+    head, base = pr.get("head") or {}, pr.get("base") or {}
     repo = payload.get("repository", {})
     return WebhookInfo(
         event_type="pull_request",
@@ -203,12 +204,12 @@ def _parse_pull_request(
         repo_name=repo.get("full_name", ""),
         pr_number=pr.get("number"),
         username=(payload.get("sender") or {}).get("login", ""),
-        commit_hash=pr.get("head", {}).get("sha"),
+        commit_hash=head.get("sha"),
         trigger_id=trigger_id,
         pr_api_url=pr.get("url"),
-        previous_commit_hash=payload.get("before"),
-        head_repo_name=(pr.get("head", {}).get("repo") or {}).get("full_name"),
-        base_repo_name=(pr.get("base", {}).get("repo") or {}).get("full_name"),
+        pr_updated_at=pr.get("updated_at"),
+        head_repo_name=(head.get("repo") or {}).get("full_name"),
+        base_repo_name=(base.get("repo") or {}).get("full_name"),
     )
 
 

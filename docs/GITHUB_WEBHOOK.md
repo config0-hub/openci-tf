@@ -7,7 +7,9 @@ the webhook secret and GitHub control token. If you use
 Webhooks write permission for this step, and its own webhook stays inactive. The endpoint is the deploy output plus
 `/webhook/<trigger-id>`. Events are restricted to PR/comment activity and webhook
 signatures are verified. Raw Terraform is fallback; the `just` recipe is
-canonical.
+canonical. The recipe prints the new webhook's id. It never prints the secret or the
+token, and it never passes them as arguments. If it reports `HTTP 422`, the repository
+usually has a webhook with that URL already.
 
 ## Project name and webhook access
 
@@ -77,10 +79,12 @@ pinned to the pushed commit. GitHub redelivering an event does not start a secon
 run. An event for a commit that is no longer the head is ignored, because the
 newer push has its own event. No command is recorded in the audit comment.
 
-If someone pushes a commit and then pushes the branch back, the first event can
-arrive late. openci-tf does not plan the commit that was removed. It posts a
-configuration error for that commit, which can replace the latest summary comment.
-Comment `tf plan <folder-or-csv>` to get a new summary.
+An event can also arrive late, after someone has pushed the branch back to an older
+commit. openci-tf ignores it when GitHub shows that the pull request changed after the
+event, so the newer results stay in place. If GitHub shows another commit without that
+proof, it may only be slow to show the push. The run then starts and checks the head
+again. If the pushed commit is still not the head, the run plans nothing and posts a
+configuration error. An event that names no commit or repository is refused with a `422`.
 
 If a folder is still being planned when the next push arrives, its lock is held.
 The new run reports that folder as already in progress and does not queue it.

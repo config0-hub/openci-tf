@@ -21,7 +21,7 @@ from src.services.orchestration import start_run
 from src.services.render import handler as render
 from src.services.resolve import validate_and_resolve as resolve
 from src.services.webhook import handler as webhook
-from tests.helpers.fake_github import HEAD_SHA, PR_NUMBER, REPO, FakeGitHub
+from tests.helpers.fake_github import HEAD_SHA, PR_NUMBER, PULL_UPDATED_AT, REPO, FakeGitHub
 from tests.helpers.fake_locks_table import FakeLocksTable
 from tests.helpers.read_outer_walk import RUN_ID, ReadRun
 
@@ -127,20 +127,22 @@ class PullRequestFlow:
 
     def pull_request(
         self, action: str, *, sender: str = "alice", sha: str = HEAD_SHA, head_repo: str = REPO,
-        before: str | None = None, **options: Any
+        changes: dict[str, Any] | None = None, **options: Any
     ) -> tuple[int, dict[str, Any]]:
+        """Deliver a PR event. ``changes`` replaces fields of its pull request."""
         return self.deliver(
             "pull_request",
             {
                 "action": action,
                 "sender": {"login": sender},
-                **({"before": before} if before else {}),
                 "pull_request": {
                     "number": PR_NUMBER,
                     "url": f"https://api.github.com/repos/{REPO}/pulls/{PR_NUMBER}",
                     "user": {"login": "alice"},
+                    "updated_at": PULL_UPDATED_AT,
                     "head": {"sha": sha, "repo": {"full_name": head_repo}},
                     "base": {"repo": {"full_name": REPO}},
+                    **(changes or {}),
                 },
             },
             **options,

@@ -137,6 +137,11 @@ def _parse_github_timestamp(value: str) -> datetime:
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
+def _is_later(value: str | None, than: str | None) -> bool:
+    """Compare two GitHub timestamps. A missing one proves nothing."""
+    return bool(value and than) and _parse_github_timestamp(str(value)) > _parse_github_timestamp(str(than))
+
+
 def _is_transient_help(body: str) -> bool:
     classification = classify_comment_body(body)
     return classification is not None and classification.kind == "transient-help"
@@ -311,10 +316,16 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         return _response(403, {"error": "Repository mismatch"})
     if info.event_type == "pull_request" and not settings.auto_plan:
         return _response(200, {"message": "Event ignored", "reason": "auto_plan_disabled"})
+    if info.event_type == "pull_request" and not all(
+        (info.pr_number, info.pr_api_url, info.commit_hash, info.head_repo_name, info.base_repo_name)
+    ):
+        # The run plans the commit that GitHub signed. Only a comment is pinned to the live head.
+        return _response(422, {"error": "Missing pull request head"})
     pr_state: str | None = None
     pr_merged: bool | None = None
     pr_unreadable = False
     live_head: str | None = None
+    live_updated_at: str | None = None
     try:
         token = get_github_token(settings.ssm_openci_tf_github_token)
         if info.pr_api_url:
@@ -324,6 +335,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             raw_merged = pr.get("merged")
             pr_merged = raw_merged if isinstance(raw_merged, bool) else None
             live_head = (pr.get("head") or {}).get("sha")
+            live_updated_at = pr.get("updated_at")
             if not info.commit_hash or not info.head_repo_name:
                 info.commit_hash = pr.get("head", {}).get("sha")
                 info.head_repo_name = pr.get("head", {}).get("repo", {}).get("full_name")
@@ -372,10 +384,10 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if info.event_type == "pull_request":
         if pr_state != "open" or pr_merged is not False:
             return _response(200, {"message": "Event ignored", "reason": "pull_request_not_open"})
-        if live_head not in {info.commit_hash, info.previous_commit_hash}:
-            # A newer push has its own delivery. Planning this head would only post a failure.
-            # The replaced head means GitHub has not caught up: no other delivery will come,
-            # so the run starts and the resolver checks the head again.
+        if live_head != info.commit_hash and _is_later(live_updated_at, info.pr_updated_at):
+            # The head moved after this event, and that push has its own delivery. Without
+            # proof that the read is newer, GitHub may not have caught up and no other
+            # delivery will come, so the run starts and the resolver checks the head again.
             return _response(200, {"message": "Event ignored", "reason": "pull_request_head_changed"})
         return _start_auto_plan(info, delivery_id)
     if info.pr_number:

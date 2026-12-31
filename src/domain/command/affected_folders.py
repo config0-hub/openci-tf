@@ -4,6 +4,8 @@
 
 from __future__ import annotations
 
+import unicodedata
+
 from src.core.errors import ConfigResolutionError
 
 MAX_PR_CHANGED_FILES = 2000
@@ -37,7 +39,8 @@ def changed_paths(files: list[dict]) -> list[str]:
                 paths.append(previous)
         if filepath:
             paths.append(filepath)
-    return paths
+    # Discovery keys folders by their NFC name. GitHub reports the committed bytes.
+    return [unicodedata.normalize("NFC", path) for path in paths]
 
 
 def changed_directories(paths: list[str], *, include_root: bool = False) -> list[str]:

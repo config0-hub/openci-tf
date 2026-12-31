@@ -90,6 +90,18 @@ def test_resolve_affected_folders_returns_empty_when_nothing_matches():
     assert resolve_affected_folders(changed_files, configured) == []
 
 
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"filename": "infra/cafe\u0301/main.tf", "status": "modified"},
+        {"filename": "docs/main.tf", "status": "renamed", "previous_filename": "infra/cafe\u0301/main.tf"},
+    ],
+)
+def test_resolve_affected_folders_matches_the_canonical_folder_key(changed):
+    # Discovery stores NFC keys. Git and GitHub keep the bytes that were committed.
+    assert resolve_affected_folders([changed], ["infra", "infra/caf\u00e9"]) == ["infra/caf\u00e9"]
+
+
 def test_changed_files_limit_fails_loud():
     with pytest.raises(ConfigResolutionError, match=str(MAX_PR_CHANGED_FILES)):
         enforce_changed_files_limit(

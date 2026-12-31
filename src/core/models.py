@@ -186,7 +186,7 @@ class WebhookInfo:
     base_repo_name: str | None = None
     delivery_id: str | None = None
     comment_id: int | None = None
-    previous_commit_hash: str | None = None  # The head that a push replaced
+    pr_updated_at: str | None = None  # When the event's view of the PR was current
 
 
 # ---------------------------------------------------------------------------
