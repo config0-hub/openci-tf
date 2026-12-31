@@ -372,8 +372,10 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if info.event_type == "pull_request":
         if pr_state != "open" or pr_merged is not False:
             return _response(200, {"message": "Event ignored", "reason": "pull_request_not_open"})
-        if live_head != info.commit_hash:
+        if live_head not in {info.commit_hash, info.previous_commit_hash}:
             # A newer push has its own delivery. Planning this head would only post a failure.
+            # The replaced head means GitHub has not caught up: no other delivery will come,
+            # so the run starts and the resolver checks the head again.
             return _response(200, {"message": "Event ignored", "reason": "pull_request_head_changed"})
         return _start_auto_plan(info, delivery_id)
     if info.pr_number:

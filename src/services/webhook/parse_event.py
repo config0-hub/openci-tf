@@ -206,6 +206,7 @@ def _parse_pull_request(
         commit_hash=pr.get("head", {}).get("sha"),
         trigger_id=trigger_id,
         pr_api_url=pr.get("url"),
+        previous_commit_hash=payload.get("before"),
         head_repo_name=(pr.get("head", {}).get("repo") or {}).get("full_name"),
         base_repo_name=(pr.get("base", {}).get("repo") or {}).get("full_name"),
     )

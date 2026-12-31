@@ -151,7 +151,28 @@ def test_an_outdated_event_is_ignored_without_a_comment(
     assert flow.github.comments == {}
 
 
-def test_unreadable_pull_request_is_a_retryable_failure(flow: PullRequestFlow) -> None:
+def test_a_push_is_planned_when_github_still_shows_the_replaced_head(
+    flow: PullRequestFlow, definition: dict[str, Any]
+) -> None:
+    old = "b" * 40
+    flow.github.pull["head"] = {"sha": old}
+
+    assert flow.pull_request("synchronize", before=old)[1]["message"] == "Accepted"
+
+    assert flow.executions[0]["webhook_info"]["commit_hash"] == HEAD_SHA
+    flow.github.pull["head"] = {"sha": HEAD_SHA}
+    assert flow.run_execution(definition) == "Done"
+    assert flow.planned_folders() == [["infra/b", "infra/e"]]
+
+
+def test_a_push_replaced_by_a_newer_one_is_ignored(flow: PullRequestFlow) -> None:
+    flow.github.pull["head"] = {"sha": "c" * 40}
+
+    assert flow.pull_request("synchronize", before="b" * 40)[1]["reason"] == "pull_request_head_changed"
+    assert flow.executions == []
+
+
+def test_unreadable_pull_request_reports_a_failed_delivery(flow: PullRequestFlow) -> None:
     flow.github.logins.clear()
 
     assert flow.pull_request("opened")[0] == 502

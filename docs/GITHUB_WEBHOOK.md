@@ -79,7 +79,17 @@ newer push has its own event. No command is recorded in the audit comment.
 
 If a folder is still being planned when the next push arrives, its lock is held.
 The new run reports that folder as already in progress and does not queue it.
-Comment `tf plan <folder>` when the first run ends.
+Comment `tf plan <folder>` when the first run ends. A pipeline command that shares
+a folder with a running automatic plan is refused for the same reason.
+
+A push by a bot such as Dependabot or another App is planned only if GitHub reports
+write permission for that bot. Otherwise the delivery gets a `403` and the pull
+request gets no comment. GitHub does not resend a delivery that failed with a `502`.
+In both cases a collaborator can comment `tf plan <folder>`, or redeliver a failed
+event from the webhook's settings page.
+
+An automatic plan is an ordinary saved plan. `tf apply <folder>` can use it under the
+same [gates and confirmation](APPLY.md).
 
 ### Turn automatic plans on or off
 

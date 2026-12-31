@@ -126,13 +126,15 @@ class PullRequestFlow:
         return response["statusCode"], json.loads(response["body"])
 
     def pull_request(
-        self, action: str, *, sender: str = "alice", sha: str = HEAD_SHA, head_repo: str = REPO, **options: Any
+        self, action: str, *, sender: str = "alice", sha: str = HEAD_SHA, head_repo: str = REPO,
+        before: str | None = None, **options: Any
     ) -> tuple[int, dict[str, Any]]:
         return self.deliver(
             "pull_request",
             {
                 "action": action,
                 "sender": {"login": sender},
+                **({"before": before} if before else {}),
                 "pull_request": {
                     "number": PR_NUMBER,
                     "url": f"https://api.github.com/repos/{REPO}/pulls/{PR_NUMBER}",
