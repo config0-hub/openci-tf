@@ -127,7 +127,7 @@ kept="$(aws dynamodb get-item \
     --arg review "${REQUIRE_APPROVAL:-false}" \
     --arg auto_plan "${AUTO_PLAN:-}" '
     ([inputs] | first // {} | .Item // {}) as $row
-    | (($row.repo_name.S // "") | ascii_downcase) == ($repo | ascii_downcase) as $same
+    | ((($row.repo_name.S // "") | ascii_downcase) == ($repo | ascii_downcase)) as $same
     | {
         require_approval: ($review == "true" or ($same and $row.require_approval.BOOL == true)),
         auto_plan: (if $auto_plan != "" then $auto_plan == "on"
