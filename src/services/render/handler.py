@@ -49,6 +49,7 @@ from src.platform.github.command_comment_cleanup import (
     delete_acknowledged_command_comment,
     delete_acknowledged_command_comments,
     delete_stale_confirm_token_comments,
+    own_comment_id,
 )
 from src.domain.github.comment_object_id import (
     body_is_confirm_intent_comment,
@@ -826,9 +827,7 @@ def _cleanup_terminal_mutation_comments_once(
         event.get("requested_comment_id")
         if isinstance(event.get("requested_comment_id"), int)
         else None,
-        event.get("intent_comment_id")
-        if isinstance(event.get("intent_comment_id"), int)
-        else None,
+        own_comment_id(client, repo, event.get("intent_comment_id")),
     ]
     delete_acknowledged_command_comments(client, repo, explicit_ids)
     stale_token = _confirm_token_from_event(event)

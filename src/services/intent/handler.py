@@ -38,6 +38,7 @@ from src.platform.github.command_comment_cleanup import (
     delete_acknowledged_command_comment,
     delete_acknowledged_command_comments,
     delete_stale_confirm_token_comments,
+    own_comment_id,
 )
 from src.services.intent.confirm import confirm_intent
 from src.services.intent.create import IntentCreationError, create_intent
@@ -536,7 +537,10 @@ def confirm_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 )
                 if record_matches_current_request and record is not None:
                     related_ids.extend(
-                        [record.intent_comment_id, record.requested_comment_id]
+                        [
+                            own_comment_id(pull_request.client, repo_name, record.intent_comment_id),
+                            record.requested_comment_id,
+                        ]
                     )
                 _delete_comments_after_replacement(pull_request, related_ids)
                 if record is None or record_matches_current_request:

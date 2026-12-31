@@ -235,6 +235,13 @@ def test_render_replays_winning_checks_before_plan_text(monkeypatch, focused):
         render.handler(event, None)
 
 
+class _OwnComments:
+    """A client whose token wrote every stored bot comment."""
+
+    def owns_comment(self, _repo, _comment_id):
+        return True
+
+
 def test_generated_marker_cleanup_deletes_only_bot_comments():
     marker_deleted: list[int] = []
     marker = format_comment_object_marker("org/repo", 7, "plan", "infra/a")
@@ -324,7 +331,7 @@ def test_terminal_apply_recovers_metadata_and_deletes_request_intent_and_confirm
     deleted_batches: list[list[int | None]] = []
     swept_tokens: list[str | None] = []
 
-    class Client:
+    class Client(_OwnComments):
         def delete_comment(self, *_args):
             return None
 
@@ -525,7 +532,7 @@ def test_terminal_mutation_cleanup_retries_then_raises(monkeypatch):
     monkeypatch.setattr(render.time, "sleep", lambda _seconds: None)
     attempts = 0
 
-    class Client:
+    class Client(_OwnComments):
         pass
 
     def fail_cleanup_once(_client, _repo, _ids):
@@ -571,7 +578,7 @@ def test_pipeline_failure_deletes_mutation_command_comments_and_sweeps_token(mon
     deleted_batches: list[list[int | None]] = []
     swept: list[tuple[str, set[int]]] = []
 
-    class Client:
+    class Client(_OwnComments):
         pass
 
     monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
@@ -638,7 +645,7 @@ def test_render_pr_list_text_prefix_failure_fallback_posts_and_cleans_mutation_c
     monkeypatch.setattr(render, "_delete_and_repost", lambda *_args, **_kwargs: 1)
     monkeypatch.setattr(render, "_delete_generated_comment", lambda *_, **__: None)
 
-    class Client:
+    class Client(_OwnComments):
         pass
 
     monkeypatch.setattr(render, "GitHubClient", lambda _: Client())

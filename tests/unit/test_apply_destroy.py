@@ -2469,9 +2469,14 @@ def test_confirm_handler_unreadable_pr_ignores_without_consuming_token(monkeypat
     ]
 
 
+@pytest.mark.parametrize(("owned", "deleted"), [(True, [55, 11, 10]), (False, [55, None, 10])])
 def test_confirm_handler_failure_deletes_confirmation_intent_and_requested_comments(
-    monkeypatch,
+    monkeypatch, owned, deleted,
 ):
+    monkeypatch.setattr(
+        "src.services.intent.handler._PullRequest.client",
+        SimpleNamespace(owns_comment=lambda _repo, comment_id: owned and comment_id == 11),
+    )
     monkeypatch.setattr(
         "src.services.intent.handler._current_pr_head_sha",
         lambda *_args, **_kwargs: "a" * 40,
@@ -2530,7 +2535,7 @@ def test_confirm_handler_failure_deletes_confirmation_intent_and_requested_comme
 
     assert result["intent_failed"] is True
     assert result["confirm_token"] is None
-    assert deleted_batches == [[55, 11, 10]]
+    assert deleted_batches == [deleted]
     assert stale_tokens == ["abc123"]
 
 

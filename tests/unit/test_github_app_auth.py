@@ -19,6 +19,7 @@ from src.platform.aws import ssm
 from src.platform.git.clone import _git_auth_env
 from src.platform.github import app_auth, capability_verifier
 from src.platform.github.client import GitHubClient
+from src.services.render import handler as render
 from src.services.render.comments import _upsert_managed_comment
 from src.services.run_folder import prepare_and_submit
 from tests.helpers.asl_reachability import render_read_outer_definition
@@ -359,6 +360,23 @@ def test_the_app_starts_its_own_pipeline_comment_after_a_token_switch(github: Fa
     assert github.comments[personal] == before
     assert github.comments[own]["user"]["login"] == FakeGitHubApp.LOGIN
     assert not any(method in {"PATCH", "DELETE"} for method, _, _ in github.calls)
+
+
+@pytest.mark.parametrize("author", ["pat-owner", FakeGitHubApp.LOGIN])
+def test_only_the_author_removes_a_finished_confirmation_prompt(github: FakeGitHubApp, author: str) -> None:
+    command, confirmation = (github.add_comment("alice", text) for text in ("tf apply infra/a", "tf apply confirm x"))
+    prompt = github.add_comment(author, "Confirm with a token")
+    event = {
+        "action": "apply",
+        "requested_comment_id": command,
+        "intent_comment_id": prompt,
+        "webhook_info": {"comment_id": confirmation},
+    }
+
+    client = GitHubClient(app_auth.resolve_github_token(github.credential))
+    render._cleanup_terminal_mutation_comments(client, REPO, PR_NUMBER, event)
+
+    assert set(github.comments) == ({prompt} if author == "pat-owner" else set())
 
 
 def test_installation_tokens_are_redacted_whole(github: FakeGitHubApp) -> None:
