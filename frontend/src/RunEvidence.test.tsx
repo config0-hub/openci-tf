@@ -221,6 +221,27 @@ describe("unmerged apply warning", () => {
     expect(html).not.toContain("The plan counts");
   });
 
+  it.each([
+    ["plan", false], ["report", false], ["drift", false], ["plan_destroy", true], ["destroy", true],
+  ])("gives advice that fits a %s run", (action, destroys) => {
+    const html = detail({
+      run_id: "run", repo_name: "org/repo", trigger_id: "prod", action: action as RunRecord["action"],
+      commit_hash: "a".repeat(40), status: "succeeded", created_at: 1, updated_at: 2, expire_ttl: 300,
+    }, [warned()]);
+    for (const advice of [
+      "If confirmed, a destroy can remove resources from the earlier pull request, even after that pull request is merged.",
+      "Review the planned deletions. Do not confirm the destroy if those resources should stay.",
+    ]) expect(html.includes(advice)).toBe(destroys);
+    for (const advice of [
+      "If this branch lacks those changes, this plan can remove or revert them.",
+      "If its changes should stay, merge them, update this branch and plan again.",
+    ]) expect(html.includes(advice)).toBe(!destroys);
+    expect(html).toContain('href="https://github.com/org/repo/pull/12"');
+    expect(html).toContain("PR author sample-author");
+    expect(html).toContain("open and not merged when this run finished");
+    expect(html).toContain("2 to destroy, replacements included");
+  });
+
   it("stays on the affected folder and is absent without the field", () => {
     const other = { ...folder, folder: "infra/b", folder_id: "aW5mcmEvYg", status: "succeeded" };
     const headline = "Another pull request applied to this Terraform state";

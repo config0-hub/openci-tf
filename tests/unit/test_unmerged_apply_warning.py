@@ -338,6 +338,61 @@ def test_destroy_prompt_warns(world: _World) -> None:
     assert find_confirm_intent_marker(prompt) == {"action": "destroy", "token": _TOKEN}
 
 
+_BRANCH_ADVICE = (
+    "If this branch lacks those changes, this plan can remove or revert them.",
+    "If its changes should stay, merge them, update this branch and plan again.",
+)
+_DESTROY_ADVICE = (
+    "If confirmed, a destroy can remove resources from the earlier pull request, "
+    "even after that pull request is merged.",
+    "Review the planned deletions. Do not confirm the destroy if those resources should stay.",
+)
+
+
+def _posted_notice(world: _World, surface: str, *, destroy: bool) -> str:
+    """Return the text of one posted comment, without quote marks and line breaks."""
+    if surface == "prompt":
+        body = world.intent(action="destroy" if destroy else "apply")
+    else:
+        pipeline: dict[str, Any] = (
+            {"folders": ("infra/a", "infra/b"), "pipeline_plan_focus": True,
+             "steps": [["infra/a"], ["infra/b"]]}
+            if surface == "pipeline"
+            else {}
+        )
+        body = world.plan(action="plan_destroy" if destroy else "plan", **pipeline)
+    assert len(world.posted) == 1 and body.count(_HEADLINE) == 1
+    return " ".join(body.replace("\n>", "\n").split())
+
+
+@pytest.mark.parametrize("state", ["open", "closed", "unknown"])
+@pytest.mark.parametrize("surface", ["folder", "pipeline", "prompt"])
+def test_destroy_advice_does_not_rely_on_a_merge(world: _World, surface: str, state: str) -> None:
+    world.mutate("apply-12", 12)
+    world.pull(12, state=state, merged=None if state == "unknown" else False)
+    notice = _posted_notice(world, surface, destroy=True)
+    for advice in _DESTROY_ADVICE:
+        assert advice in notice
+    for advice in _BRANCH_ADVICE:
+        assert advice not in notice
+    assert "[PR #12](https://github.com/org/repo/pull/12) `Add job queue`, PR author `sample-author`" in notice
+    assert {
+        "open": "Open, not merged.", "closed": "Closed without merging.",
+        "unknown": "Merge status could not be checked",
+    }[state] in notice
+    assert "This notice blocks nothing." in notice
+
+
+@pytest.mark.parametrize("surface", ["folder", "pipeline", "prompt"])
+def test_plan_and_apply_keep_the_branch_advice(world: _World, surface: str) -> None:
+    world.mutate("apply-12", 12)
+    notice = _posted_notice(world, surface, destroy=False)
+    for advice in _BRANCH_ADVICE:
+        assert advice in notice
+    for advice in _DESTROY_ADVICE:
+        assert advice not in notice
+
+
 def test_pipeline_preview_warns_once_for_all_steps(world: _World) -> None:
     world.mutate("apply-12a", 12, folder="infra/a")
     world.mutate("apply-12b", 12, folder="infra/b")
@@ -638,8 +693,8 @@ def test_oversized_comments_keep_warning_token_and_json(world: _World) -> None:
 
 def test_no_change_and_unknown_counts_are_worded_as_such() -> None:
     earlier = UnmergedApply(12, 0, "open")
-    clean = unmerged_apply_warning("org/repo", [UnmergedApplyFinding("infra/a", earlier, 0)])
+    clean = unmerged_apply_warning("org/repo", [UnmergedApplyFinding("infra/a", earlier, 0)], "plan")
     assert "to destroy" not in clean and "unknown" not in clean and "author `" not in clean
-    unknown = unmerged_apply_warning("org/repo", [UnmergedApplyFinding("infra/a", earlier, None)])
+    unknown = unmerged_apply_warning("org/repo", [UnmergedApplyFinding("infra/a", earlier, None)], "plan")
     assert "change counts are unknown" in unknown
-    assert unmerged_apply_warning("org/repo", []) == ""
+    assert unmerged_apply_warning("org/repo", [], "plan") == ""

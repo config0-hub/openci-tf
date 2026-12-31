@@ -1161,7 +1161,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                         folder, earlier, plan_destroy_count(_human_plan_text(action, artifacts))
                     )
                     unmerged_findings.append(finding)
-                    warning = unmerged_apply_warning(repo, [finding])
+                    warning = unmerged_apply_warning(repo, [finding], action)
             if not pipeline_plan_focus and not pipeline_mutation:
                 source_plan_run_id = (
                     _source_plan_run_id(outcome)
@@ -1245,7 +1245,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             action=action,
             steps=steps,
         )
-        preview_warning = unmerged_apply_warning(repo, unmerged_findings)
+        preview_warning = unmerged_apply_warning(repo, unmerged_findings, action)
         if preview_warning:
             preview_body = f"{preview_warning}\n\n{preview_body}"
         _delete_and_repost(

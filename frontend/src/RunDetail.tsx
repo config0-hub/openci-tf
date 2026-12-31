@@ -70,6 +70,7 @@ function UnmergedApplyWarning({ run, folder }: { run: RunRecord; folder: FolderR
   const url = pullRequestUrl(run.repo_name, earlier.pr_number);
   const name = "PR #" + earlier.pr_number;
   const destroys = folder.plan_counts?.destroy;
+  const isDestroy = ["plan_destroy", "destroy"].includes(run.action);
   return (
     <div className="banner warn" role="note">
       <div>
@@ -81,11 +82,16 @@ function UnmergedApplyWarning({ run, folder }: { run: RunRecord; folder: FolderR
           {" · applied " + dateTime.format(earlier.applied_at * 1_000) + " UTC"}
         </p>
         <p>
-          {earlierState[earlier.pr_state]} If this branch lacks those changes, this plan can remove or revert them.
+          {earlierState[earlier.pr_state]}{" "}
+          {isDestroy
+            ? "If confirmed, a destroy can remove resources from the earlier pull request, even after that pull request is merged."
+            : "If this branch lacks those changes, this plan can remove or revert them."}
           {destroys ? ` The plan counts ${destroys} to destroy, replacements included.` : ""}
         </p>
         <p>
-          Review the earlier pull request. If its changes should stay, merge them, update this branch and plan again.
+          {isDestroy
+            ? "Review the planned deletions. Do not confirm the destroy if those resources should stay."
+            : "Review the earlier pull request. If its changes should stay, merge them, update this branch and plan again."}{" "}
           The PR author is not necessarily the person who applied.
         </p>
       </div>

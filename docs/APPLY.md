@@ -106,8 +106,13 @@ applied. OpenCI TF warns about it in three places:
 
 The warning links the earlier pull request with its title, author, and apply
 date. The author opened the pull request and is not necessarily the person who
-applied. Review it, merge the changes that should stay, update the branch, and
-plan again. The warning blocks nothing and changes no plan, lock, or approval.
+applied. The warning blocks nothing and changes no plan, lock, or approval.
+
+For an ordinary plan or apply, review the earlier pull request, merge the changes
+that should stay, update the branch, and plan again. For a destroy, merging or
+updating the branch does not protect those resources. A confirmed destroy can
+remove them even after the earlier pull request is merged. Review the planned
+deletions and do not confirm the destroy if the resources should stay.
 
 Each successful folder apply or destroy replaces one registry row for its state.
 A state is the trigger, repository, and resolved S3 state location, so two
@@ -125,7 +130,8 @@ Limits:
   partway can have changed resources and gives no warning.
 - The branch contents are not compared. A branch that already contains the
   earlier changes still gets the warning until that pull request merges. After
-  the merge the warning stops, even for a branch that was not updated.
+  the merge the warning stops, even for a branch that was not updated and for a
+  destroy that can still remove those resources.
 - Merged means that GitHub reports the pull request as merged, into any base
   branch. Its changes may not be on the default branch.
 - Runs started through the API without a pull request get no warning.

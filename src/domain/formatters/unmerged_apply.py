@@ -59,10 +59,23 @@ def _one_line(text: str) -> str:
     return line if len(line) <= _MAX_TITLE_CHARS else f"{line[:_MAX_TITLE_CHARS]}…"
 
 
-def unmerged_apply_warning(repo_name: str, findings: list[UnmergedApplyFinding]) -> str:
+def unmerged_apply_warning(repo_name: str, findings: list[UnmergedApplyFinding], action: str) -> str:
     """Return one Markdown alert for the affected folders, or an empty string."""
     if not findings:
         return ""
+    if action in {"destroy", "plan_destroy"}:
+        # Merging protects nothing here: a destroy plan removes what the state holds.
+        risk = (
+            "If confirmed, a destroy can remove resources from the earlier pull request, "
+            "even after that pull request is merged."
+        )
+        advice = "Review the planned deletions. Do not confirm the destroy if those resources should stay."
+    else:
+        risk = "If this branch lacks those changes, this plan can remove or revert them."
+        advice = (
+            "Review the earlier pull request. If its changes should stay, merge them, update this "
+            "branch and plan again."
+        )
     by_pr: dict[int, list[UnmergedApplyFinding]] = {}
     for finding in findings:
         by_pr.setdefault(finding.apply.pr_number, []).append(finding)
@@ -88,7 +101,7 @@ def unmerged_apply_warning(repo_name: str, findings: list[UnmergedApplyFinding])
         for finding in group:
             applied = datetime.fromtimestamp(finding.apply.applied_at, timezone.utc)
             lines.append(f"  - `{_one_line(finding.folder)}` applied {applied:%Y-%m-%d %H:%M} UTC")
-    lines += ["", "If this branch lacks those changes, this plan can remove or revert them."]
+    lines += ["", risk]
     destroys = sum(finding.destroys or 0 for finding in findings)
     if destroys:
         lines.append(
@@ -99,8 +112,7 @@ def unmerged_apply_warning(repo_name: str, findings: list[UnmergedApplyFinding])
         lines.append("Some change counts are unknown. Check the plan for deletions and replacements.")
     lines += [
         "",
-        "Review the earlier pull request. If its changes should stay, merge them, update this "
-        "branch and plan again. This notice blocks nothing. The PR author is not necessarily "
+        f"{advice} This notice blocks nothing. The PR author is not necessarily "
         "the person who applied.",
     ]
     return "\n".join(f"> {line}".rstrip() for line in lines)

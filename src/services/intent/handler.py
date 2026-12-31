@@ -447,7 +447,7 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         if earlier is not None:
             findings.append(UnmergedApplyFinding(pin.folder, earlier, plan_destroy_count(output)))
     body = intent_success_comment(
-        intent, plan_summaries=summaries, warning=unmerged_apply_warning(repo_name, findings)
+        intent, plan_summaries=summaries, warning=unmerged_apply_warning(repo_name, findings, action)
     )
     body = _with_intent_command_context(
         {**webhook, "commit_hash": record["commit_hash"]},
