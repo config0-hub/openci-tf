@@ -31,7 +31,10 @@ from ._shared import (
     is_expired,
 )
 
-_PLAN_SUMMARY_FIELDS = ("plan_counts", "resource_changes", "resource_changes_truncated")
+# Read from verified output. Each can be absent, and absent means unknown.
+_EVIDENCE_FIELDS = (
+    "plan_counts", "resource_changes", "resource_changes_truncated", "apply_result", "failure_details",
+)
 
 
 def put_folder_submission(
@@ -170,6 +173,7 @@ def put_folder_attempt(
     step_index: int = 1,
     checks: list[dict[str, str]] | None = None,
     plan_summary: dict[str, Any] | None = None,
+    outcome_evidence: dict[str, Any] | None = None,
 ) -> None:
     if drift_detected is not None and type(drift_detected) is not bool:
         raise ValueError("drift_detected must be a boolean")
@@ -245,13 +249,14 @@ def put_folder_attempt(
         summary_values[":outcome"] = {"error": bounded["error"]}
     else:
         summary_removals.append("#outcome")
-    for key in _PLAN_SUMMARY_FIELDS:
-        if plan_summary and key in plan_summary:
-            item[key] = plan_summary[key]
+    evidence = {**(plan_summary or {}), **(outcome_evidence or {})}
+    for key in _EVIDENCE_FIELDS:
+        if key in evidence:
+            item[key] = evidence[key]
             summary_expression += f", {key} = :{key}"
-            summary_values[f":{key}"] = plan_summary[key]
+            summary_values[f":{key}"] = evidence[key]
         else:
-            # A newer attempt must not inherit the previous attempt's plan.
+            # A newer attempt must not inherit the previous attempt's evidence.
             summary_removals.append(key)
     if summary_removals:
         summary_expression += " REMOVE " + ", ".join(summary_removals)
@@ -318,7 +323,7 @@ def put_folder_attempt(
             if key == "status" and terminal_rank(str(existing.get("status") or "")) == rank:
                 continue
             # Rows written before these fields existed can still be replayed.
-            if key in {"step_index", *_PLAN_SUMMARY_FIELDS} and existing.get(key) is None:
+            if key in {"step_index", *_EVIDENCE_FIELDS} and existing.get(key) is None:
                 continue
             if existing.get(key) != value:
                 raise ValueError(f"attempt item replay mismatch on {key}")

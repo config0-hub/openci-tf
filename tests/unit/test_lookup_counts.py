@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,7 @@ import requests
 from botocore.exceptions import ClientError
 
 from src.core.errors import ConfigResolutionError
+from src.domain.command.grammar import command_for, parse_command
 from src.domain.engine.artifact_limits import MAX_BINARY_PLAN_BYTES, MAX_PLAN_METADATA_BYTES
 from src.domain.engine.artifact_paths import (
     build_folder_artifact_keys_for_run,
@@ -370,10 +372,10 @@ def world(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> _World:
 
 
 def _apply_intent(
-    folders: list[str], *, pipeline: str | None = None, step: int | None = None
+    folders: list[str], *, pipeline: str | None = None, step: int | None = None, action: str = "apply"
 ) -> tuple[Any, dict[str, Any] | None]:
     return create.create_intent(
-        action="apply",
+        action=action,
         folders=folders,
         trigger_id="trigger-1",
         pr_number=_PR,
@@ -542,7 +544,7 @@ def test_next_apply_after_a_replan_in_which_one_folder_failed(world: _World) -> 
     failure, record = _apply_intent(["infra/a"])
 
     assert record is None
-    assert (failure.folder, failure.message) == ("infra/a", "no fresh plan — run tf plan first")
+    assert (failure.folder, failure.message) == ("infra/a", "no fresh plan — run tf plan infra/a first")
 
     world.checkpoints = [
         {
@@ -801,3 +803,50 @@ def test_size_mismatch_and_oversize_give_no_plan(
     assert _newest_plan() == PlanLookupResult(match=None)
     # The pointer route refuses the plan. The scan then reads the run again.
     assert world.run_reads == [_PLAN_RUN, _PLAN_RUN]
+
+
+@pytest.mark.parametrize("stale", [False, True])
+@pytest.mark.parametrize("folders", [["infra/a"], ["infra/a", "infra/b"]])
+def test_the_plan_command_of_a_refusal_is_accepted_and_covers_the_request(
+    world: _World, folders: list[str], stale: bool
+) -> None:
+    """All folders of one apply need the same plan run, so the command names them all."""
+    if stale:
+        world.add_plan(_FOLDERS)
+        world.add_run(_run_row(_PLAN_CREATED_AT + 600, 0xC, "apply"), ["infra/a"])
+    failure, record = _apply_intent(folders)
+    assert record is None and failure.message.startswith("stale plan" if stale else "no fresh plan")
+    command = re.search(r"run (tf .+?)(?: first)?$", failure.message)
+    assert command is not None
+    assert parse_command(command[1]).folders == folders
+
+
+@pytest.mark.parametrize("stale", [False, True])
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+@pytest.mark.parametrize("folder", ["infra/a", "ALL", "pipelines", "--destroy", "--Destroy"])
+def test_a_refusal_names_only_a_plan_command_that_plans_this_folder(
+    world: _World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str, action: str, stale: bool
+) -> None:
+    """Every folder here can be requested with a command, and ``--destroy`` has no plan command for its apply."""
+    assert command_for(action, folders=[folder]) is not None
+    (tmp_path / folder / ".openci_tf").mkdir(parents=True, exist_ok=True)
+    (tmp_path / folder / ".openci_tf/config.yaml").write_text(
+        f"account_alias: {_ALIAS}\n{action}:\n  allow: true\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        "src.domain.intent.gates.find_newest_fresh_plan_run", lambda **_: PlanLookupResult(match=None, stale=stale)
+    )
+
+    failure, record = _apply_intent([folder], action=action)
+
+    assert record is None and failure.folder == folder
+    start = "stale plan — " if stale else "no fresh plan — "
+    if (action, folder) == ("apply", "--destroy"):
+        assert failure.message == (
+            f"{start}plan it through a pipeline that lists only this folder, because no direct command can name `--destroy`"
+        )
+        return
+    command = re.fullmatch(f"{start}re-run (tf .+)" if stale else f"{start}run (tf .+) first", failure.message)
+    assert command is not None
+    parsed = parse_command(command[1])
+    assert (parsed.effective_action, parsed.folders) == ("plan_destroy" if action == "destroy" else "plan", [folder])

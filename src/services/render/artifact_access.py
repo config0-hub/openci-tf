@@ -4,15 +4,22 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
-from src.domain.engine.artifact_limits import MAX_ARTIFACT_BYTES
+from botocore.exceptions import BotoCoreError, ClientError
+
+from src.core.logging import get_logger
+from src.domain.engine.artifact_limits import MAX_ARTIFACT_BYTES, MAX_MANIFEST_BYTES
 from src.domain.engine.artifact_paths import (
+    MANIFEST_KEY_SUFFIX,
     folder_artifact_prefix_for_run,
     report_all_pointer_key,
 )
+from src.domain.engine.manifest import validate_manifest_binding, validate_manifest_schema
 from src.domain.engine.outer_execution_id import validate_outer_run_id
 from src.domain.engine.plan_artifacts import (
     MAX_PLAN_METADATA_BYTES,
@@ -21,7 +28,9 @@ from src.domain.engine.plan_artifacts import (
 )
 from src.domain.engine.pointer_publish import publish_execution_pointer
 from src.domain.engine.artifact_paths import pointer_type_for_action
-from src.platform.aws.s3 import get_bounded_json, get_object_bytes
+from src.platform.aws.s3 import ObjectTooLargeError, get_bounded_json, get_object_bytes
+
+logger = get_logger(__name__)
 
 
 def _s3_bucket_key(uri: str) -> tuple[str, str]:
@@ -167,6 +176,67 @@ def _publish_report_all_pointer(
     )
 
 
+def _verified_manifest(
+    record: dict[str, Any],
+    *,
+    repo_name: str,
+    run_id: str,
+    folder: str,
+    action: str,
+    pr_number: int | None,
+    commit_hash: str,
+) -> dict[str, Any] | None:
+    """Return the manifest that this outcome or registry row recorded, or None.
+
+    Without it nothing proves which texts belong to the run, so none of them may be shown.
+    """
+    digest, execution_id = record.get("manifest_sha256"), record.get("execution_id")
+    if not isinstance(digest, str) or not digest or not isinstance(execution_id, str):
+        return None
+    scoped_pr, pointer_type = _scoped_pr_context(run_id, pr_number, action)
+    prefix = _artifact_list_prefix(
+        repo_name=repo_name, run_id=run_id, folder=folder, action=action, pr_number=pr_number
+    )
+    try:
+        manifest = get_bounded_json(os.environ["TMP_BUCKET_NAME"], f"{prefix}{MANIFEST_KEY_SUFFIX}", MAX_MANIFEST_BYTES)
+        if manifest is None:
+            raise ValueError("manifest missing")
+        if manifest.get("pr_number") != scoped_pr or manifest.get("pointer_type") != pointer_type:
+            raise ValueError("manifest pull request mismatch")
+        validate_manifest_schema(manifest, execution_id=execution_id, pr_number=scoped_pr, pointer_type=pointer_type)
+        validate_manifest_binding(
+            manifest,
+            run_id=run_id,
+            repo_name=repo_name,
+            commit_hash=commit_hash,
+            account_id=str(record.get("account_id") or ""),
+            folder=folder,
+            action=action,
+            attempt=int(record.get("attempt") or 0),
+        )
+        if manifest["manifest_sha256"] != digest:
+            raise ValueError("manifest is not the recorded one")
+    except (ValueError, TypeError, RecursionError) as error:
+        logger.warning("run files not shown: %s", type(error).__name__, extra={"run_id": run_id, "folder": folder})
+        return None
+    return manifest
+
+
+def _unexpired_checksums(manifest: dict[str, Any] | None, prefix: str) -> dict[str, str]:
+    """Return the SHA-256 of each file under ``prefix`` that the manifest lists and that is not expired."""
+    location = f"s3://{os.environ['TMP_BUCKET_NAME']}/{prefix}"
+    now = datetime.now(timezone.utc)
+    return {
+        entry["s3_uri"].removeprefix(location): entry["checksum"]
+        for entry in (manifest or {}).get("entries", [])
+        if entry["s3_uri"].startswith(location) and datetime.fromisoformat(entry["expires_at"]) > now
+    }
+
+
+def _source_plan_not_read(run_id: str, error: Exception) -> None:
+    logger.warning("source plan not read: %s", type(error).__name__, extra={"run_id": run_id})
+
+
 def _fetch_source_plan_text(
     *,
     repo_name: str,
@@ -174,30 +244,41 @@ def _fetch_source_plan_text(
     action: str,
     source_run_id: str,
     pr_number: int | None,
-) -> str | None:
-    plan_key = "destroy.plan.out" if action == "destroy" else "tf/plan.out"
-    pointer_type = "destroy" if action == "destroy" else "plan"
-    prefix = _artifact_list_prefix(
-        repo_name=repo_name,
-        run_id=source_run_id,
-        folder=folder,
-        action="plan_destroy" if action == "destroy" else "plan",
-        pr_number=pr_number,
-    )
-    key = f"{prefix}{plan_key}"
-    bucket = os.environ.get("TMP_BUCKET_NAME", "")
-    if not bucket:
+    commit_hash: str,
+) -> tuple[str, str] | None:
+    """Return the key and the text of the plan that was approved, when its own run vouches for it.
+
+    The apply is already over, so a source plan that cannot be read must not stop its comment.
+    """
+    if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
         return None
-    body = get_object_bytes(bucket, key, MAX_ARTIFACT_BYTES)
-    if body is None:
-        scoped_prefix = folder_artifact_prefix_for_run(
-            repo_name=repo_name,
-            run_id=source_run_id,
-            folder_path=folder,
-            pr_number=pr_number,
-            pointer_type=pointer_type,
+    from src.platform.aws.run_registry import get_folder_record
+
+    try:
+        row = get_folder_record(source_run_id, folder)
+    except (BotoCoreError, ClientError) as error:
+        return _source_plan_not_read(source_run_id, error)
+    if not row or row.get("status") != "succeeded":
+        return None
+    plan_action = "plan_destroy" if action == "destroy" else "plan"
+    plan_name = "destroy.plan.out" if action == "destroy" else "tf/plan.out"
+    try:
+        manifest = _verified_manifest(
+            row, repo_name=repo_name, run_id=source_run_id, folder=folder, action=plan_action,
+            pr_number=pr_number, commit_hash=commit_hash,
         )
-        scoped_key = f"{scoped_prefix}{plan_key}"
-        if scoped_key != key:
-            body = get_object_bytes(bucket, scoped_key, MAX_ARTIFACT_BYTES)
-    return body.decode("utf-8", errors="replace") if body else None
+    except (BotoCoreError, ClientError) as error:
+        return _source_plan_not_read(source_run_id, error)
+    prefix = _artifact_list_prefix(
+        repo_name=repo_name, run_id=source_run_id, folder=folder, action=plan_action, pr_number=pr_number
+    )
+    checksum = _unexpired_checksums(manifest, prefix).get(plan_name)
+    if checksum is None:
+        return None
+    try:
+        body = get_object_bytes(os.environ["TMP_BUCKET_NAME"], f"{prefix}{plan_name}", MAX_ARTIFACT_BYTES)
+    except (BotoCoreError, ClientError, ObjectTooLargeError) as error:
+        return _source_plan_not_read(source_run_id, error)
+    if not body or hashlib.sha256(body).hexdigest() != checksum:
+        return None
+    return f"{prefix}{plan_name}", body.decode("utf-8", errors="replace")

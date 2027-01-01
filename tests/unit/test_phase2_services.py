@@ -434,15 +434,11 @@ def test_render_final_summary_for_multi_folder_plan_and_report(monkeypatch):
     assert posted[:3] == ["folder-good", "folder-bad", "summary"]
     assert posted[-3:] == ["folder-good", "folder-bad", "summary"]
     assert deleted == []
-    assert "## openci-tf plan" in summary_bodies[0]
-    assert "**Type:** Plan" in summary_bodies[0]
-    assert "## openci-tf report" in summary_bodies[1]
-    assert "**Type:** Report" in summary_bodies[1]
+    assert summary_bodies[0].startswith("## Plan of 2 folders: 1 failed, 1 unknown")
+    assert summary_bodies[1].startswith("## Report of 2 folders: 1 failed, 1 unknown")
     for body in summary_bodies:
         assert "[`good`]" in body
         assert "[`bad`]" in body
-        assert "| Folder | Plan | Security | Cost |" in body
-        assert "Legend" not in body
 
 
 def test_render_final_plan_single_folder_deletes_summary(monkeypatch):
@@ -585,7 +581,7 @@ def test_render_posts_bounded_config_error_feedback_from_normalized_outcome(monk
     result = render.handler({"webhook_info": _webhook_for_run_id(), "settings": {"ssm_openci_tf_github_token": _CLONE_TOKEN}, "outcomes": [{"folder": "config", "status": "infrastructure_error", "error": error}], "skipped": []}, None)
     assert result["rendered"]
     assert len(comments) == 1
-    assert "<summary>Metadata</summary>" in comments[0][0]
+    assert "<summary>Run details and files</summary>" in comments[0][0]
     assert "<details>" in comments[0][0]
     assert "configuration error" in comments[0][0].lower()
     assert error[:253] in comments[0][0]
@@ -639,15 +635,15 @@ def test_render_no_op_posts_clear_skip_and_deletes_transient_status(monkeypatch)
 
 
 def test_render_placeholder_delete_and_reposts_two_folders_without_lock_release_or_artifacts(monkeypatch):
-    _assert_render_placeholder_for_action(monkeypatch, "plan", "Planning at")
+    _assert_render_placeholder_for_action(monkeypatch, "plan", "⏳ Planning: `")
 
 
 @pytest.mark.parametrize(
     ("action", "needle"),
     [
-        ("plan", "Planning at"),
-        ("drift", "Drift check running at"),
-        ("report", "Report running at"),
+        ("plan", "⏳ Planning: `"),
+        ("drift", "⏳ Drift check running: `"),
+        ("report", "⏳ Report running: `"),
     ],
 )
 def test_render_placeholder_copy_for_each_safe_verb(monkeypatch, action, needle):
@@ -679,17 +675,8 @@ def _assert_render_placeholder_for_action(monkeypatch, action: str, needle: str)
     assert suffixes.count("summary") == 1
     assert all(needle in body for body, suffix in comments if suffix.startswith("folder-"))
     summary_body = comments[-1][0]
-    assert "| `infra/a` | ⏳ | ⏳ | — |" in summary_body
-    if action == "report":
-        assert "## openci-tf report" in summary_body
-        assert "| Folder | Plan | Security | Cost |" in summary_body
-    elif action == "drift":
-        assert "## openci-tf drift" in summary_body
-        assert "**Type:** Drift check" in summary_body
-        assert "| Folder | Drift Check | Security | Cost |" in summary_body
-    else:
-        assert "## openci-tf plan" in summary_body
-        assert "**Type:** Plan" in summary_body
+    assert "- ⏳ `infra/a`" in summary_body
+    assert summary_body.startswith(f"{needle.removesuffix(' `')} 2 folders\n")
 
 
 def test_render_placeholder_includes_skipped_folders_in_summary(monkeypatch):
@@ -706,8 +693,8 @@ def test_render_placeholder_includes_skipped_folders_in_summary(monkeypatch):
         "skipped": [{"folder": "infra/b", "account_id": "210987654321", "status": "in_progress", "reply": "Run already in progress."}],
     }, None)
     summary_body = comments[-1][0]
-    assert "| `infra/a` | ⏳ | ⏳ | — |" in summary_body
-    assert "| `infra/b` | ⏳ | ⏳ | — |" in summary_body
+    assert "- ⏳ `infra/a`" in summary_body
+    assert "- ⏭️ `infra/b`: skipped, another run holds this folder" in summary_body
 
 
 def test_render_placeholder_still_posts_summary_when_all_folders_locked(monkeypatch):
@@ -734,10 +721,11 @@ def test_render_placeholder_still_posts_summary_when_all_folders_locked(monkeypa
     }, None)
     assert result["placeholder_rendered"] is True
     body, suffix = comments[0]
-    assert suffix == "summary"
-    assert "<summary>Metadata</summary>" in body
-    assert "## openci-tf plan" in body
-    assert "| `infra/a` | ⏳ | ⏳ | — |" in body
+    # Not the shared list, which may belong to the run that holds the folder.
+    assert suffix == "folder-./run/1700000000000.deadbeef"
+    assert "<summary>Run details and files</summary>" in body
+    assert body.startswith("⏭️ Nothing started: other runs hold every folder\n")
+    assert "- ⏭️ `infra/a`: skipped, another run holds this folder" in body
 
 
 def test_render_placeholder_uses_same_markers_as_final_render(monkeypatch):
@@ -1150,7 +1138,7 @@ def test_apply_placeholder_still_carries_replace_marker(monkeypatch):
         None,
     )
 
-    folder_body = next(body for body in client.bodies if "## Apply in progress" in body)
+    folder_body = next(body for body in client.bodies if "## ⏳ Apply in progress" in body)
     assert marker in folder_body
     assert status_comment_marker_prefix(run_id) in folder_body
 

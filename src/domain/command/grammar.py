@@ -4,6 +4,7 @@
 import re
 
 from src.core.models import Command
+from src.domain.run.request import NotificationTarget, RunRequestValidationError, build_run_request
 
 
 class ParseError(ValueError):
@@ -27,6 +28,38 @@ def accepted_verbs() -> tuple[str, ...]:
 def pipeline_plan_command(action: str, pipeline: str) -> str:
     plan = "tf plan --destroy" if action == "destroy" else "tf plan"
     return f"{plan} pipeline {pipeline}"
+
+
+def command_for(
+    action: str, *, folders: list[str] | None = None, pipeline: str | None = None, step: int | None = None
+) -> str | None:
+    """Return the command that requests exactly this, or None when no command can say it.
+
+    The webhook parses a comment and then builds a run request, and either one can refuse it.
+    """
+    wanted = list(folders or [])
+    target = ",".join(wanted) if pipeline is None else f"pipeline {pipeline}{f' step {step}' if step else ''}"
+    text = f"tf {'plan --destroy' if action == 'plan_destroy' else action} {target}".rstrip(" ")
+    try:
+        parsed = parse_command(text)
+        request = build_run_request(
+            trigger_id="suggestion",
+            commit_hash="0" * 40,
+            action=parsed.effective_action,
+            folder_mode="pipeline" if parsed.pipeline else "all" if parsed.all_flag else "explicit",
+            folders=parsed.folders,
+            idempotency_key="suggestion",
+            notification_target=NotificationTarget("registry"),
+            ingress_source="github",
+            pipeline=parsed.pipeline,
+            pipeline_step=parsed.pipeline_step,
+        )
+    except (ParseError, RunRequestValidationError):
+        return None
+    # A mutation of a pipeline without a step starts at step 1.
+    wanted_step = (step or 1) if pipeline and action in {"apply", "destroy"} else None
+    meant = (request.action, request.folders, request.pipeline, request.pipeline_step)
+    return text if meant == (action, wanted, pipeline, wanted_step) and parsed.confirm_token is None else None
 
 
 _CONFIRM_TOKEN = re.compile(r"^[0-9a-f]{6,8}$")

@@ -123,16 +123,15 @@ def test_bound_comment_preserves_cost_section_after_huge_plan():
     rendered = bound_comment(body, max_chars=40_000, suffix=f"\n\n{tag}")
     assert len(rendered) <= 40_000
     assert rendered.count(tag) == 1
-    assert "> <summary>Cost" in rendered
+    assert "<summary>Cost estimate</summary>" in rendered
     assert "aws_instance.probe" in rendered
     assert "Instance usage (Linux/UNIX, on-demand, t3.nano)" in rendered
     assert "OVERALL TOTAL" in rendered
     assert "$5.73" in rendered
-    assert "truncated" in rendered.lower()
+    assert "> Plan output is cut to fit a GitHub comment." in rendered
     assert '{"projects"' not in rendered
     _assert_balanced_markdown(rendered)
-    assert "> <summary>Security" in rendered
-    assert "No problems detected!" in rendered
+    assert "Security: no findings" in rendered
 
 
 def test_bound_comment_huge_plan_preserves_realistic_folder_comment_order():
@@ -163,9 +162,8 @@ def test_bound_comment_huge_plan_preserves_realistic_folder_comment_order():
     assert len(rendered) <= 40_000
     assert rendered.count(tag) == 1
     _assert_balanced_markdown(rendered)
-    assert "> <summary>Security" in rendered
+    assert "<summary>Security findings and cost</summary>" in rendered
     assert "S3 bucket encryption disabled" in rendered
-    assert "> <summary>Cost" in rendered
     assert "OVERALL TOTAL" in rendered
     assert "$5.73" in rendered
     assert '{"projects"' not in rendered

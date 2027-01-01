@@ -223,7 +223,7 @@ def test_derive_error_prefers_actionable_not_set_over_noise():
     assert derived == "API key not set"
 
 
-def test_summary_uses_icon_cells_without_legend():
+def test_summary_lists_changes_before_clean_folders():
     rendered = summary(
         [{"folder": "vpc", "succeeded": True, "account_id": "123456789012"}, {"folder": "eks", "succeeded": True, "account_id": "210987654321"}],
         {
@@ -234,22 +234,15 @@ def test_summary_uses_icon_cells_without_legend():
         commit_hash="a" * 40,
         console_url="https://console.aws.amazon.com/states/home?region=us-east-1#/executions/details/arn",
     )
-    assert "## openci-tf plan" in rendered
-    assert "**Type:** Plan" in rendered
-    assert "**2 folders** · **1 need attention** · **1 clean**" in rendered
-    assert "### Needs attention" in rendered
-    assert "| Folder | Plan | Security | Cost |" in rendered
-    assert "| Account |" not in rendered
-    assert "| [`eks`](https://github.com/org/repo/pull/1#issuecomment-2) | ⚠️ +15 ~0 -0 | ⚠️ | $12.50 |" in rendered
-    assert "<summary>1 clean folder ✅</summary>" in rendered
-    assert "| [`vpc`](https://github.com/org/repo/pull/1#issuecomment-1) | ✅ no changes | ✅ | $0 |" in rendered
-    assert "Drift:" not in rendered
-    assert "Security:" not in rendered
-    assert "Legend" not in rendered
+    assert rendered.startswith("## Plan of 2 folders: 1 with other changes, 1 unchanged")
+    changed = "- 📝 [`eks`](https://github.com/org/repo/pull/1#issuecomment-2): 15 to add · Security: LOW, 1 finding · Cost: $12.50/mo"
+    clean = "- ✅ [`vpc`](https://github.com/org/repo/pull/1#issuecomment-1): no resource changes · Security: no findings · Cost: $0/mo"
+    assert rendered.index("### Other changes") < rendered.index(changed)
+    assert rendered.index("<summary>✅ 1 folder without changes</summary>") < rendered.index(clean)
 
 
 def test_plan_all_summary_renders_plan_counts_and_security_icons_for_each_folder():
-    """Regression: tf plan all summary must show icon cells, not blank table columns."""
+    """Regression: tf plan all summary must show counts and security for every folder."""
     rendered = summary(
         [
             {"folder": "terraform/ap-northeast-1", "succeeded": True, "account_id": "123456789012"},
@@ -268,12 +261,10 @@ def test_plan_all_summary_renders_plan_counts_and_security_icons_for_each_folder
             },
         },
     )
-    assert "## openci-tf plan" in rendered
-    assert "**1 need attention** · **1 clean**" in rendered
-    assert "| `terraform/eu-west-1` | ⚠️ +2 ~1 -0 | 🛑 | $5.00 |" in rendered
-    assert "<summary>1 clean folder ✅</summary>" in rendered
-    assert "| `terraform/ap-northeast-1` | ✅ no changes | ✅ | $0 |" in rendered
-    assert "Drift:" not in rendered
+    assert rendered.startswith("## Plan of 2 folders: 1 with other changes, 1 unchanged")
+    assert "### Deletions, replacements or serious findings\n\n- " in rendered
+    assert "`terraform/eu-west-1`: 2 to add, 1 to change · Security: 🛑 HIGH, 1 finding · Cost: $5.00/mo" in rendered
+    assert "- ✅ `terraform/ap-northeast-1`: no resource changes · Security: no findings · Cost: $0/mo" in rendered
 
 
 def test_summary_renders_not_configured_cost_column():
@@ -281,26 +272,25 @@ def test_summary_renders_not_configured_cost_column():
         [{"folder": "infra/a", "succeeded": True, "account_id": "123456789012"}],
         {"infra/a": {"tf/plan.out": "Plan: 0 to add, 0 to change, 0 to destroy", "tfsec.json": '{"results":[]}', "infracost.json": '{"skipped":true,"reason":"not configured"}'}},
     )
-    assert "<summary>1 clean folder ✅</summary>" in rendered
-    assert "| `infra/a` | ✅ no changes | ✅ | not configured |" in rendered
+    assert "- ✅ `infra/a`: no resource changes · Security: no findings · Cost: not configured" in rendered
 
 
 @pytest.mark.parametrize(
-    ("tfsec_payload", "expected_security_icon", "expects_attention"),
+    ("tfsec_payload", "expected_security", "expects_attention"),
     [
-        pytest.param(None, "❔", True, id="absent-folder-artifacts"),
-        pytest.param("", "❔", True, id="absent-tfsec"),
-        pytest.param("{}", "❔", True, id="empty-object"),
-        pytest.param('{"skipped":true,"reason":"not run"}', "❔", True, id="skipped-marker"),
-        pytest.param("not-json tfsec output", "❔", True, id="malformed-text"),
-        pytest.param('{"results":["bad-entry"]}', "❔", True, id="malformed-result-entry"),
-        pytest.param('{"results":[{"severity":""}]}', "❔", True, id="missing-severity"),
-        pytest.param('{"results":[]}', "✅", False, id="valid-empty-results"),
-        pytest.param('{"findings":[]}', "✅", False, id="valid-empty-findings"),
+        pytest.param(None, "❔ result unknown", True, id="absent-folder-artifacts"),
+        pytest.param("", "❔ result unknown", True, id="absent-tfsec"),
+        pytest.param("{}", "❔ result unknown", True, id="empty-object"),
+        pytest.param('{"skipped":true,"reason":"not run"}', "❔ result unknown", True, id="skipped-marker"),
+        pytest.param("not-json tfsec output", "❔ result unknown", True, id="malformed-text"),
+        pytest.param('{"results":["bad-entry"]}', "❔ result unknown", True, id="malformed-result-entry"),
+        pytest.param('{"results":[{"severity":""}]}', "❔ result unknown", True, id="missing-severity"),
+        pytest.param('{"results":[]}', "no findings", False, id="valid-empty-results"),
+        pytest.param('{"findings":[]}', "no findings", False, id="valid-empty-findings"),
     ],
 )
 def test_summary_tfsec_security_unknown_unless_valid_empty(
-    tfsec_payload, expected_security_icon, expects_attention
+    tfsec_payload, expected_security, expects_attention
 ):
     artifacts: dict[str, str] = {"tf/plan.out": "Plan: 0 to add, 0 to change, 0 to destroy"}
     if tfsec_payload is not None:
@@ -309,14 +299,10 @@ def test_summary_tfsec_security_unknown_unless_valid_empty(
         [{"folder": "infra/a", "succeeded": True, "account_id": "123456789012"}],
         {"infra/a": artifacts},
     )
-    row = f"| `infra/a` | ✅ no changes | {expected_security_icon} |"
-    assert row in rendered
-    if expects_attention:
-        assert "### Needs attention" in rendered
-        assert "clean folder" not in rendered
-    else:
-        assert "<summary>1 clean folder ✅</summary>" in rendered
-        assert "### Needs attention" not in rendered
+    icon = "❔" if expects_attention else "✅"
+    assert f"- {icon} `infra/a`: no resource changes · Security: {expected_security}" in rendered
+    assert ("### Failed or unresolved" in rendered) is expects_attention
+    assert ("<summary>✅ 1 folder without changes</summary>" in rendered) is not expects_attention
 
 
 def test_bound_comment_truncates_large_bodies():
@@ -712,10 +698,9 @@ def test_folder_comment_parses_both_report_artifacts(tmp_path):
         identity_center_start_url="https://d-9567aa6b98.awsapps.com/start",
         identity_center_role_name="AWSAdministratorAccess",
     )
-    assert "infra/a · Plan" in rendered
-    assert "> <summary>Security" in rendered
-    assert "not configured" in rendered
-    assert "> <summary>Setup" in rendered
+    assert "Security: 🛑 HIGH, 1 finding · Cost: not configured" in rendered
+    # The setup output does not confirm that init finished.
+    assert "Setup output for init does not confirm success. Check the run files." in rendered
 
 
 def test_render_plan_all_posts_linked_multi_folder_summary(monkeypatch):
@@ -780,22 +765,18 @@ def test_render_plan_all_posts_linked_multi_folder_summary(monkeypatch):
     )
 
     summary_body = posted_bodies["summary"]
-    assert "## openci-tf plan" in summary_body
-    assert "**Type:** Plan" in summary_body
-    assert "**2 folders** · **0 need attention** · **2 clean**" in summary_body
+    assert summary_body.startswith("## Plan of 2 folders: 2 unchanged")
     assert f"[`infra/a`]({comment_url('org/repo', 7, comment_ids['infra/a'])})" in summary_body
     assert f"[`infra/b`]({comment_url('org/repo', 7, comment_ids['infra/b'])})" in summary_body
     assert (
-        f"| [`infra/a`]({comment_url('org/repo', 7, comment_ids['infra/a'])}) | ✅ no changes | ✅ | $0 |"
+        f"- ✅ [`infra/a`]({comment_url('org/repo', 7, comment_ids['infra/a'])}): no resource changes · Security: no findings · Cost: $0/mo"
         in summary_body
     )
     assert (
-        f"| [`infra/b`]({comment_url('org/repo', 7, comment_ids['infra/b'])}) | ✅ no changes | ✅ | $0 |"
+        f"- ✅ [`infra/b`]({comment_url('org/repo', 7, comment_ids['infra/b'])}): no resource changes · Security: no findings · Cost: $0/mo"
         in summary_body
     )
-    assert "<summary>2 clean folders ✅</summary>" in summary_body
-    assert "Legend" not in summary_body
-    assert "Drift:" not in summary_body
+    assert "<summary>✅ 2 folders without changes</summary>" in summary_body
 
 
 def test_render_plan_destroy_posts_linked_multi_folder_summary(monkeypatch):
@@ -860,22 +841,19 @@ def test_render_plan_destroy_posts_linked_multi_folder_summary(monkeypatch):
     )
 
     summary_body = posted_bodies["summary"]
-    assert "## openci-tf plan --destroy" in summary_body
-    assert "**Type:** Destroy plan" in summary_body
-    assert "**2 folders** · **2 need attention** · **0 clean**" in summary_body
-    assert "### Needs attention" in summary_body
+    assert summary_body.startswith("## Destroy plan of 2 folders: 2 with deletions or replacements")
     assert f"[`infra/a`]({comment_url('org/repo', 9, comment_ids['infra/a'])})" in summary_body
     assert f"[`infra/b`]({comment_url('org/repo', 9, comment_ids['infra/b'])})" in summary_body
     assert (
-        f"| [`infra/a`]({comment_url('org/repo', 9, comment_ids['infra/a'])}) | ⚠️ +0 ~0 -1 | ✅ | $0 |"
+        f"- ⚠️ [`infra/a`]({comment_url('org/repo', 9, comment_ids['infra/a'])}): 1 to destroy, replacements included · Security: no findings"
         in summary_body
     )
     assert (
-        f"| [`infra/b`]({comment_url('org/repo', 9, comment_ids['infra/b'])}) | ⚠️ +0 ~0 -1 | ✅ | $0 |"
+        f"- ⚠️ [`infra/b`]({comment_url('org/repo', 9, comment_ids['infra/b'])}): 1 to destroy, replacements included · Security: no findings"
         in summary_body
     )
     assert "❔" not in summary_body
-    assert "clean folder" not in summary_body
+    assert "without changes" not in summary_body
     folder_body = posted_bodies["folder-infra/a"]
     assert "1 to destroy" in folder_body
 

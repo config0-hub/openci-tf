@@ -217,6 +217,7 @@ def create_intent(
     pipeline_step: int | None = None,
     requested_comment_id: int | None = None,
     requested_comment_body: str | None = None,
+    requested_by: str | None = None,
     github: Callable[[str], tuple[str, GitHubClient]],
 ) -> tuple[IntentGateFailure | None, dict[str, Any] | None]:
     """Check the gates and store an intent. ``github`` maps a token path to the token and its client."""
@@ -241,6 +242,7 @@ def create_intent(
         validated.record,
         requested_comment_id=requested_comment_id,
         requested_comment_body=requested_comment_body,
+        requested_by=requested_by,
     )
     # The outer Lambda receives <project>-settings, while the execution Lambda
     # receives the same deployment prefix directly as PROJECT_NAME.

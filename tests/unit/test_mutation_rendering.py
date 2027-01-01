@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import re
 from types import SimpleNamespace
 
 import pytest
@@ -37,25 +36,24 @@ def _mutation_terminal_body(
 
 def _assert_plan_in_collapsed_details(body: str) -> None:
     assert "<details>" in body
-    assert "> <summary>Plan</summary>" in body
-    assert "<summary>Pinned plan (tofu show)</summary>" not in body
+    assert "<summary>Show the approved plan</summary>" in body
     assert body.index("<details>") < body.index("```")
 
 
-_PLAN_TRUNCATION_NOTE = "Output truncated. See S3 artifacts for full plan output."
+_PLAN_TRUNCATION_NOTE = "> Plan output is cut to fit a GitHub comment."
 
 
 def _assert_plan_truncation_note_outside_fence(body: str) -> None:
     assert body.count(_PLAN_TRUNCATION_NOTE) == 1
     before_note, _, _after_note = body.partition(_PLAN_TRUNCATION_NOTE)
-    plan_start = before_note.index("> <summary>Plan</summary>")
+    plan_start = before_note.index("<summary>Show the approved plan</summary>")
     plan_section = before_note[plan_start:]
     fence_start = plan_section.index("```diff")
     fence_end = plan_section.index("```", fence_start + len("```diff"))
     fenced_body = plan_section[fence_start : fence_end + 3]
     assert _PLAN_TRUNCATION_NOTE not in fenced_body
     after_fence = plan_section[fence_end + 3 :]
-    assert re.fullmatch(r"[\s>]*", after_fence), after_fence
+    assert not after_fence.strip(), after_fence
 
 
 @pytest.mark.parametrize("action", ["apply", "destroy"])
@@ -83,7 +81,7 @@ def test_mutation_plan_over_budget_truncates_with_note_outside_fence():
     _assert_plan_truncation_note_outside_fence(body)
 
 
-def test_summary_does_not_render_icon_legend():
+def test_clean_summary_is_one_line_and_one_disclosure():
     rendered = summary(
         [{"folder": "infra/a", "succeeded": True, "account_id": "123456789012"}],
         {
@@ -94,9 +92,10 @@ def test_summary_does_not_render_icon_legend():
             }
         },
     )
-    assert "Legend" not in rendered
-    assert "Drift:" not in rendered
-    assert "Security:" not in rendered
+    assert rendered == (
+        "## Plan of 1 folder: 1 unchanged\n\n<details>\n<summary>✅ 1 folder without changes</summary>\n\n"
+        "- ✅ `infra/a`: no resource changes · Security: no findings · Cost: $0/mo\n\n</details>"
+    )
 
 
 def _stub_render_mutation_dependencies(monkeypatch):
@@ -155,7 +154,8 @@ def test_render_mutation_terminal_comment_is_markerless(monkeypatch):
     assert len(comments) == 1
     body = comments[0]
     assert "#openci-tf:::" not in body
-    assert "## openci-tf command" in body
+    assert body.startswith("## Apply succeeded ✅: `terraform/eu-west-1/02-ec2`")
+    assert "**Requested command:** `tf apply`" in body
     _assert_plan_in_collapsed_details(body)
     assert "Apply complete!" not in body
     assert "Destroy complete!" not in body
@@ -174,7 +174,7 @@ def test_render_mutation_terminal_comment_includes_source_plan_run_id(
     _stub_render_mutation_dependencies(monkeypatch)
     monkeypatch.setattr(
         render,
-        "get_bounded_json",
+        "_verified_manifest",
         lambda *_args, **_kwargs: {"source_plan_run_id": source_run_id},
     )
     comments: list[str] = []
@@ -224,7 +224,7 @@ def test_render_mutation_terminal_comment_includes_source_plan_run_id(
     assert f"- {source_label}: `{source_run_id}`" in body
     assert "deadbee" not in body
     assert f"tf {action} confirm <redacted>" in body
-    assert "<summary>Metadata</summary>" in body
+    assert body.count("<summary>Run details and files</summary>") == 1
 
 
 def _pipeline_render_event(
@@ -287,8 +287,7 @@ def _capture_pipeline_terminal_body(
 
 
 def _assert_pipeline_body_order(body: str, *, note: str, action: str = "apply") -> None:
-    assert "## openci-tf command" in body
-    assert f"> **Pipeline {action} · checkpoint" in body
+    assert body.startswith(f"## Pipeline {action} `data/primary`: last recorded result is step ")
     note_pos = body.index(note)
 
     assert note_pos > 0
@@ -306,7 +305,7 @@ def test_render_pipeline_next_step_body_order(monkeypatch, action, flag):
         f"> After reviewing the result, post `tf {action} pipeline data/primary step 2`."
     )
     _assert_pipeline_body_order(body, action=action, note=note)
-    _assert_plan_in_collapsed_details(body)
+    assert " · approved plan</summary>\n\n```diff\n" in body
 
 
 _ACCOUNT = "123456789012"
@@ -351,16 +350,12 @@ def test_mutation_summary_two_folder_success_golden(action):
     verb = "Apply" if action == "apply" else "Destroy"
     assert rendered == "\n".join(
         [
-            f"## openci-tf {action}",
+            f"## {verb} of 2 folders: 2 succeeded",
             "",
-            f"**Type:** {verb}",
+            "### Succeeded",
             "",
-            "**2 folders** · **2 succeeded** · **0 failed**",
-            "",
-            "| Folder | Result |",
-            "|--------|--------|",
-            f"| [`{_FOLDER_B}`]({comment_url(_REPO, _PR, 102)}) | {verb} ✅ |",
-            f"| [`{_FOLDER_A}`]({comment_url(_REPO, _PR, 101)}) | {verb} ✅ |",
+            f"- ✅ [`{_FOLDER_B}`]({comment_url(_REPO, _PR, 102)}): totals not recorded",
+            f"- ✅ [`{_FOLDER_A}`]({comment_url(_REPO, _PR, 101)}): totals not recorded",
         ]
     )
 
@@ -384,22 +379,16 @@ def test_mutation_summary_orders_attention_first_and_counts_honestly():
         action="destroy",
         folder_urls=_folder_urls(comment_ids),
     )
-    assert "**4 folders** · **1 succeeded** · **1 failed** · **1 skipped** · **1 other**" in rendered
-    rows = [
-        line
-        for line in rendered.splitlines()
-        if line.startswith("| [`folder/")
-    ]
+    assert rendered.startswith("## Destroy of 4 folders: 1 failed, 1 result unknown, 1 not run, 1 succeeded")
+    rows = [line for line in rendered.splitlines() if "[`folder/" in line]
     assert [row.split("`", 2)[1] for row in rows] == [
         "folder/failed",
         "folder/unknown",
         "folder/skipped",
         "folder/succeeded",
     ]
-    assert "| Destroy ❌ |" in rendered
-    assert "| Destroy ❔ |" in rendered
-    assert "| Destroy ⏭️ |" in rendered
-    assert "| Destroy ✅ |" in rendered
+    assert [row.split()[1] for row in rows] == ["❌", "❔", "⏭️", "✅"]
+    assert "`folder/failed`](" in rows[0] and rows[0].endswith("what changed is unknown")
 
 
 def test_mutation_summary_escapes_markdown_and_omits_account_columns():
@@ -409,18 +398,16 @@ def test_mutation_summary_escapes_markdown_and_omits_account_columns():
         action="apply",
         folder_urls={folder: "https://example.test/comment"},
     )
-    assert "| Folder | Result |" in rendered
-    assert "| Account |" not in rendered
     assert "CodeBuild" not in rendered
     assert "commit:" not in rendered
-    assert "[`infra/\\|pipe\\|tick`](https://example.test/comment)" in rendered
+    assert "[`infra/|pipe| tick`](https://example.test/comment)" in rendered
 
 
 def _stub_multi_folder_destroy_render(monkeypatch):
     _stub_render_mutation_dependencies(monkeypatch)
     monkeypatch.setattr(
         render,
-        "get_bounded_json",
+        "_verified_manifest",
         lambda *_args, **_kwargs: {"source_plan_run_id": "1788032204312.538c5fed"},
     )
     cleanup_calls: list[tuple] = []
@@ -486,23 +473,13 @@ def test_render_multi_folder_destroy_posts_summary_and_succeeds(monkeypatch):
     assert f"folder:{_FOLDER_A}" in posted
     assert f"folder:{_FOLDER_B}" in posted
     summary_body = posted["summary"]
-    assert "## openci-tf destroy" in summary_body
-    assert "**Type:** Destroy" in summary_body
-    assert "**2 folders** · **2 succeeded** · **0 failed**" in summary_body
-    assert (
-        f"| [`{_FOLDER_A}`]({comment_url(_REPO, _PR, 201)}) | Destroy ✅ |"
-        in summary_body
-    )
-    assert (
-        f"| [`{_FOLDER_B}`]({comment_url(_REPO, _PR, 202)}) | Destroy ✅ |"
-        in summary_body
-    )
-    assert "## openci-tf command" in summary_body
-    assert "<summary>Metadata</summary>" in summary_body
+    assert summary_body.startswith("## Destroy of 2 folders: 2 succeeded")
+    assert f"- ✅ [`{_FOLDER_A}`]({comment_url(_REPO, _PR, 201)}): " in summary_body
+    assert f"- ✅ [`{_FOLDER_B}`]({comment_url(_REPO, _PR, 202)}): " in summary_body
     assert summary_body.rstrip().endswith("</details>")
     assert "deadbee" not in summary_body
     assert "confirm <redacted>" in summary_body
-    assert summary_body.count("<summary>Metadata</summary>") == 1
+    assert summary_body.count("<summary>Run details and files</summary>") == 1
     assert "CodeBuild" not in summary_body
     assert cleanup_calls
     assert registry_calls
@@ -512,6 +489,6 @@ def test_render_pipeline_apply_completion_body_order(monkeypatch):
     body = _capture_pipeline_terminal_body(
         monkeypatch, step_index=2, step_count=2
     )
-    note = "> [!NOTE]\n> Pipeline `data/primary` complete (2 folders applied)."
+    note = "> [!NOTE]\n> Every step of pipeline `data/primary` has a confirmed success (2 folders applied)."
     _assert_pipeline_body_order(body, note=note)
-    _assert_plan_in_collapsed_details(body)
+    assert " · approved plan</summary>\n\n```diff\n" in body

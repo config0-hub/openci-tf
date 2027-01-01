@@ -40,9 +40,9 @@ def test_summary_plan_destroy_uses_destroy_output_and_security():
         },
         action="plan_destroy",
     )
-    assert "## openci-tf plan --destroy" in rendered
-    assert "| Folder | Plan | Security | Cost |" in rendered
-    assert "| `infra/vpc` | ⚠️ +0 ~0 -2 | ✅ | $0 |" in rendered
+    assert rendered.startswith("## Destroy plan of 1 folder: 1 with deletions or replacements")
+    # Destroy plans run no cost check, so the entry claims no cost.
+    assert "- ⚠️ `infra/vpc`: 2 to destroy, replacements included · Security: no findings\n" in rendered
 
 
 def test_summary_plan_run_with_adds_only_shows_counts():
@@ -58,8 +58,10 @@ def test_summary_plan_run_with_adds_only_shows_counts():
         },
         action="plan",
     )
-    assert "| Folder | Plan | Security | Cost |" in rendered
-    assert "| `infra/vpc` | ⚠️ +3 ~0 -0 | ✅ | $0 |" in rendered
+    assert rendered.startswith("## Plan of 1 folder: 1 with other changes")
+    assert "- 📝 `infra/vpc`: 3 to add · Security: no findings · Cost: $0/mo" in rendered
+    # New resources alone are ordinary. They raise no warning.
+    assert "⚠️" not in rendered
 
 
 def test_summary_plan_run_with_zero_delta_shows_no_changes():
@@ -75,10 +77,11 @@ def test_summary_plan_run_with_zero_delta_shows_no_changes():
         },
         action="plan",
     )
-    assert "| `infra/vpc` | ✅ no changes | ✅ | $0 |" in rendered
+    assert rendered.startswith("## Plan of 1 folder: 1 unchanged")
+    assert "- ✅ `infra/vpc`: no resource changes · Security: no findings · Cost: $0/mo" in rendered
 
 
-def test_summary_drift_run_uses_report_columns():
+def test_summary_drift_run_names_the_drift_and_says_nothing_was_repaired():
     account = "123456789012"
     rendered = summary(
         [{"folder": "infra/vpc", "succeeded": True, "account_id": account, "drift_detected": True}],
@@ -91,9 +94,9 @@ def test_summary_drift_run_uses_report_columns():
         },
         action="drift",
     )
-    assert "## openci-tf drift" in rendered
-    assert "| Folder | Drift Check | Security | Cost |" in rendered
-    assert "| `infra/vpc` | ⚠️ changes | ✅ | $0 |" in rendered
+    assert rendered.startswith("## Drift check of 1 folder: 1 with drift")
+    assert "### Drift found\n\n- ⚠️ `infra/vpc`: drift found" in rendered
+    assert "This check changed nothing, and openci-tf does not repair drift." in rendered
 
 
 def test_summary_drift_run_clean_when_verified_false():
@@ -109,42 +112,40 @@ def test_summary_drift_run_clean_when_verified_false():
         },
         action="drift",
     )
-    assert "| `infra/vpc` | ✅ clean | ✅ |" in rendered
-    assert "**1 clean**" in rendered
+    assert rendered.startswith("## Drift check of 1 folder: 1 without drift")
+    assert "- ✅ `infra/vpc`: no drift" in rendered
 
 
-@pytest.mark.parametrize(("result", "icon", "word"), [
-    ({"drift_detected": True}, "⚠️", "changes"),
-    ({"drift_detected": False}, "✅", "clean"),
-    ({}, "❔", "unknown"),
-    ({"drift_detected": 0}, "❔", "unknown"),
-    ({"drift_detected": "false"}, "❔", "unknown"),
-    ({"status": "unknown", "drift_detected": False}, "❔", "unknown"),
-    ({"status": "failed", "drift_detected": False}, "❌", "failed"),
-    ({"credential_expired": True, "drift_detected": False}, "❌", "failed"),
-    ({"succeeded": False, "drift_detected": True}, "❌", "failed"),
-    ({"status": "infrastructure_error", "drift_detected": False}, "❌", "failed"),
+@pytest.mark.parametrize(("result", "headline", "entry"), [
+    ({"drift_detected": True}, "### ⚠️ Drift found in `infra/a`", "⚠️ `infra/a`: drift found"),
+    ({"drift_detected": False}, "✅ **No drift in `infra/a`.**", "✅ `infra/a`: no drift"),
+    ({}, "### ❔ Drift check result unknown for `infra/a`", "❔ `infra/a`: result unknown"),
+    ({"drift_detected": 0}, "### ❔ Drift check result unknown for `infra/a`", "❔ `infra/a`: result unknown"),
+    ({"drift_detected": "false"}, "### ❔ Drift check result unknown for `infra/a`", "❔ `infra/a`: result unknown"),
+    ({"status": "unknown", "drift_detected": False}, "### ❔ Drift check result unknown for `infra/a`", "❔ `infra/a`: result unknown"),
+    ({"status": "failed", "drift_detected": False}, "### ❌ Drift check failed for `infra/a`", "❌ `infra/a`: failed"),
+    ({"credential_expired": True, "drift_detected": False}, "### ❌ Drift check failed for `infra/a`", "❌ `infra/a`: failed"),
+    ({"succeeded": False, "drift_detected": True}, "### ❌ Drift check failed for `infra/a`", "❌ `infra/a`: failed"),
+    ({"status": "infrastructure_error", "drift_detected": False}, "### ❌ Drift check failed for `infra/a`", "❌ `infra/a`: failed"),
 ])
-def test_folder_and_pipeline_drift_use_collect_result_before_plan_text(result, icon, word):
+def test_folder_and_pipeline_drift_use_collect_result_before_plan_text(result, headline, entry):
     folder = "infra/a"
     outcome = {"folder": folder, "account_id": "123456789012", "succeeded": True, **result}
     artifacts = {"tf/plan.out": "Plan: 0 to add, 0 to change, 0 to destroy",
                  "drift.json": '{"drift":false}'}
     comment = folder_comment(folder, outcome, artifacts, action="drift")
-    assert f"{folder} · Drift Check {icon} {word} · " in comment
-    if icon != "❌":
-        assert f"<summary>Plan {icon}" in comment
-    table = summary([outcome], {folder: artifacts}, action="drift", steps=[[folder]])
-    assert f"| `{folder}` | {icon} {word} |" in table
-    assert f"**{int(icon == '✅')} clean**" in table
+    assert comment.startswith(headline)
+    listed = summary([outcome], {folder: artifacts}, action="drift", steps=[[folder]])
+    assert f"- {entry}" in listed
+    assert ("✅" in listed) is entry.startswith("✅")
 
 
 def test_drift_needs_no_text_and_report_still_uses_plan_counts():
     outcome = {"folder": "infra/a", "account_id": "123456789012",
                "succeeded": True, "drift_detected": True}
-    assert "| `infra/a` | ⚠️ changes |" in summary([outcome], action="drift")
+    assert "- ⚠️ `infra/a`: drift found" in summary([outcome], action="drift")
     artifacts = {"infra/a": {"tf/plan.out": "Plan: 0 to add, 0 to change, 0 to destroy"}}
-    assert "| `infra/a` | ✅ no changes |" in summary([outcome], artifacts, action="report")
+    assert "`infra/a`: no resource changes" in summary([outcome], artifacts, action="report")
 
 
 def test_summary_table_uses_real_artifact_producer_shapes():
@@ -166,17 +167,22 @@ def test_summary_table_uses_real_artifact_producer_shapes():
             "infracost.json": '{"totalMonthlyCost":"12.50"}',
         },
     }, action="plan")
-    assert "| Folder | Plan | Security | Cost |" in rendered
-    assert "| `drift` | ⚠️ +0 ~1 -0 | ⚠️ | $12.50 |" in rendered
-    assert "| `broken` | ❌ failed | ⏭️ |" in rendered
+    assert rendered.startswith("## Plan of 4 folders: 2 failed, 1 unknown, 1 with other changes")
+    assert "- 📝 `drift`: 1 to change · Security: MEDIUM, 1 finding · Cost: $12.50/mo" in rendered
+    # A failed folder never scanned, so its entry says nothing about security or cost.
+    assert "- ❌ `broken`: failed\n" in rendered
+    assert "- ❔ `good`: change totals unknown" in rendered
+    assert [rendered.index(f"`{name}`") for name in ("broken", "failed", "good", "drift")] == sorted(
+        rendered.index(f"`{name}`") for name in ("broken", "failed", "good", "drift")
+    )
 
 
-def test_folder_comment_uses_report_layout_for_plan():
+def test_folder_comment_for_plan_starts_with_the_outcome():
     artifacts = {name: _fixture_text(name) for name in ("init.out", "validate.out", "tf/plan.out", "tfsec.json", "infracost.json")}
     rendered = folder_comment("infra/good", {"status": "succeeded", "account_id": "123456789012"}, artifacts, action="plan")
-    assert "infra/good · Plan" in rendered
-    for heading in ("> <summary>Setup", "> <summary>Plan", "> <summary>Security", "> <summary>Cost"):
-        assert heading in rendered
+    assert rendered.startswith("### Plan for `infra/good`: 1 to add, 1 to change\n")
+    assert "Security: 🛑 HIGH, 2 findings · Cost: $12.50 (+$2.00)/mo" in rendered
+    assert "comment `tf apply infra/good`. openci-tf then asks for a separate confirmation." in rendered
 
 
 def test_folder_comment_redacts_confirm_token_in_artifact_output():
@@ -228,21 +234,21 @@ def test_folder_comment_plan_destroy_uses_destroy_output():
         repo_name="org/repo",
         pr_number=5,
     )
-    assert "infra/good · Plan" in rendered
-    assert "1 to destroy" in rendered
-    assert "> <summary>Plan" in rendered
+    assert rendered.startswith("### ⚠️ Destroy plan for `infra/good`: 1 to destroy")
+    assert "comment `tf destroy infra/good`" in rendered
+    assert "tf apply" not in rendered
 
 
-@pytest.mark.parametrize("action", ["plan"])
-def test_folder_comment_plan_includes_security_and_cost_children(action):
+def test_folder_comment_plan_puts_scan_text_one_click_away():
     artifacts = {name: _fixture_text(name) for name in ("init.out", "validate.out", "tf/plan.out", "tfsec.json", "infracost.json")}
-    rendered = folder_comment("infra/good", {"status": "succeeded", "account_id": "123456789012"}, artifacts, action=action)
+    artifacts |= {"tfsec.output": "Result #1 HIGH public bucket", "infracost.output": "OVERALL TOTAL $12.50"}
+    rendered = folder_comment("infra/good", {"status": "succeeded", "account_id": "123456789012"}, artifacts, action="plan")
 
-    for heading in ("> <summary>Setup", "> <summary>Plan", "> <summary>Security", "> <summary>Cost"):
-        assert heading in rendered
+    _, block = rendered.split("<summary>Security findings and cost</summary>", 1)
+    assert "Result #1 HIGH public bucket" in block and "OVERALL TOTAL $12.50" in block
 
 
-def test_folder_comment_report_uses_report_layout():
+def test_folder_comment_report_cannot_be_applied():
     artifacts = {
         name: _fixture_text(name)
         for name in (
@@ -263,23 +269,10 @@ def test_folder_comment_report_uses_report_layout():
         tmp_bucket="tmp-bucket",
         region="us-east-1",
     )
-    assert "infra/good · Plan" in rendered
-    assert "### Plan\n<details>" not in rendered
-    assert "> <summary>Plan" in rendered
+    assert rendered.startswith("### Report for `infra/good`: 1 to add, 1 to change\n")
+    assert "a report cannot be applied. To prepare an apply, comment `tf plan infra/good`" in rendered
     assert "```diff" in rendered
-    assert "> <summary>Setup" in rendered
-    assert "> <summary>Security" in rendered
-    assert "> <summary>Cost" in rendered
-
-
-@pytest.mark.parametrize("artifacts", [
-    {name: _fixture_text(name) for name in ("init.out", "validate.out", "tf/plan.out", "tfsec.json", "infracost.json")},
-])
-def test_folder_comment_drift_uses_report_layout(artifacts):
-    rendered = folder_comment("infra/good", {"status": "succeeded", "account_id": "123456789012"}, artifacts, action="drift")
-
-    for heading in ("> <summary>Setup", "> <summary>Plan", "> <summary>Security", "> <summary>Cost"):
-        assert heading in rendered
+    assert "<summary>Security findings</summary>" in rendered
 
 
 def test_folder_comment_null_error_renders_unknown_error():

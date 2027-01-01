@@ -5,15 +5,20 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import time
 from pathlib import Path
 from typing import Any, Protocol, cast
 
 import boto3
+import requests
+import yaml
+from botocore.exceptions import BotoCoreError, ClientError
 
 from src.core.errors import BudgetUnmintableError, ConfigResolutionError, LockHeldError
 from src.core.logging import get_logger
 from src.core.models import FolderConfig
+from src.core.terminal_evidence import redact_and_bound_terminal_evidence
 from src.domain.accounts.aliases import AccountAlias, load_account_alias
 from src.domain.accounts.binding import (
     account_binding_from_alias,
@@ -44,6 +49,7 @@ from src.domain.formatters.command_text import normalized_command_context_line
 from src.domain.locks import run_lock
 from src.domain.run.limits import MAX_FOLDERS_PER_REQUEST
 from src.platform.aws.run_registry import set_run_deadline
+from src.platform.aws.run_registry import set_run_failure
 from src.platform.aws.run_registry import set_run_pipeline_metadata
 from src.platform.aws.run_registry import put_folder_gate_observations
 from src.platform.aws.ssm import get_github_token
@@ -260,7 +266,53 @@ def _confirmed_pipeline_state_step_index(webhook: dict[str, Any]) -> int | None:
     return step_index - 1
 
 
-def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
+_RECORDED_ERRORS = (
+    ValueError, RuntimeError, BotoCoreError, ClientError, requests.RequestException,
+    subprocess.TimeoutExpired, yaml.YAMLError,
+)
+
+
+def _failure_reason(error: Exception) -> str:
+    """Return openci-tf's own message. Any other message can repeat input, a URL or an account."""
+    if type(error) in (ValueError, RuntimeError) or type(error).__module__.startswith("src."):
+        return str(redact_and_bound_terminal_evidence(str(error)))
+    if isinstance(error, ClientError):
+        code = error.response.get("Error", {}).get("Code", "no code")
+        return f"AWS refused {error.operation_name} ({code})"
+    if isinstance(error, BotoCoreError):
+        return "AWS could not be reached or its credentials are not usable"
+    if isinstance(error, requests.RequestException):
+        if error.response is not None:
+            return f"GitHub answered a request with HTTP {error.response.status_code}"
+        return "GitHub gave no usable answer"
+    if isinstance(error, subprocess.TimeoutExpired):
+        return "git did not finish in time"
+    if isinstance(error, yaml.YAMLError):
+        mark = getattr(error, "problem_mark", None)
+        return "a configuration file is not valid YAML" + (f" at line {mark.line + 1}" if mark else "")
+    return "a value in the request or the configuration could not be read"
+
+
+def _record_failure(run_id: str, error: Exception) -> None:
+    """Keep the reason for the pull request comment. The state machine drops it."""
+    try:
+        set_run_failure(run_id, stage="resolve", summary=_failure_reason(error))
+    except (BotoCoreError, ClientError) as failure:
+        logger.warning("run failure not recorded: %s", type(failure).__name__, extra={"run_id": run_id})
+
+
+def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    """Resolve the run. What stops it is recorded on the run and raised again."""
+    try:
+        return _resolve(event, context)
+    except _RECORDED_ERRORS as error:
+        run_id = event.get("run_id")
+        if os.environ.get("RUN_REGISTRY_TABLE_NAME") and isinstance(run_id, str) and run_id:
+            _record_failure(run_id, error)
+        raise
+
+
+def _resolve(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     """Return bounded Map input and skipped lock outcomes for a safe action."""
     action = event["action"]
     if action not in _SAFE_ACTIONS:

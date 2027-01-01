@@ -1376,7 +1376,7 @@ def test_pipeline_apply_footer_renders_next_step_and_completion():
     }
     assert (
         _pipeline_mutation_footer(complete_event, "apply", outcomes, [])
-        == "> [!NOTE]\n> Pipeline `data/primary` complete (2 folders applied)."
+        == "> [!NOTE]\n> Every step of pipeline `data/primary` has a confirmed success (2 folders applied)."
     )
     assert _pipeline_mutation_footer(event, "apply", [{"status": "failed"}], []) is None
 

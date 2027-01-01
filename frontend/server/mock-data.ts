@@ -200,6 +200,9 @@ interface MockFolder {
   manifest_sha256?: string;
   outcome?: { succeeded: boolean; error: string };
   plan_counts?: { add: number; change: number; destroy: number };
+  resource_changes?: Array<{ address: string; action: string }>;
+  resource_changes_truncated?: boolean;
+  failure_details?: { stage: string; summary?: string; detail?: string; file?: string; line?: number; error_count?: number };
   unmerged_apply?: {
     pr_number: number;
     applied_at: number;
@@ -226,12 +229,95 @@ const folder = (run_id: string, path: string, status: string, offset: number, ma
   } : {}),
 });
 
+const networkChanges = [
+  { address: "data.aws_ami.base", action: "read" },
+  {
+    address: 'module.network["production-ap-northeast-1"].module.private_subnets.aws_route_table_association.internal["subnet-0a1b2c3d4e5f60718"]',
+    action: "create",
+    fields: [{ path: "id", change: "add", unknown_after_apply: true }],
+  },
+  {
+    address: "aws_instance.gateway",
+    action: "update",
+    fields: [
+      { path: "instance_type", change: "update", before: '"t3.nano"', after: '"t3.micro"' },
+      { path: "user_data", change: "update", sensitive: true },
+      { path: "metadata", change: "update", multiline: true },
+    ],
+  },
+  {
+    address: "aws_subnet.private",
+    action: "replace",
+    replace_order: "delete_then_create",
+    fields: [
+      { path: "cidr_block", change: "update", before: '"10.0.1.0/24"', after: '"10.0.2.0/24"', forces_replacement: true },
+      { path: "id", change: "update", before: '"subnet-0a1b2c3d4e5f60718"', unknown_after_apply: true },
+    ],
+    fields_omitted: 2,
+  },
+  {
+    address: 'aws_route.legacy["old"]',
+    action: "delete",
+    reason: 'because key ["old"] is not in for_each map',
+    fields: [{ path: "destination_cidr_block", change: "remove", before: '"10.9.0.0/16"' }],
+  },
+];
+
+const networkText = [
+  "Terraform will perform the following actions:",
+  "",
+  '  # aws_route.legacy["old"] will be destroyed',
+  '  # (because key ["old"] is not in for_each map)',
+  '  - resource "aws_route" "legacy" {',
+  '      - destination_cidr_block = "10.9.0.0/16" -> null',
+  "    }",
+  "",
+  "  # aws_subnet.private must be replaced",
+  '-/+ resource "aws_subnet" "private" {',
+  '      ~ cidr_block = "10.0.1.0/24" -> "10.0.2.0/24" # forces replacement',
+  '      ~ id         = "subnet-0a1b2c3d4e5f60718" -> (known after apply)',
+  "    }",
+  "",
+  "  # aws_instance.gateway will be updated in-place",
+  '  ~ resource "aws_instance" "gateway" {',
+  '      ~ instance_type = "t3.nano" -> "t3.micro"',
+  "      ~ user_data     = (hidden)",
+  "    }",
+].join("\n");
+
+// Shaped like GET .../artifacts?view=plan. A second page starts at next_line.
+export const mockPlans: Record<string, Array<Record<string, unknown>>> = {
+  "run-complete/infra/network": [
+    {
+      view: "plan", artifact: "tf/plan.out", text: networkText, first_line: 1, next_line: 20,
+      plan_counts: { add: 2, change: 1, destroy: 2 }, changes: networkChanges,
+    },
+    {
+      view: "plan", artifact: "tf/plan.out", first_line: 20,
+      text: '\n  # data.aws_ami.base will be read during apply\n <= data "aws_ami" "base" {\n    }\n\nPlan: 2 to add, 1 to change, 2 to destroy.',
+    },
+  ],
+  "run-complete/infra/dns": [{
+    view: "plan", artifact: "tf/plan.out", first_line: 1, plan_counts: { add: 0, change: 0, destroy: 0 }, changes: [],
+    text: "No changes. Your infrastructure matches the configuration.",
+  }],
+  "run-drift/infra/edge": [{
+    view: "plan", artifact: "tf/plan.out", first_line: 1, plan_counts: { add: 0, change: 1, destroy: 0 },
+    text: '  # aws_security_group.edge will be updated in-place\n  ~ resource "aws_security_group" "edge" {\n      ~ description = "edited by hand" -> "edge"\n    }\n\nPlan: 0 to add, 1 to change, 0 to destroy.',
+    changes: [{
+      address: "aws_security_group.edge", action: "update",
+      fields: [{ path: "description", change: "update", before: '"edited by hand"', after: '"edge"' }],
+    }],
+  }],
+};
+
 export const mockFolders: Record<string, ReturnType<typeof folder>[]> = {
   "run-progress": [folder("run-progress", "infra/api", "running", -70, false)],
   "run-complete": [
     {
       ...folder("run-complete", "infra/network", "succeeded", -6_960),
-      plan_counts: { add: 0, change: 1, destroy: 2 },
+      plan_counts: { add: 2, change: 1, destroy: 2 },
+      resource_changes: networkChanges.map(({ address, action }) => ({ address, action })),
       unmerged_apply: {
         pr_number: 471,
         applied_at: now - 2 * DAY,
@@ -241,14 +327,14 @@ export const mockFolders: Record<string, ReturnType<typeof folder>[]> = {
         author: "sample-author",
       },
     },
-    folder("run-complete", "infra/dns", "succeeded", -6_900),
+    { ...folder("run-complete", "infra/dns", "succeeded", -6_900), plan_counts: { add: 0, change: 0, destroy: 0 }, resource_changes: [] },
   ],
   "run-failed": [
     folder("run-failed", "infra/api", "succeeded", -13_850),
-    { ...folder("run-failed", "infra/database", "failed", -13_780), outcome: { succeeded: false, error: "terraform validate exited 1: unsupported argument at database/main.tf:42" } },
+    { ...folder("run-failed", "infra/database", "failed", -13_780), outcome: { succeeded: false, error: "terraform validate exited 1: unsupported argument at database/main.tf:42" }, failure_details: { stage: "validate", summary: "Unsupported argument", detail: "An argument named \"size\" is not expected here.", file: "main.tf", line: 42, error_count: 2 } },
   ],
   "run-drift": [
-    { ...folder("run-drift", "infra/edge", "succeeded", -DAY + 330), drift_detected: true },
+    { ...folder("run-drift", "infra/edge", "succeeded", -DAY + 330), drift_detected: true, plan_counts: { add: 0, change: 1, destroy: 0 }, resource_changes: [{ address: "aws_security_group.edge", action: "update" }] },
   ],
   "run-drift-clean": [
     { ...folder("run-drift-clean", "infra/network", "succeeded", -DAY - 620), drift_detected: false },
@@ -267,12 +353,13 @@ const entry = (name: string, run: string, path: string, expires: number, size = 
 });
 
 function manifest(run: string, path: string, action: string, expires: number, failure_reason?: string) {
-  const planName = action === "drift" ? "drift.json" : "tf/plan.out";
   const entries = [
     entry("init.out", run, path, expires, 928),
     entry("validate.out", run, path, expires, 314),
-    entry(planName, run, path, expires, 5_842),
+    entry("tf/plan.out", run, path, expires, 5_842),
+    entry("drift.json", run, path, expires, 64),
   ];
+  if (failure_reason) entries.length = 2;
   if (action !== "drift" && !failure_reason) {
     entries.push({ ...entry("plan.tfplan", run, path, expires, 8_413_120), content_type: "application/octet-stream" });
     entries.push(entry("tfsec.json", run, path, expires, 2_048));

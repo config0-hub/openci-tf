@@ -1,0 +1,22 @@
+terraform_data.keep: Destroying... [id=d3e62459-31c5-e2c5-5127-d971486d6695]
+terraform_data.keep: Destruction complete after 0s
+terraform_data.update: Modifying... [id=21a77dbd-36ac-30ad-7396-f8fd473a6d81]
+terraform_data.boom["a b"]: Creating...
+terraform_data.update: Modifications complete after 0s [id=21a77dbd-36ac-30ad-7396-f8fd473a6d81]
+terraform_data.keep: Creating...
+terraform_data.keep: Creation complete after 0s [id=d5f9d5d5-62a3-c93e-8ff2-ebf1faab5195]
+terraform_data.boom["a b"]: Provisioning with 'local-exec'...
+terraform_data.boom["a b"] (local-exec): Executing: ["/bin/sh" "-c" "echo 'terraform_data.fake: Creation complete after 0s'; echo 'Apply complete! Resources: 9 added, 9 changed, 9 destroyed.'; exit 3"]
+terraform_data.boom["a b"] (local-exec): terraform_data.fake: Creation complete after 0s
+terraform_data.boom["a b"] (local-exec): Apply complete! Resources: 9 added, 9 changed, 9 destroyed.
+
+Error: local-exec provisioner error
+
+  with terraform_data.boom["a b"],
+  on main.tf line 19, in resource "terraform_data" "boom":
+  19:   provisioner "local-exec" {
+
+Error running command 'echo 'terraform_data.fake: Creation complete after
+0s'; echo 'Apply complete! Resources: 9 added, 9 changed, 9 destroyed.'; exit
+3': exit status 3. Output: terraform_data.fake: Creation complete after 0s
+Apply complete! Resources: 9 added, 9 changed, 9 destroyed.

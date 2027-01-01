@@ -292,9 +292,9 @@ describe("resource changes in drift detail", () => {
     expect(html).toContain("4 to add");
     expect(html).not.toContain("So far");
   });
-  it("claims nothing before a result and stays off plans", () => {
+  it("claims nothing before a result and treats plans like drift checks", () => {
     expect(detail({ status: "running" }, folder("infra/a", { status: "in_progress" }))).not.toMatch(/resource change/i);
     expect(detail({ status: "failed" }, folder("infra/a", { status: "failed" }))).not.toMatch(/resource change/i);
-    expect(detail({ action: "plan" }, folder("infra/a"))).not.toMatch(/resource change/i);
+    expect(detail({ action: "plan" }, folder("infra/a"))).toContain("The resource list is unavailable for this check.");
   });
 });

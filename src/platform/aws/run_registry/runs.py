@@ -136,6 +136,30 @@ def set_run_deadline(run_id: str, deadline_at: str) -> None:
     )
 
 
+def set_run_failure(run_id: str, *, stage: str, summary: str) -> None:
+    """Keep why the run stopped before any folder ran. The state machine keeps only the step name."""
+    _shared._table().update_item(
+        Key={"pk": run_pk(run_id), "sk": run_meta_sk()},
+        UpdateExpression="SET #failure = :failure, updated_at = :updated",
+        ConditionExpression="attribute_exists(pk)",
+        ExpressionAttributeNames={"#failure": "failure"},
+        ExpressionAttributeValues={
+            ":failure": {"stage": stage, "summary": summary},
+            ":updated": int(time.time()),
+        },
+    )
+
+
+def set_run_requester(run_id: str, login: str) -> None:
+    """Name who asked for the confirmed change. The run itself was started by the confirmation."""
+    _shared._table().update_item(
+        Key={"pk": run_pk(run_id), "sk": run_meta_sk()},
+        UpdateExpression="SET requested_by = :requested_by, updated_at = :updated",
+        ConditionExpression="attribute_exists(pk)",
+        ExpressionAttributeValues={":requested_by": login, ":updated": int(time.time())},
+    )
+
+
 def set_run_pipeline_metadata(run_id: str, *, pipeline: str, step_count: int) -> None:
     """Persist resolved pipeline metadata from the pinned checkout resolution."""
     if not pipeline:

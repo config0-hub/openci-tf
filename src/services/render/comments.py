@@ -4,22 +4,29 @@
 
 from __future__ import annotations
 
+import re
+from functools import partial
 from typing import Any, Callable
 
 import requests
 
 from src.domain.formatters.artifacts import (
+    PENDING_MARK,
     bound_comment,
     ensure_trailing_status_comment_marker,
     metadata_section,
     prominent_command_header,
+    run_details,
+    split_run_details,
     status_comment_marker_prefix,
 )
+from src.domain.formatters.outcome_text import actors_line
 from src.domain.github.comment_object_id import (
     body_has_legacy_opaque_tag,
     body_has_status_comment_marker_prefix,
     body_has_trailing_managed_marker,
     comment_type_for_action,
+    find_trailing_comment_object_marker,
     folder_value_for_comment,
     format_comment_object_marker,
     legacy_folder_suffix,
@@ -159,8 +166,11 @@ def _with_command_context(
         if isinstance(event.get("requested_comment_body"), str)
         else None,
         commit_hash=commit_hash if isinstance(commit_hash, str) else None,
+        actors=actors_line(webhook),
     )
-    parts = [header, body]
+    # The result comes first. Links, files and run ids share the one closing disclosure.
+    visible, details = split_run_details(body)
+    metadata = ""
     if include_metadata:
         metadata = _command_context_from_event(
             event,
@@ -171,9 +181,11 @@ def _with_command_context(
             include_account=include_account,
             include_source_plan_run_id=include_source_plan_run_id,
         )
-        if metadata:
-            parts.append(metadata)
-    composed = "\n\n".join(parts)
+        if details and metadata:
+            _, metadata_lines = split_run_details(metadata)
+            metadata = run_details(details, metadata_lines)
+    parts = [visible, header, metadata or run_details(details)]
+    composed = "\n\n".join(part for part in parts if part)
     if run_id and status_comment_marker_prefix(run_id) in composed:
         composed = ensure_trailing_status_comment_marker(composed, run_id)
     return composed
@@ -191,15 +203,30 @@ def _bot_authored_comment_ids(
     return [comment["id"] for comment in find_bot_comments(client, repo, pr, *rules)]
 
 
+_READ_FAILURE = "pipeline-failure"
+# Releases before the per-run slot put apply and destroy failures in the shared one.
+_MUTATION_COMMAND_LINE = re.compile(r"^\*\*Requested command:\*\* ", re.MULTILINE)
+
+
+def _failure_suffix(action: str, run_id: str) -> str:
+    """Give each stopped apply or destroy its own comment. Only read failures replace each other."""
+    return f"{_READ_FAILURE}-{run_id}" if action in {"apply", "destroy"} else _READ_FAILURE
+
+
 def _delete_and_repost_unmanaged(
     client: GitHubClient, repo: str, pr: int, body: str, suffix: str
 ) -> int:
     tag = legacy_opaque_tag(repo, pr, suffix)
+
+    def is_replaced(old: str) -> bool:
+        kept = suffix == _READ_FAILURE and _MUTATION_COMMAND_LINE.search(old)
+        return body_has_legacy_opaque_tag(old, tag) and not kept
+
     for comment_id in _bot_authored_comment_ids(
         client,
         repo,
         pr,
-        (tag, lambda body: body_has_legacy_opaque_tag(body, tag)),
+        (tag, is_replaced),
     ):
         client.delete_comment(repo, comment_id)
     return client.create_comment(repo, pr, bound_comment(body, suffix=f"\n\n#{tag}"))
@@ -228,6 +255,13 @@ def _legacy_suffix_for_managed_comment(
     return legacy_folder_suffix(folder)
 
 
+# A destroy and its preview share a marker. This is the first line of the pipeline result,
+# in this release and in the one before it.
+_PIPELINE_DESTROY_RESULT = re.compile(
+    r"^(?:## Pipeline destroy `|> \*\*Pipeline destroy · checkpoint )", re.MULTILINE
+)
+
+
 def _delete_managed_comment(
     client: GitHubClient,
     repo: str,
@@ -235,14 +269,21 @@ def _delete_managed_comment(
     marker: str,
     *,
     legacy_suffix: str,
+    preview: bool = False,
 ) -> None:
+    """Delete what the next comment replaces. A destroy preview never replaces a pipeline result."""
     legacy_tag = legacy_opaque_tag(repo, pr, legacy_suffix)
+
+    def is_replaced(body: str) -> bool:
+        kept = preview and _PIPELINE_DESTROY_RESULT.search(body)
+        return body_has_trailing_managed_marker(body, marker) and not kept
+
     for comment_id in _bot_authored_comment_ids(
         client,
         repo,
         pr,
         (legacy_tag, lambda body: body_has_legacy_opaque_tag(body, legacy_tag)),
-        (marker, lambda body: body_has_trailing_managed_marker(body, marker)),
+        (marker, is_replaced),
     ):
         client.delete_comment(repo, comment_id)
 
@@ -267,6 +308,7 @@ def _delete_and_repost(
         legacy_suffix=_legacy_suffix_for_managed_comment(
             action, folder, report_all=report_all
         ),
+        preview=action == "plan_destroy",
     )
     suffix = f"\n\n{marker}" if emit_marker else ""
     return client.create_comment(repo, pr, bound_comment(body, suffix=suffix))
@@ -329,7 +371,54 @@ def _delete_generated_comment(
         legacy_suffix=_legacy_suffix_for_managed_comment(
             action, folder, report_all=report_all
         ),
+        preview=action == "plan_destroy",
     )
+
+
+# No discovered folder starts with "./", so these never name the comment of a real folder.
+SKIPPED_LIST = "./skipped"
+
+
+def _skip_notice_key(folder: str) -> str:
+    return f"{SKIPPED_LIST}/{folder}"
+
+
+def _run_list_key(run_id: str | None) -> str:
+    """Keep the progress list of a run that skipped a folder apart from the list of the owning run."""
+    return f"./run/{run_id}"
+
+
+def _delete_skip_notices(client: GitHubClient, repo: str, pr: int, action: str, folders: list[str]) -> None:
+    """Remove what an earlier run said about folders that this run now holds."""
+    markers = [
+        _managed_comment_marker(repo, pr, action, key)
+        for key in (SKIPPED_LIST, *(_skip_notice_key(folder) for folder in folders))
+    ]
+    rules = [(marker, partial(_has_marker, marker)) for marker in markers]
+    for comment_id in _bot_authored_comment_ids(client, repo, pr, *rules):
+        delete_acknowledged_command_comment(client, repo, comment_id)
+
+
+def _has_marker(marker: str, body: str) -> bool:
+    return body_has_trailing_managed_marker(body, marker)
+
+
+def _delete_pending_comments(client: GitHubClient, repo: str, pr: int, run_id: str) -> None:
+    """Delete the progress comments this run leaves behind when it stops before its results."""
+
+    def is_pending(body: str) -> bool:
+        first = body.lstrip().split("\n", 1)[0].removeprefix("## ")
+        marker = find_trailing_comment_object_marker(body)
+        return (
+            marker is not None
+            and (first.startswith(PENDING_MARK) or marker["folder"] == _run_list_key(run_id))
+            and marker["repo_name"] == repo
+            and marker["pr_number"] == str(pr)
+        )
+
+    # The run is the key. A report and an automatic plan do not name their folders.
+    for comment_id in _bot_authored_comment_ids(client, repo, pr, (f"`{run_id}`", is_pending)):
+        delete_acknowledged_command_comment(client, repo, comment_id)
 
 
 def _delete_transient_status_comment(

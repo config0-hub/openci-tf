@@ -1,0 +1,7 @@
+
+Error: Unsupported argument
+
+  on bad.tf line 2, in resource "terraform_data" "z":
+   2:   nope = 1
+
+An argument named "nope" is not expected here.

@@ -6,6 +6,14 @@ from __future__ import annotations
 from typing import Any
 
 
+def is_config_failure(item: dict[str, Any]) -> bool:
+    """Say whether this outcome or registry row stands for a configuration that did not resolve.
+
+    Its folder name is ``config``, which a real folder can have too. A real folder has an account.
+    """
+    return item.get("folder") == "config" and not item.get("account_id")
+
+
 def normalize_map_outcome(raw: dict[str, Any]) -> dict[str, Any]:
     """Flatten outer Map item shape into bounded folder outcome fields."""
     folder = raw.get("folder", "unknown")

@@ -97,7 +97,7 @@ def test_one_failed_folder_leaves_the_others_their_own_result(
     body = run.comments["all"]
     for folder in ("infra/vpc", "infra/ec2", "infra/app"):
         assert f"# plan of {folder}" in body
-    assert "| 2/3 | `infra/rds` | unavailable |" in body
+    assert "- Step 2/3 · ❌ `infra/rds`: failed" in body
     assert "not run" not in body.lower()
 
 
@@ -112,9 +112,9 @@ def test_failed_drift_folder_does_not_hide_the_others(definition: dict[str, Any]
     assert set(run.rows) == set(_FOLDERS)
     assert run.locks == {}
     body = run.comments["all"]
-    assert "Step 1/3 · infra/vpc · failed" in body
-    assert "Step 2/3 · infra/rds, infra/ec2 · ok" in body
-    assert "Step 3/3 · infra/app · ok" in body
+    assert "- Step 1/3: `infra/vpc`, failed" in body
+    assert "- Step 2/3: `infra/rds`, `infra/ec2`, finished" in body
+    assert "- Step 3/3: `infra/app`, finished" in body
     assert "not run" not in body.lower()
 
 
@@ -192,7 +192,8 @@ def test_no_affected_folder_ends_in_the_render_without_a_map(
     assert run.maps == []
     assert run.rows == {}
     assert run.run["status"] == "succeeded"
-    assert "## Plan skipped" in run.comments["all"]
+    assert "## Plan skipped" in run.comments["./skipped"]
+    assert "all" not in run.comments
 
 
 @pytest.mark.parametrize("placeholder_fails", [False, True])
@@ -212,7 +213,9 @@ def test_locked_folders_end_in_the_render_without_a_map(
     assert run.maps == []
     assert run.run["status"] == "skipped"
     assert _rows(run, "status") == {"infra/vpc": "in_progress", "infra/rds": "in_progress"}
-    assert "Run already in progress (exec other)." in run.comments["infra/vpc"]
+    assert "Run already in progress (exec other)." in run.comments["./skipped/infra/vpc"]
+    # The comments of the run that holds the folders stay.
+    assert not {"infra/vpc", "infra/rds", "all"} & set(run.comments)
     assert run.locks == {"infra/vpc": "other", "infra/rds": "other"}
 
 
@@ -241,3 +244,7 @@ def test_one_locked_folder_refuses_the_whole_pipeline(definition: dict[str, Any]
     assert _rows(run, "status") == {"config": "infrastructure_error"}
     assert run.rows["config"]["execution_id"] == f"config-{RUN_ID}"
     assert run.locks == {"infra/app": "other"}
+    # The state machine keeps only the step name. The reason is on the run.
+    assert run.run["failure"] == {
+        "stage": "resolve", "summary": "folder 'infra/app' is locked during pipeline resolution",
+    }

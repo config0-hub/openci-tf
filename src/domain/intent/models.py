@@ -39,6 +39,7 @@ class IntentRecord:
     requested_comment_body: str | None = None
     intent_comment_id: int | None = None
     intent_id: str | None = None
+    requested_by: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -80,6 +81,8 @@ class IntentRecord:
             payload["intent_comment_id"] = self.intent_comment_id
         if self.intent_id is not None:
             payload["intent_id"] = self.intent_id
+        if self.requested_by is not None:
+            payload["requested_by"] = self.requested_by
         return payload
 
 

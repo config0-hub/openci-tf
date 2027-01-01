@@ -258,6 +258,7 @@ _FULL = IntentRecord(
     requested_comment_body="tf destroy pipeline proj1 step 2",
     intent_comment_id=4343,
     intent_id="intent-0011223344556677",
+    requested_by="octocat",
 )
 _REQUIRED_FIELDS = {
     "token",

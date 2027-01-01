@@ -16,6 +16,8 @@ from src.domain.run.limits import (
     MAX_REQUEST_BODY_BYTES,
 )
 
+# A GitHub login, with the underscore of a managed user and the suffix of an app. It holds no Markdown or HTML.
+GITHUB_LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,99}(?:\[bot\])?")
 _API_ACTIONS = frozenset({"plan", "drift", "report"})
 _SAFE_ACTIONS = frozenset({"plan", "drift", "report", "plan_destroy"})
 _MUTATION_ACTIONS = frozenset({"apply", "destroy"})

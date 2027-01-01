@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError
 
-from src.domain.engine.artifact_paths import artifact_names, build_folder_artifact_keys_for_run
+from src.domain.engine.artifact_paths import artifact_names
 from src.domain.formatters.artifacts import (
     PRINTED_ARTIFACTS,
     folder_comment,
@@ -20,8 +20,8 @@ from src.domain.formatters.artifacts import (
     summary,
 )
 from src.platform.aws import s3
-from src.services.render import artifact_access
 from src.services.render import handler as render
+from tests.helpers.stored_run import FakeS3, StoredRun
 
 _FOLDER = "infra/a"
 _RUN_ID = "1787000000000.abc12345"
@@ -111,19 +111,18 @@ def test_one_source_plan_read_per_applied_folder(monkeypatch, webhook, manifest,
     plan_texts_read: list[str] = []
     monkeypatch.setattr(render, "list_text_prefix", lambda *_: {})
     monkeypatch.setattr(
-        render, "get_bounded_json", lambda _bucket, key, _max: manifests_read.append(key) or manifest
+        render, "_verified_manifest", lambda _outcome, *, folder, **_: manifests_read.append(folder) or manifest
     )
-    # The source plan has no text, so the renderer looks for it under each key it knows.
     monkeypatch.setattr(
-        artifact_access, "get_object_bytes", lambda _bucket, key, _max: plan_texts_read.append(key)
+        render, "_fetch_source_plan_text", lambda **source: plan_texts_read.append(source["source_run_id"])
     )
 
     render.handler(
         _render_event("apply", {"manifest_s3_uri": "s3://tmp/run/manifest.json"}, **webhook), None
     )
 
-    assert manifests_read == ["run/manifest.json"]
-    assert len(plan_texts_read) == plan_text_reads
+    assert manifests_read == [_FOLDER]
+    assert plan_texts_read == [_SOURCE_RUN_ID] * plan_text_reads
     assert len(posted) == 1
     assert (_SOURCE_RUN_ID in posted[0]) is bool(manifest)
 
@@ -196,40 +195,27 @@ def test_formatters_read_only_the_listed_artifacts(monkeypatch):
 
 
 def test_artifact_downloads_per_planned_folder(monkeypatch):
-    prefix = build_folder_artifact_keys_for_run(
-        repo_name="org/repo",
-        run_id=_RUN_ID,
-        folder_path=_FOLDER,
-        pr_number=7,
-        pointer_type="plan",
-    ).prefix
     assert set(artifact_names("plan")) < set(_PLAN_ARTIFACTS)
     downloads: list[str] = []
 
-    class S3:
-        def list_objects_v2(self, **request: Any) -> dict[str, Any]:
-            assert request["Prefix"] == prefix
-            return {
-                "Contents": [
-                    {"Key": f"{prefix}{name}", "Size": len(text)}
-                    for name, text in _PLAN_ARTIFACTS.items()
-                ]
-            }
-
+    class CountedS3(FakeS3):
         def get_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
-            name = Key.removeprefix(prefix)
-            downloads.append(name)
-            return {"ContentType": "text/plain", "Body": BytesIO(_PLAN_ARTIFACTS[name].encode())}
+            downloads.append(Key)
+            return super().get_object(Bucket=Bucket, Key=Key)
 
     posted = _posted_comments(monkeypatch)
-    monkeypatch.setattr(s3.boto3, "client", lambda *_, **__: S3())
+    texts = {name: _PLAN_ARTIFACTS[name] for name in artifact_names("plan")}
+    run = StoredRun(CountedS3(monkeypatch), "plan", _RUN_ID, _FOLDER, texts)
+    downloads.clear()
     # Not counted here: one GET that checks the plan metadata, by its own key and limit.
     monkeypatch.setattr(render, "_plan_artifact_metadata", lambda *_, **__: None)
 
-    render.handler(_render_event("plan", {}), None)
+    render.handler(_render_event("plan", run.outcome["output"]), None)
 
-    assert sorted(downloads) == sorted(PRINTED_ARTIFACTS.intersection(_PLAN_ARTIFACTS))
-    assert len(downloads) == 7
+    # One more GET reads the manifest, which says which bytes each printed text must have.
+    names = [key.removeprefix(run.prefix) for key in downloads]
+    assert sorted(names) == sorted(["manifest.json", *PRINTED_ARTIFACTS.intersection(_PLAN_ARTIFACTS)])
+    assert len(downloads) == 8
     assert len(posted) == 1
     # A name that is listed and not downloaded still gets its link.
     for name in ("manifest.json", "plan.tfplan", "plan.tfplan.sha256", "plan-metadata.json"):

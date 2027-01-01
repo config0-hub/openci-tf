@@ -130,7 +130,7 @@ def test_a_later_attempt_clears_the_old_error(table, transact):
         summary = transact.call_args.kwargs["transact_items"][1]["Update"]
         expression = summary["UpdateExpression"]
         _, clause, names = expression.partition(" REMOVE ")
-        plan_fields = ", plan_counts, resource_changes, resource_changes_truncated"
+        plan_fields = ", plan_counts, resource_changes, resource_changes_truncated, apply_result, failure_details"
         assert clause + names == (removed or " REMOVE ") + plan_fields.removeprefix("" if removed else ", ")
         error = (outcome or {}).get("error")
         assert summary["ExpressionAttributeValues"].get(":outcome") == (

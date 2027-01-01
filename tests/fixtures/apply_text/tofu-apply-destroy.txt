@@ -1,0 +1,10 @@
+terraform_data.secret: Destroying... [id=a5cf432d-c5cb-57a8-3b7b-e4aac92572c7]
+terraform_data.secret: Destruction complete after 0s
+terraform_data.update: Destroying... [id=21a77dbd-36ac-30ad-7396-f8fd473a6d81]
+terraform_data.boom["a b"]: Destroying... [id=aec420e5-7e7d-97a6-3fc3-26c8f2a5cdb9]
+terraform_data.update: Destruction complete after 0s
+terraform_data.boom["a b"]: Destruction complete after 0s
+terraform_data.keep: Destroying... [id=d5f9d5d5-62a3-c93e-8ff2-ebf1faab5195]
+terraform_data.keep: Destruction complete after 0s
+
+Apply complete! Resources: 0 added, 0 changed, 4 destroyed.

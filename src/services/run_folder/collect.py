@@ -12,10 +12,12 @@ from datetime import datetime, timezone
 from botocore.exceptions import BotoCoreError, ClientError
 
 from src.core.logging import get_logger
-from src.core.terminal_evidence import redact_and_bound_terminal_evidence
+from src.core.terminal_evidence import redact_and_bound_terminal_evidence, redact_split_secrets
 from src.domain.engine.artifact_limits import MAX_DONE_MARKER_BYTES, MAX_MANIFEST_BYTES, MAX_RAW_ARTIFACT_BYTES
 from src.domain.engine.artifact_paths import pr_pointer_key
+from src.domain.engine.apply_result import parse_apply_result
 from src.domain.engine.checks import rules_pin
+from src.domain.engine.failure_details import parse_failure_details
 from src.domain.engine.run_artifact_layout import (
     manifest_key_for_layout,
     resolve_run_artifact_layout,
@@ -41,6 +43,7 @@ from src.platform.aws.run_registry import (
 )
 from src.platform.aws.run_registry.step_index import registry_step_index_from_state
 from src.platform.aws.s3 import (
+    ObjectTooLargeError,
     get_bounded_json,
     get_object_bytes,
     head_object,
@@ -55,6 +58,16 @@ logger = get_logger(__name__)
 _MAX_COLLECT_ATTEMPTS = 3
 _MAX_DRIFT_RESULT_BYTES = 1_024
 _STEP_OUTPUT_TAIL_CHARS = 300
+# The command order of one run. The last output with an error names the stage that failed.
+_STAGE_OUTPUTS = (
+    ("init.out", "init"),
+    ("validate.out", "validate"),
+    ("tf/plan.out", "plan"),
+    ("destroy.plan.out", "plan"),
+    ("plan-show.out", "show"),
+    ("apply.out", "apply"),
+    ("destroy.out", "destroy"),
+)
 
 
 def _step_failure_evidence(done_uri: str) -> str:
@@ -69,7 +82,7 @@ def _step_failure_evidence(done_uri: str) -> str:
     lines: list[str] = []
     if isinstance(output, str):
         covered = 0
-        for line in reversed(output.splitlines()):
+        for line in reversed(redact_split_secrets(output).splitlines()):
             lines.insert(0, str(redact_and_bound_terminal_evidence(line)))
             covered += len(line) + 1
             if covered >= _STEP_OUTPUT_TAIL_CHARS:
@@ -207,25 +220,53 @@ def _drift_result(
     return payload["drift"]
 
 
-def _plan_summary(manifest: dict, *, action: str, tmp_bucket: str) -> dict[str, object] | None:
-    """Summarize the plan text the manifest vouches for. Unverified text gives no summary."""
-    if action not in {"plan", "report", "drift", "plan_destroy"}:
-        return None
-    name = "destroy.plan.out" if action == "plan_destroy" else "tf/plan.out"
-    entry = next((item for item in manifest["entries"] if item["name"] == name), None)
+def _verified_text(manifest: dict, name: str, tmp_bucket: str) -> str | None:
+    """Read one output the manifest vouches for. None when it is absent or not the same bytes."""
+    entry = next((item for item in manifest.get("entries", []) if item["name"] == name), None)
     prefix = f"s3://{tmp_bucket}/"
     if entry is None or not entry["s3_uri"].startswith(prefix):
         return None
     body = get_object_bytes(tmp_bucket, entry["s3_uri"].removeprefix(prefix), MAX_RAW_ARTIFACT_BYTES)
     if body is None or hashlib.sha256(body).hexdigest() != entry["checksum"]:
-        logger.warning("plan summary unavailable", extra={"folder": manifest["folder"]})
+        logger.warning("%s does not match its manifest", name, extra={"folder": manifest["folder"]})
         return None
     try:
-        text = body.decode("utf-8")
+        return body.decode("utf-8")
     except UnicodeDecodeError:
-        logger.warning("plan summary unavailable", extra={"folder": manifest["folder"]})
+        logger.warning("%s is not text", name, extra={"folder": manifest["folder"]})
         return None
-    return parse_plan_summary(text).registry_fields()
+
+
+def _plan_summary(manifest: dict, *, action: str, tmp_bucket: str) -> dict[str, object] | None:
+    """Summarize the plan text the manifest vouches for. Unverified text gives no summary."""
+    if action not in {"plan", "report", "drift", "plan_destroy"}:
+        return None
+    text = _verified_text(manifest, "destroy.plan.out" if action == "plan_destroy" else "tf/plan.out", tmp_bucket)
+    return None if text is None else parse_plan_summary(text).registry_fields()
+
+
+def _outcome_evidence(manifest: dict, *, action: str, succeeded: bool, tmp_bucket: str) -> dict[str, object]:
+    """Read what a mutation did and why a folder failed, from output the manifest vouches for.
+
+    The run is already over, so output that cannot be read must not change its result.
+    """
+    evidence: dict[str, object] = {}
+    try:
+        if action in {"apply", "destroy"}:
+            text = _verified_text(manifest, f"{action}.out", tmp_bucket)
+            if text is not None and (result := parse_apply_result(text)):
+                evidence["apply_result"] = result
+        if not succeeded:
+            for name, stage in reversed(_STAGE_OUTPUTS):
+                text = _verified_text(manifest, name, tmp_bucket)
+                if text is not None and (details := parse_failure_details(text)):
+                    evidence["failure_details"] = {"stage": stage, **details}
+                    break
+    except (BotoCoreError, ClientError, ObjectTooLargeError) as error:
+        logger.warning(
+            "outcome evidence unavailable: %s", type(error).__name__, extra={"folder": manifest["folder"]}
+        )
+    return evidence
 
 
 def _persist_manifest_registry(
@@ -244,6 +285,7 @@ def _persist_manifest_registry(
     step_index: int = 1,
     checks: list[dict[str, str]] | None = None,
     plan_summary: dict[str, object] | None = None,
+    outcome_evidence: dict[str, object] | None = None,
 ) -> None:
     if not run_id or not folder or not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
         return
@@ -267,6 +309,7 @@ def _persist_manifest_registry(
         step_index=step_index,
         checks=checks,
         plan_summary=plan_summary,
+        outcome_evidence=outcome_evidence,
     )
 
 
@@ -525,8 +568,13 @@ def handler(event: dict, _context: object) -> dict:
         )
     # Registry only. The outer Map state has no room for resource lists.
     plan_summary = None
-    if authoritative_succeeded and os.environ.get("RUN_REGISTRY_TABLE_NAME"):
-        plan_summary = _plan_summary(authoritative_manifest, action=action, tmp_bucket=tmp_bucket)
+    outcome_evidence = None
+    if os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+        if authoritative_succeeded:
+            plan_summary = _plan_summary(authoritative_manifest, action=action, tmp_bucket=tmp_bucket)
+        outcome_evidence = _outcome_evidence(
+            authoritative_manifest, action=action, succeeded=authoritative_succeeded, tmp_bucket=tmp_bucket
+        )
     registry_error: Exception | None = None
     for attempt_no in range(_MAX_COLLECT_ATTEMPTS):
         try:
@@ -545,6 +593,7 @@ def handler(event: dict, _context: object) -> dict:
                 step_index=registry_step_index_from_state(event.get("step_index")),
                 checks=evidence.checks if evidence else None,
                 plan_summary=plan_summary,
+                outcome_evidence=outcome_evidence,
             )
             registry_error = None
             break

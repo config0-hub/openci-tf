@@ -134,7 +134,7 @@ def test_failed_single_folder_report_seam_includes_execution_child(posted_bodies
 
     assert result["rendered"] is True
     body = _folder_post(posted_bodies)["body"]
-    assert "> <summary>Execution</summary>" in body
+    assert "<summary>Run details and files</summary>" in body
     assert f"[Step Functions execution]({_console_url()})" in body
     assert "CodeBuild" not in body
     assert "### openci-tf command" not in body
@@ -248,7 +248,7 @@ def test_report_failure_variants_carry_execution_child_without_codebuild():
             repo_name=_REPO,
             pr_number=_PR,
         )
-        assert "> <summary>Execution</summary>" in rendered, outcome
+        assert "<summary>Run details and files</summary>" in rendered, outcome
         assert f"[Step Functions execution]({_console_url()})" in rendered, outcome
         assert "CodeBuild" not in rendered, outcome
 
@@ -300,7 +300,7 @@ def test_multi_folder_plan_failure_keeps_folder_comment_free_of_ci_details():
     assert f"[Step Functions execution]({_console_url()})" in rendered
 
 
-def test_report_failure_execution_child_is_separate_report_style_child():
+def test_report_failure_links_the_execution_once():
     rendered = folder_comment(
         "infra/a",
         _outcome(status="failed"),
@@ -312,5 +312,5 @@ def test_report_failure_execution_child_is_separate_report_style_child():
         repo_name=_REPO,
         pr_number=_PR,
     )
-    assert rendered.count("> <summary>Execution</summary>") == 1
+    assert rendered.count(f"[Step Functions execution]({_console_url()})") == 1
     assert len(re.findall(r"<details\b", rendered)) == rendered.count("</details>")

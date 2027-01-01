@@ -99,4 +99,5 @@ def confirm_intent(
         "requested_comment_id": confirmed.requested_comment_id,
         "requested_comment_body": confirmed.requested_comment_body,
         "intent_comment_id": confirmed.intent_comment_id,
+        "requested_by": confirmed.requested_by,
     }

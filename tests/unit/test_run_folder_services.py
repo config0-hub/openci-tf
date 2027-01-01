@@ -1185,7 +1185,7 @@ def test_collect_passes_credential_expiry_from_poll_shape_to_renderer(monkeypatc
         "account_id": "123456789012",
     }
     assert outcome["credential_expired"] is True
-    assert "Credentials expired" in folder_comment("infra/a", outcome, {})
+    assert "The credentials expired while the folder ran." in folder_comment("infra/a", outcome, {})
 
 
 def test_rendered_failure_paths_route_to_write_failure_manifest():

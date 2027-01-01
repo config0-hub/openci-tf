@@ -12,6 +12,7 @@ AWS IAM-authenticated HTTP routes on the existing API Gateway stage complement t
 | `GET` | `/runs/{run_id}/folders` | AWS IAM | List folder executions |
 | `GET` | `/runs/{run_id}/folders/{folder}/manifest` | AWS IAM | Manifest JSON |
 | `GET` | `/runs/{run_id}/folders/{folder}/artifacts?name=` | AWS IAM | Bounded inline artifact or presigned plan URL |
+| `GET` | `/runs/{run_id}/folders/{folder}/artifacts?view=plan` | AWS IAM | Redacted plan text and its before and after values |
 | `GET` | `/repos` | AWS IAM | List repository registrations |
 | `GET` | `/accounts` | AWS IAM | List stored account targets |
 | `GET` | `/locks` | AWS IAM | List active folder locks |
@@ -83,6 +84,21 @@ Use `just api-list-runs registered-trigger-id` for bounded history queries. The
 omit both fields. `GET /runs/{run_id}/folders` returns one row per folder with a
 1-based `step_index`; non-pipeline folder rows report `step_index: 1`.
 
+A run started from GitHub can include these logins. Each is the account whose
+repository permission the webhook handler checked:
+
+- `requested_by` posted the command. With `request_source: "pull_request"` it opened
+  or pushed to the pull request that started an automatic plan.
+- `confirmed_by` posted the confirmation of an apply or destroy. `requested_by` then
+  names who posted the original request.
+
+They are absent on API runs, on older runs, and when GitHub sent no usable login.
+The pull request author is never used instead.
+
+A run that stopped before any folder started can include
+`failure: {"stage": "resolve", "summary": "..."}` with the redacted reason.
+For an AWS, GitHub, Git or YAML error the reason is a fixed sentence, never the original message.
+
 `GET /runs` accepts an optional `trigger_id`, optional case-insensitive `repo`
 substring filter, `limit`, and `cursor`. When `trigger_id` is omitted, the API
 merges only the trigger partitions named in the verified caller policy. Action
@@ -109,12 +125,15 @@ is `true` when any folder authoritatively detected drift, `false` only when ever
 folder has an authoritative false result, and absent when the aggregate is
 unknown. Consumers must treat an absent field as an unknown drift result.
 
-On pull requests, summary tables and folder headings use **Plan** for `plan`,
-`report`, and `plan_destroy` runs. They show `+add ~change -destroy` counts or
-`no changes`. Pipeline previews spell out `N to add, N to change, N to destroy`,
-or show `unavailable`. Only `drift` runs use **Drift Check**, with `clean` or `changes`.
-Either can also show `failed`, `pending`, `not run`, or `unknown`. Do not read
-plan counts as drift detection.
+Pull request comments keep plan results and drift results apart. Comments of `plan`,
+`plan_destroy`, and `report` runs say what the plan would do, such as
+`1 to delete, 1 to replace, 2 to create`, or `no resource changes`. Deletions and
+replacements are separate only when the plan text lists every change. Otherwise the
+comment gives the printed totals, such as `2 to destroy, replacements included`.
+Totals that cannot be read appear as `change totals unknown`. Only `drift` runs say
+`drift found` or `no drift`, from the verified `drift_detected` result, or
+`result unknown` without one. Do not read plan counts as drift detection. See
+[result comments](GITHUB_WEBHOOK.md#result-comments) for the format.
 
 Terminal execution status has precedence over the drift result: a failed or
 `infrastructure_error` run remains failed even if one completed folder recorded
@@ -145,13 +164,21 @@ SHA-256 in the manifest. Listing folders does not read the plan again.
 - `resource_changes` lists each address with the action `create`, `update`,
   `delete`, `replace`, or `read`. A `read` is in none of the totals.
 - `resource_changes_truncated: true` means the list is incomplete. It holds at
-  most 4,096 bytes, and unrecognized plan wording also sets the field.
-- Instance keys that look like credentials appear as `["***"]`, so two rows can
-  show the same address.
+  most 4,096 bytes, and unrecognized plan wording also sets the field. A longer
+  list keeps deletions and replacements before other changes, in plan order. Even
+  so, use `plan_counts.destroy` to tell whether an incomplete list lacks one.
+- When an address holds what looks like a credential, all its string instance keys
+  appear as `["***"]`, so two rows can show the same address. The API applies this
+  again on every read, because a row can be older than the present rules.
+
+The summary is a snapshot from when Collect read the plan. It stays in the row when
+the plan text later expires or can no longer be read, so stored counts do not prove
+that the [plan view](#plan-details) still works. They also do not depend on the
+access of the caller, who can receive `plan_counts` without access to the plan text.
 
 An absent field means unknown, never zero. Both are absent when the folder did
-not succeed, or when its plan text is missing, expired, or fails the checksum.
-They are also absent when the plan has only output, import, move, or forget
+not succeed, or when its plan text was missing, expired, or failed the checksum at
+collection. They are also absent when the plan has only output, import, move, or forget
 changes, because the totals cannot show that work. `resource_changes` alone is
 absent when the list does not agree with the totals. An empty list means the plan
 has no resource changes.
@@ -162,6 +189,153 @@ are zero or absent.
 
 Resource addresses come from the plan text. Callers without the `text` artifact
 class receive `plan_counts` but not the two `resource_changes` fields.
+
+## Plan details
+
+`GET /runs/{run_id}/folders/{folder}/artifacts?view=plan` opens the plan of one
+folder of a `plan`, `drift`, or `report` run. Send no `name`. It needs the `text`
+artifact class. The manifest digest, size, type, checksum and expiry checks are the
+same as for other artifacts, and the answer never holds the saved plan or state.
+
+```json
+{
+  "view": "plan",
+  "artifact": "tf/plan.out",
+  "expires_at": "2099-01-01T00:00:00Z",
+  "first_line": 1,
+  "next_line": 812,
+  "text": "...",
+  "plan_counts": {"add": 1, "change": 0, "destroy": 1},
+  "changes": [
+    {
+      "address": "aws_instance.web",
+      "action": "replace",
+      "replace_order": "delete_then_create",
+      "fields": [
+        {"path": "ami", "change": "update", "before": "\"ami-1\"", "after": "\"ami-2\"", "forces_replacement": true},
+        {"path": "id", "change": "update", "before": "\"i-1\"", "unknown_after_apply": true},
+        {"path": "admin_password", "change": "update", "sensitive": true}
+      ]
+    }
+  ]
+}
+```
+
+- `text` holds at most 64 KiB of whole lines. Ask again with `line=<next_line>` until
+  `next_line` is absent. Only the first page has `plan_counts` and `changes`. Lines
+  are counted after redaction. A longer single line ends in `... (line cut)`.
+- `action` can also be `import`, `move`, or `forget`, which are in no total.
+- `replace_order` is `delete_then_create` or `create_then_delete`. `reason` is the
+  explanation in parentheses. Both are present only when the tool printed them.
+- `change` is `add`, `remove`, or `update`. `before` and `after` are the printed
+  literals, so strings keep their quotes. Members of a list have a path ending in `[]`.
+- `multiline` marks a value with several lines or more than 500 characters. Read it
+  in `text`.
+- `fields_omitted` and `changes_omitted` count what is missing. A change lists at
+  most 100 fields, and all changes together at most 128 KiB.
+  Deletions and replacements come before other changes when that limit cuts the
+  list, and lose their fields before they are left out. The order stays that of the plan.
+- An absent `changes` means the plan could not be read, for example after a failed
+  plan. An empty list means no resource changes.
+
+`text` and `changes` show `***` for known credential formats and for values that a
+name gives away:
+
+- The name contains a word such as `password`, `token` or `secret`, or has `PASS` or
+  `PWD` as a part, such as `DB_PASS` or `DB_PWD`. `PWD` alone is the shell's current
+  directory and stays visible, and so do names such as `secret_arn` and `token_ttl`.
+  In a database connection string such as `Server=db;Uid=app;Pwd=***`, `Pwd` is a password.
+- The value belongs to an attribute, an assignment such as `DB_PASS=a,b`, a flag such
+  as `--password`, or the next element of a list after that flag.
+- The name and the value are neighbors in one record, such as
+  `{"name": "DB_PASS", "value": "***"}`, or the `name:` and `value:` lines of one YAML
+  list item. Other records stay visible.
+
+Some text does not show where a secret ends or whether it is one. These parts stay visible:
+
+- What follows a space in a value without quotes, as in `DB_PASS=a b` or `DB_PASS: a b`.
+- What follows a comma when it looks like other fields, as in `DB_PASS=a, size=5` or
+  `DB_PASS=a,size=5,zone=b`. In `DB_PASS=a,size=5` all of it is hidden.
+- A list element after `"--password"` that looks like another flag, such as `"--verbose"`
+  or `"-v"`, and a value that starts with a dash and has no quotes, as in `--password -x`.
+- `name:` and `value:` without quotes in YAML on one line, such as
+  `{name: DB_PASS, value: x}`, or in a string that shows its line ends as `\n`.
+- A flag and its value without quotes on two lines of a YAML list.
+- The later lines of a quoted value that stands inside another quoted text, as in
+  `sh -c "run --password 'a` with its end on the next line.
+- `Pwd` with a path such as `/work`, when only names such as `Host`, `User` or `Uid` stand
+  beside it. A shell prints its directory the same way.
+
+This is a safety net and not a guarantee. A secret under an ordinary name, or in a
+layout that is not listed here, cannot be recognized. Mark such variables as
+`sensitive` in Terraform or OpenTofu.
+
+## Saved plan check results
+
+When a repository uses [saved plan checks](../README.md#saved-plan-checks), its folder
+rows can include `checks`. Each has a `kind`, `name`, `status`, `message` and
+`rules_commit`, and a finding can add a `resource` address:
+
+```json
+{
+  "checks": [
+    {
+      "kind": "opa",
+      "name": "protected-bucket",
+      "status": "deny",
+      "message": "This bucket must not be deleted.",
+      "resource": "aws_s3_bucket.logs[\"example\"]",
+      "rules_commit": "0123456789abcdef0123456789abcdef01234567"
+    }
+  ]
+}
+```
+
+Every caller who can read the repository's runs receives all of these fields,
+including instance keys in `resource`. The `text` artifact class is not required. The
+authors of the rules choose the name, message and address, so use public explanations
+and keep plan values and other sensitive data out of them. The check parser rejects
+some credential patterns, but it cannot recognize every secret.
+
+## Outcome evidence
+
+A failed folder row can include where the tool reported the error:
+
+```json
+{
+  "failure_details": {
+    "stage": "validate",
+    "summary": "Unsupported argument",
+    "detail": "An argument named \"size\" is not expected here.",
+    "address": "aws_instance.web",
+    "file": "main.tf",
+    "line": 12,
+    "error_count": 1
+  }
+}
+```
+
+`stage` is `init`, `validate`, `plan`, `show`, `apply`, or `destroy`. `stage` and
+`error_count`, the number of errors the tool printed, are always present. Callers
+with the `text` artifact class also always receive `summary`. Other callers do not
+receive `summary`, `detail` or `address`, because an error title can name resources
+too. They keep `file` and `line`. When the whole field is absent, use `outcome.error`.
+
+`outcome.error` and the `failure_reason` of a manifest can repeat a line that the
+tool printed. Callers without the `text` artifact class receive them only when
+openci-tf wrote the reason itself, such as `step failed with exit code 1`. A missing
+artifact is named without the output of the step. Any other reason reads
+`The folder failed. Your access does not include the error text.`
+
+The API checks a stored manifest against its digest first, and then hides secrets
+and withheld text in `failure_reason`. `manifest_sha256` identifies the stored
+manifest. Do not expect the digest of a changed answer to match it.
+
+Rows of apply and destroy runs, which the API does not serve, store `apply_result`
+for the pull request comment. It is read from the output of the apply itself, never
+from the plan. It holds the printed `totals`, the number of `completed` operations,
+and each operation as `completed`, `failed`, or `uncertain`. An uncertain operation
+started and has no printed result, so it may have changed the resource.
 
 ## Unmerged apply warning
 
@@ -186,8 +360,10 @@ merged when the run finished:
 - `pr_state` is `open`, `closed` (without merging), or `unknown` when GitHub gave
   no usable answer. `unknown` does not mean unmerged.
 - `title` and `author` are untrusted GitHub text and can be absent. `author`
-  opened the pull request. The registry does not record who applied.
-  Recognized secrets in `title` are replaced with `***` before it is stored.
+  opened the pull request. It is not the
+  account that applied, which that run records as `confirmed_by`.
+  Recognized secrets in `title` are replaced with `***` before it is stored, and
+  again when the API reads it.
 - Every caller who can read the repository's runs receives the whole field, with
   the earlier pull request's number, title and author. The `text` artifact class
   is not required, because none of it comes from the plan text.

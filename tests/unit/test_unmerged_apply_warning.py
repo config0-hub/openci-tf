@@ -465,7 +465,8 @@ def test_pipeline_count_names_the_one_affected_folder(world: _World, action: str
     assert "The plan for `infra/a` counts 2 to destroy, replacements included." in warning
     assert _ONLY_LISTED in warning
     # The pipeline still totals both folders.
-    assert "**4 to destroy**" in comment
+    assert ": 2 to delete, 2 to replace\n" in comment
+    assert "2 to add, 0 to change, 4 to destroy in total" in comment
 
 
 @pytest.mark.parametrize("action", ["apply", "destroy"])
@@ -497,7 +498,7 @@ def test_partial_counts_say_how_many_folders_they_cover(world: _World, surface: 
     )
     assert "The change count is unknown for 1 affected folder listed above." in body
     if surface == "pipeline":
-        assert "**4 to destroy** · **1 unavailable**" in body
+        assert ": 1 folder without a result. Others: 2 to delete, 2 to replace" in body
 
 
 def test_one_known_count_names_its_folder_among_several(world: _World) -> None:
@@ -787,6 +788,13 @@ def _title_surfaces(world: _World, title: str, *, merged: bool | None = False) -
         "Send Authorization: `Bearer {value}` now",
         "Send Bearer `{value}` now",
         "Clone https://sample:{value}@example.com/x now",
+        "Set DB_PASS={value} now",
+        "Set API_TOKEN={value} now",
+        "Set `DB_PASS`=`{value}` now",
+        "Set DB_PASS={left}`{right} now",
+        "Set API_TOKEN=<!-- x -->{value} now",
+        "Set DB_PASS=\"{left} {right}\" now",
+        "Run it --db-password {value} now",
     ],
 )
 def test_secrets_in_a_title_are_redacted_everywhere(
@@ -815,6 +823,10 @@ def test_secrets_in_a_title_are_redacted_everywhere(
         "Authorization: <!-- x -->Bearer `{left}`{right}",
         "Authorization: <!-- x -->Basic {left}{right}",
         "Authorization: <!-- x --> Basic {left}",
+        "password=\n{left}`{right}",
+        "DB_PASS=\n{left}`{right}",
+        "token: \n{left}``{right}",
+        "Bearer {left}\u200b{right}",
     ],
 )
 def test_markup_beside_a_label_cannot_hide_a_secret(
@@ -837,10 +849,21 @@ def test_a_secret_cut_by_the_title_limit_leaves_no_fragment(world: _World, shown
         assert "t" * (119 - shown) + " *" in text
 
 
+@pytest.mark.parametrize("shown", [1, 4, 12, 24])
+def test_a_named_secret_cut_by_the_title_limit_leaves_no_fragment(world: _World, shown: int) -> None:
+    title = "t" * (111 - shown) + " DB_PASS=" + "Sample" * 4 + " and more" * 5
+    for text in _title_surfaces(world, title):
+        # The mark of the cut follows the label at once, or after the mask.
+        assert re.search(r" DB_PASS=\*{1,3}( and more)*[ a-z]*\u2026", text)
+
+
 @pytest.mark.parametrize(
     "title",
-    ["Add job queue | 50% faster", "Basic authentication for the token page", "\u65b0\u3057\u3044" * 35],
-    ids=["punctuation", "security-words", "long-non-ascii"],
+    [
+        "Add job queue | 50% faster", "Basic authentication for the token page", "\u65b0\u3057\u3044" * 35,
+        "Rename DB_PASS and API_TOKEN in the docs", "Set token_ttl=3600 and bypass=true",
+    ],
+    ids=["punctuation", "security-words", "long-non-ascii", "secret-names", "harmless-settings"],
 )
 def test_an_ordinary_title_is_unchanged(world: _World, title: str) -> None:
     for text in _title_surfaces(world, title):

@@ -1,0 +1,130 @@
+terraform_data.hidden: Refreshing state... [id=1bb242a5-0bc5-adfb-f028-cdd44310355b]
+terraform_data.new_name: Refreshing state... [id=f2b6dd0f-e21e-1291-d2b6-428a486d2db5]
+terraform_data.app: Refreshing state... [id=e2f05a8a-4781-a8e8-1205-0b62d6cc6686]
+
+OpenTofu used the selected providers to generate the following execution
+plan. Resource actions are indicated with the following symbols:
+  ~ update in-place (current -> planned)
+-/+ destroy and then create replacement
+
+OpenTofu will perform the following actions:
+
+  # terraform_data.app must be replaced
+-/+ resource "terraform_data" "app" {
+      ~ id               = "e2f05a8a-4781-a8e8-1205-0b62d6cc6686" -> (known after apply)
+      ~ input            = {
+          ~ arrow       = "a -> one" -> "a -> two"
+          ~ db_password = "sample-one" -> "sample-two"
+          ~ env         = [
+              ~ {
+                    name  = "DB_PASSWORD"
+                  ~ value = "env-one" -> "env-two"
+                },
+              ~ {
+                    name  = "MODE"
+                  ~ value = "mode-one" -> "mode-two"
+                },
+            ]
+          ~ gone        = "old" -> null
+          ~ key         = <<-EOT
+                -----BEGIN PRIVATE KEY-----
+              - c2FtcGxlone
+              + c2FtcGxltwo
+                -----END PRIVATE KEY-----
+            EOT
+          ~ policy      = jsonencode(
+              ~ {
+                  ~ Statement = [
+                      ~ {
+                          ~ Action    = "s3:one" -> "s3:two"
+                          ~ api_token = "json-one" -> "json-two"
+                            # (1 unchanged attribute hidden)
+                        },
+                    ]
+                }
+            )
+          ~ script      = <<-EOT
+                #!/bin/sh
+              - export DB_PASSWORD=script-one
+              - echo one
+              + export DB_PASSWORD=script-two
+              + echo two
+            EOT
+          ~ secrets     = {
+              ~ first = "nested-one" -> "nested-two"
+            }
+          ~ size        = 1 -> 2
+          ~ tags        = [
+                "same",
+              - "one",
+              + "two",
+            ]
+          ~ text        = "{\"password\":\"escaped-one\" x" -> "{\"password\":\"escaped-two\" x"
+        }
+      ~ output           = {
+          - arrow       = "a -> one"
+          - db_password = "sample-one"
+          - env         = [
+              - {
+                  - name  = "DB_PASSWORD"
+                  - value = "env-one"
+                },
+              - {
+                  - name  = "MODE"
+                  - value = "mode-one"
+                },
+            ]
+          - gone        = "old"
+          - key         = <<-EOT
+                -----BEGIN PRIVATE KEY-----
+                c2FtcGxlone
+                -----END PRIVATE KEY-----
+            EOT
+          - policy      = jsonencode(
+                {
+                  - Statement = [
+                      - {
+                          - Action    = "s3:one"
+                          - Effect    = "Allow"
+                          - api_token = "json-one"
+                        },
+                    ]
+                }
+            )
+          - script      = <<-EOT
+                #!/bin/sh
+                export DB_PASSWORD=script-one
+                echo one
+            EOT
+          - secrets     = {
+              - first = "nested-one"
+            }
+          - size        = 1
+          - tags        = [
+              - "same",
+              - "one",
+            ]
+          - text        = "{\"password\":\"escaped-one\" x"
+        } -> (known after apply)
+      ~ triggers_replace = "one" -> "two"
+    }
+
+  # terraform_data.hidden will be updated in-place
+  ~ resource "terraform_data" "hidden" {
+        id     = "1bb242a5-0bc5-adfb-f028-cdd44310355b"
+      ~ input  = (sensitive value)
+      ~ output = "plain" -> (known after apply)
+    }
+
+  # terraform_data.old_name[0] has moved to terraform_data.new_name
+    resource "terraform_data" "new_name" {
+        id     = "f2b6dd0f-e21e-1291-d2b6-428a486d2db5"
+        # (2 unchanged attributes hidden)
+    }
+
+Plan: 1 to add, 1 to change, 1 to destroy.
+
+─────────────────────────────────────────────────────────────────────────────
+
+Note: You didn't use the -out option to save this plan, so OpenTofu can't
+guarantee to take exactly these actions if you run "tofu apply" now.

@@ -1,0 +1,12 @@
+terraform_data.update: Modifying... [id=95eb58f5-e46d-b4c3-e108-60e758bcfa12]
+terraform_data.keep: Destroying... [id=7b1489e4-55a4-27c7-8a6f-f70371df55a0]
+terraform_data.keep: Destruction complete after 0s
+terraform_data.update: Modifications complete after 0s [id=95eb58f5-e46d-b4c3-e108-60e758bcfa12]
+terraform_data.keep: Creating...
+terraform_data.keep: Creation complete after 0s [id=2f1db6a0-81b9-4409-62ec-4d2b7e4cc0cd]
+
+Apply complete! Resources: 1 added, 1 changed, 1 destroyed.
+
+Outputs:
+
+o = "two"

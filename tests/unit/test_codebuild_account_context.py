@@ -84,9 +84,9 @@ def test_codebuild_progress_keeps_placeholder_command_context(monkeypatch) -> No
     )
 
     assert result["updated"] is True
-    assert "<summary>Metadata</summary>" in captured[0]
+    assert "<summary>Run details and files</summary>" in captured[0]
     assert "- Requested comment:" in captured[0]
-    assert "## Apply in progress" in captured[0]
+    assert "## ⏳ Apply in progress" in captured[0]
 
 
 def test_codebuild_progress_replaces_only_bot_authored_status_marker(monkeypatch) -> None:
@@ -164,7 +164,7 @@ def test_codebuild_progress_replaces_only_bot_authored_status_marker(monkeypatch
 
     assert result["updated"] is True
     assert deleted == [102]
-    assert posted and "## Apply in progress" in posted[0]
+    assert posted and "## ⏳ Apply in progress" in posted[0]
     assert 101 not in deleted
 
 
@@ -216,7 +216,7 @@ def test_codebuild_progress_bounds_large_command_context(monkeypatch) -> None:
 
     assert result["updated"] is True
     assert len(captured[0]) <= 65_536
-    assert "<summary>Metadata</summary>" in captured[0]
+    assert "<summary>Run details and files</summary>" in captured[0]
     assert "Confirmation command:" in captured[0]
 
 
@@ -236,4 +236,4 @@ def test_mutation_terminal_labels_codebuild_hub_account() -> None:
     )
 
     assert "hub account `REPLACE_MAIN_ACCOUNT`" in body
-    assert "switch the AWS console to this account first" in body
+    assert "Switch the AWS console to this account first." in body

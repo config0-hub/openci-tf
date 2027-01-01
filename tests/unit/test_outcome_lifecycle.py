@@ -1,0 +1,733 @@
+# SPDX-FileCopyrightText: 2026 Config0, Inc.
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Comments on one pull request from the first progress note to the result, through the real client."""
+from __future__ import annotations
+
+import copy
+import re
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from botocore.exceptions import EndpointConnectionError
+
+from src.domain.config.pipeline import Pipeline, Step, canonical_pipeline_sha256
+from src.domain.github.comment_object_id import legacy_opaque_tag
+from src.platform.aws import run_registry
+from src.platform.aws.run_registry import pipeline_aggregate
+from src.services.render import handler as render
+from tests.helpers.fake_github import HEAD_SHA, PR_NUMBER, REPO, FakeGitHub
+
+_TOKEN = "sample-clone-token"
+_RUN = "1787000000000.abc12345"
+_OTHER_RUN = "1787000000001.abc12346"
+_ACCOUNT = "123456789012"
+_PLAN = "Plan: 1 to add, 0 to change, 0 to destroy."
+
+
+@pytest.fixture
+def github(monkeypatch: pytest.MonkeyPatch) -> FakeGitHub:
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
+    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
+    monkeypatch.delenv("RUN_REGISTRY_TABLE_NAME", raising=False)
+    monkeypatch.setattr(render, "get_github_token", lambda _path: _TOKEN)
+    monkeypatch.setattr(render.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _name: object()))
+    monkeypatch.setattr(render.run_lock, "release", lambda *_, **__: None)
+    monkeypatch.setattr(render, "_plan_artifact_metadata", lambda *_, **__: None)
+    monkeypatch.setattr(render, "_publish_report_all_pointer", lambda *_, **__: None)
+    monkeypatch.setattr(render, "list_text_prefix", lambda *_: {"tf/plan.out": _PLAN})
+    return FakeGitHub(monkeypatch, pat=_TOKEN)
+
+
+def _event(action: str, run_id: str = _RUN, **fields: Any) -> dict[str, Any]:
+    command = {"plan_destroy": "plan --destroy"}.get(action, action)
+    webhook = {
+        "repo_name": REPO, "pr_number": PR_NUMBER, "commit_hash": HEAD_SHA,
+        "comment_body": f"tf {command} infra/a,infra/b", "requested_by": "alice",
+    }
+    return {
+        "action": action, "run_id": run_id, "folders": ["infra/a", "infra/b"], "webhook_info": webhook,
+        "settings": {"ssm_openci_tf_github_token": "/sample/token"},
+        "execution_arn": f"arn:aws:states:us-east-1:{_ACCOUNT}:execution:openci-tf:{run_id}",
+        **fields,
+    }
+
+
+def _start(action: str, run_id: str = _RUN, folders: tuple[str, ...] = ("infra/a", "infra/b"), **fields: Any) -> None:
+    items = [{"folder": folder, "account_id": _ACCOUNT} for folder in folders]
+    render.handler(_event(action, run_id, placeholder=True, map_items=items, skipped=[], **fields), None)
+
+
+def _stop(action: str, failed_step: str = "RunFolders", run_id: str = _RUN, **fields: Any) -> None:
+    render.handler(_event(action, run_id, pipeline_failure={"failed_step": failed_step}, **fields), None)
+
+
+@pytest.mark.parametrize("action", ["plan", "plan_destroy", "drift", "report", "apply", "destroy"])
+def test_a_stopped_run_leaves_no_pending_comment(github: FakeGitHub, action: str) -> None:
+    _start(action)
+    assert len(github.bodies("pat-owner")) == 3
+
+    _stop(action)
+
+    [body] = github.bodies("pat-owner")
+    assert "openci-tf run failed at RunFolders" in body
+
+
+def test_a_stopped_pipeline_preview_leaves_no_pending_comment(github: FakeGitHub) -> None:
+    _start("plan", pipeline_plan_focus=True)
+    assert len(github.bodies("pat-owner")) == 1
+
+    _stop("plan", pipeline_plan_focus=True)
+
+    [body] = github.bodies("pat-owner")
+    assert "openci-tf run failed at RunFolders" in body
+
+
+def test_cleanup_keeps_results_other_runs_and_people(github: FakeGitHub) -> None:
+    _start("plan", _OTHER_RUN, folders=("infra/b",))
+    other = github.bodies("pat-owner")
+    person = github.add_comment("alice", f"⏳ quoting `{_RUN}`")
+
+    _stop("plan")
+
+    assert all(body in github.bodies("pat-owner") for body in other)
+    assert person in github.comments
+
+
+def test_results_replace_the_pending_comments(github: FakeGitHub) -> None:
+    _start("plan")
+    outcomes = [
+        {"folder": folder, "account_id": _ACCOUNT, "execution_id": "run.child", "status": "succeeded", "succeeded": True}
+        for folder in ("infra/a", "infra/b")
+    ]
+    render.handler(_event("plan", outcomes=outcomes, skipped=[]), None)
+
+    bodies = github.bodies("pat-owner")
+    assert len(bodies) == 3
+    assert not any("⏳" in body for body in bodies)
+    first, second, listed = bodies
+    assert first.startswith("### Plan for `infra/a`: 1 to add\n") and second.startswith("### Plan for `infra/b`")
+    assert listed.startswith("## Plan of 2 folders: ")
+    for body, slot in zip(bodies, ("infra/a", "infra/b", "all")):
+        assert "**Command:** `tf plan infra/a,infra/b` · **Commit:** `aaaaaaa`\nRequested by alice." in body
+        # The next run finds and replaces the comment by its last line.
+        assert body.endswith(f"comment_object_id: {REPO}:::pr-{PR_NUMBER}::plan:{slot}")
+
+
+def _registry(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], run: dict[str, Any] | None = None) -> None:
+    monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
+    by_folder = {row["folder"]: row for row in rows}
+    monkeypatch.setattr(run_registry, "list_folder_records", lambda _run: rows)
+    monkeypatch.setattr(run_registry, "get_folder_record", lambda _run, folder: by_folder.get(folder))
+    monkeypatch.setattr(run_registry, "get_run", lambda _run: run or {})
+    monkeypatch.setattr(run_registry, "get_folder_submission", lambda *_: None)
+    monkeypatch.setattr(render, "_update_run_registry", lambda *_, **__: None)
+
+
+_FAILED_ROW = {
+    "folder": "infra/a", "status": "failed", "execution_id": "run.child", "attempt": 0,
+    "outcome": {"error": "the real cause", "succeeded": False},
+    "failure_details": {"stage": "apply", "summary": "Sample provider error", "file": "main.tf", "line": 3},
+    "apply_result": {
+        "completed": {"create": 1, "update": 0, "delete": 0},
+        "operations": [{"address": "test_thing.b", "action": "create", "status": "uncertain"}],
+    },
+}
+
+
+def test_a_failed_apply_ends_in_one_result_with_recorded_evidence(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _registry(monkeypatch, [_FAILED_ROW])
+    _start("apply")
+    event = _event("apply")
+    event["webhook_info"] |= {"comment_body": "tf apply confirm sample-token", "confirmed_by": "bob"}
+    render.handler({**event, "requested_comment_body": "tf apply infra/a,infra/b",
+                    "pipeline_failure": {"failed_step": "RunFoldersSequential"}}, None)
+
+    [body] = github.bodies("pat-owner")
+    assert body.startswith("## Apply failed ❌: 2 folders\n")
+    assert "**Completed before it stopped:** 1 created, 0 updated, 0 deleted." in body
+    assert "- `test_thing.b`: create started, with no result recorded" in body
+    assert "**Error during apply:** `Sample provider error`" in body and "**Where:** `main.tf` line 3" in body
+    assert "### ❔ `infra/b`" in body
+    assert "Requested by alice. Confirmed by bob." in body
+    assert "@alice" not in body and "@bob" not in body and "sample-token" not in body
+
+
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+def test_the_guide_shows_the_comment_of_a_failed_folder(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """Nothing vouches for the manifest and the build address in this row, so neither is linked."""
+    summary = "creating EC2 VPC: limit exceeded"
+    _registry(monkeypatch, [{
+        **_FAILED_ROW, "folder": "infra/vpc", "account_id": _ACCOUNT,
+        "manifest_s3_uri": "s3://tmp/run/manifest.json", "codebuild_url": "https://console.example.test/build",
+        "failure_details": {"stage": "apply", "summary": summary, "file": "main.tf", "line": 19, "address": "aws_vpc.main"},
+        "apply_result": {
+            "completed": {"create": 1, "update": 0, "delete": 0},
+            "operations": [{"address": "aws_vpc.main", "action": "create", "status": "failed"}],
+        },
+    }])
+    event = _event(action, folders=["infra/vpc"], requested_comment_body=f"tf {action} infra/vpc",
+                   pipeline_failure={"failed_step": "RunFoldersSequential"})
+    event["webhook_info"] |= {
+        "commit_hash": "a" * 40, "comment_body": f"tf {action} confirm 0a1b2c3d",
+        "requested_by": "sample-requester", "confirmed_by": "sample-confirmer",
+    }
+    render.handler(event, None)
+
+    [body] = github.bodies("pat-owner")
+    guide = (Path(__file__).parents[2] / "docs" / "APPLY.md").read_text(encoding="utf-8")
+    example = guide.split("## Terminal mutation comment structure", 1)[1].split("```markdown\n", 1)[1].split("```", 1)[0]
+    shown = re.escape(example.rstrip()).replace(r"\.\.\.", ".*")
+    if action == "apply":
+        assert re.match(shown, re.sub(r" +$", "", body, flags=re.MULTILINE)), body
+    assert body.startswith(f"## {action.title()} failed ❌: `infra/vpc`\n")
+    assert "[Step Functions execution](https://console.aws.amazon.com/states/" in body
+    assert f"- Run ID: `{_RUN}`" in body
+    assert f"- Target account: `{_ACCOUNT}`" in body
+    for absent in ("console.example.test", "CodeBuild", "pproved plan", "manifest.json", f"{action}.out"):
+        assert absent not in body
+
+
+def test_a_failed_child_shows_the_cause_from_its_row(github: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    row = {key: value for key, value in _FAILED_ROW.items() if key not in {"failure_details", "apply_result"}}
+    _registry(monkeypatch, [row])
+    outcome = {"folder": "infra/a", "account_id": _ACCOUNT, "execution_id": "outer.child",
+               "status": "infrastructure_error", "succeeded": False, "error": "nested execution failed"}
+    render.handler(_event("plan", outcomes=[outcome], skipped=[]), None)
+
+    [body] = github.bodies("pat-owner")
+    assert body.startswith("### ❌ Plan failed for `infra/a`\n")
+    assert "the real cause" in body and "nested execution failed" not in body
+
+
+def test_a_recorded_failure_never_marks_a_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    _registry(monkeypatch, [{**_FAILED_ROW, "manifest_sha256": "1" * 64}])
+    outcome = {"folder": "infra/a", "execution_id": "run.child", "succeeded": True, "manifest_sha256": "2" * 64}
+    render._load_folder_evidence(_event("apply"), [outcome], "apply")
+    assert "failure_details" not in outcome and "apply_result" not in outcome
+
+
+def test_configuration_stop_shows_the_recorded_reason(github: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    _registry(monkeypatch, [], {"failure": {"stage": "resolve", "summary": "unknown folder: infra/z"}})
+    outcome = {"folder": "config", "status": "infrastructure_error", "error": "configuration resolution failed"}
+    render.handler(_event("plan", outcomes=[outcome], skipped=[], config_resolution_failed=True), None)
+
+    [body] = github.bodies("pat-owner")
+    assert body.startswith("### ❌ openci-tf configuration error\n")
+    assert "unknown folder: infra/z" in body
+
+
+def test_a_registry_outage_still_posts_the_failure(github: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    _registry(monkeypatch, [])
+
+    def unreachable(*_: Any) -> None:
+        raise EndpointConnectionError(endpoint_url="https://registry.example.test")
+
+    monkeypatch.setattr(run_registry, "list_folder_records", unreachable)
+    monkeypatch.setattr(run_registry, "get_run", unreachable)
+    _stop("apply", "RunFoldersSequential")
+
+    [body] = github.bodies("pat-owner")
+    assert body.startswith("## Apply result unknown ❔: 2 folders\n")
+    assert "The recorded results could not be read, so what changed is unknown." in body
+
+
+@pytest.mark.parametrize("action", ["report", "plan"])
+def test_cleanup_does_not_need_the_folder_names(github: FakeGitHub, action: str) -> None:
+    """A report and an automatic plan name no folders, and the registry may hold no rows."""
+    _start(action)
+    assert len(github.bodies("pat-owner")) == 3
+
+    _stop(action, folders=[])
+
+    [body] = github.bodies("pat-owner")
+    assert "openci-tf run failed at RunFolders" in body
+
+
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+def test_a_registry_outage_does_not_hide_a_finished_mutation(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    _registry(monkeypatch, [])
+
+    def unreachable(*_: Any) -> None:
+        raise EndpointConnectionError(endpoint_url="https://registry.example.test")
+
+    monkeypatch.setattr(run_registry, "get_folder_record", unreachable)
+    monkeypatch.setattr(render, "_verified_manifest", lambda *_, **__: None)
+    released: list[str] = []
+    monkeypatch.setattr(render.run_lock, "release", lambda *args, **_: released.append("lock"))
+    outcome = {"folder": "infra/a", "account_id": _ACCOUNT, "execution_id": "run.child", "status": "succeeded",
+               "succeeded": True, "manifest_sha256": "1" * 64}
+    render.handler(_event(action, folders=["infra/a"], outcomes=[outcome], skipped=[]), None)
+
+    bodies = github.bodies("pat-owner")
+    assert any(body.startswith(f"## {action.title()} succeeded ✅: `infra/a`") for body in bodies)
+    assert any("Its totals were not recorded." in body for body in bodies)
+    assert released
+
+
+def test_a_registry_outage_still_stops_a_plan_whose_checks_are_required(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _registry(monkeypatch, [])
+
+    def unreachable(*_: Any) -> None:
+        raise EndpointConnectionError(endpoint_url="https://registry.example.test")
+
+    monkeypatch.setattr(run_registry, "get_folder_record", unreachable)
+    outcome = {"folder": "infra/a", "execution_id": "run.child", "succeeded": True, "manifest_sha256": "1" * 64}
+    with pytest.raises(EndpointConnectionError):
+        render._load_folder_evidence(_event("plan"), [outcome], "plan")
+
+
+def test_shown_evidence_is_not_written_back_to_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    from src.platform.aws.run_registry import _shared
+
+    _registry(monkeypatch, [_FAILED_ROW])
+    outcome = {"folder": "infra/a", "execution_id": "run.child", "status": "infrastructure_error",
+               "succeeded": False, "error": "nested execution failed"}
+    render._load_folder_evidence(_event("apply"), [outcome], "apply")
+    assert outcome["failure_details"] and outcome["apply_result"]
+    assert _shared._bound_outcome(outcome) == {"succeeded": False, "error": "the real cause"}
+
+
+# Later runs must not take away or contradict what an earlier run reported
+
+_PIPELINE_SHA = canonical_pipeline_sha256(Pipeline("core", (Step(("infra/a",)), Step(("infra/b", "infra/c")))))
+
+
+def _failed_row(folder: str) -> dict[str, Any]:
+    return {**_FAILED_ROW, "folder": folder,
+            "failure_details": {"stage": "apply", "summary": f"sample error in {folder}"}}
+
+
+def _rows_by_run(monkeypatch: pytest.MonkeyPatch, rows: dict[str, list[dict[str, Any]]]) -> None:
+    _registry(monkeypatch, [])
+    monkeypatch.setattr(run_registry, "list_folder_records", lambda run: rows.get(run, []))
+
+
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+@pytest.mark.parametrize("later", ["plan", "apply", "destroy"])
+def test_a_later_failure_keeps_a_partial_mutation(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, action: str, later: str
+) -> None:
+    _rows_by_run(monkeypatch, {_RUN: [_failed_row("infra/a")], _OTHER_RUN: [_failed_row("infra/b")]})
+    _stop(action, "RunFoldersSequential", folders=["infra/a"])
+    [partial] = github.bodies("pat-owner")
+    _stop(later, "RunFolders", run_id=_OTHER_RUN, folders=["infra/b"])
+
+    bodies = github.bodies("pat-owner")
+    assert len(bodies) == 2 and bodies[0] == partial
+    assert "1 created, 0 updated, 0 deleted" in partial
+
+
+def test_a_replayed_mutation_failure_leaves_one_comment_without_its_token(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rows_by_run(monkeypatch, {_RUN: [_failed_row("infra/a")]})
+    _start("apply", _OTHER_RUN, folders=("infra/c",))
+    others = github.bodies("pat-owner")
+    _start("apply", folders=("infra/a",))
+    for _ in range(2):
+        event = _event("apply", folders=["infra/a"], pipeline_failure={"failed_step": "RunFoldersSequential"},
+                       requested_comment_body="tf apply infra/a")
+        event["webhook_info"]["comment_body"] = "tf apply confirm deadbeef"
+        render.handler(event, None)
+
+    bodies = github.bodies("pat-owner")
+    assert sum("sample error in infra/a" in body for body in bodies) == 1
+    assert not any("deadbeef" in body for body in bodies)
+    assert not any("⏳" in body and f"`{_RUN}`" in body for body in bodies)
+    # The progress of the other apply on its own folder stays.
+    assert others[0] in bodies
+
+
+def test_read_failures_replace_each_other_and_keep_an_older_shared_mutation_failure(github: FakeGitHub) -> None:
+    tag = legacy_opaque_tag(REPO, PR_NUMBER, "pipeline-failure")
+    older = f"failed\n\n## openci-tf command\n\n**Requested command:** `tf apply infra/a`\n\n#{tag}"
+    github.add_comment("pat-owner", older)
+    _stop("plan")
+    _stop("plan", run_id=_OTHER_RUN)
+
+    bodies = github.bodies("pat-owner")
+    assert len(bodies) == 2 and bodies[0] == older
+    assert _OTHER_RUN in bodies[1]
+
+
+def _busy(folder: str) -> dict[str, Any]:
+    return {"folder": folder, "account_id": _ACCOUNT, "status": "in_progress", "reply": "Run already in progress (exec other)."}
+
+
+def _done(folder: str) -> dict[str, Any]:
+    return {"folder": folder, "account_id": _ACCOUNT, "execution_id": "run.child", "status": "succeeded", "succeeded": True}
+
+
+def _finish(action: str, run_id: str, done: tuple[str, ...], busy: tuple[str, ...] = (), **fields: Any) -> None:
+    render.handler(_event(action, run_id, folders=[*done, *busy], outcomes=[_done(folder) for folder in done],
+                          skipped=[_busy(folder) for folder in busy], **fields), None)
+
+
+def _start_partly(action: str, run_id: str, started: tuple[str, ...], busy: tuple[str, ...]) -> None:
+    render.handler(_event(action, run_id, folders=[*started, *busy], placeholder=True,
+                          map_items=[{"folder": folder, "account_id": _ACCOUNT} for folder in started],
+                          skipped=[_busy(folder) for folder in busy]), None)
+
+
+@pytest.mark.parametrize("started", [(), ("infra/c",)])
+@pytest.mark.parametrize("busy", [("infra/a",), ("infra/a", "infra/b")])
+@pytest.mark.parametrize("action", ["plan", "report"])
+def test_a_busy_run_keeps_the_progress_and_the_result_of_the_owner(
+    github: FakeGitHub, action: str, started: tuple[str, ...], busy: tuple[str, ...]
+) -> None:
+    _start(action)
+    progress = github.bodies("pat-owner")
+    assert len(progress) == 3
+    _start_partly(action, _OTHER_RUN, started, busy)
+    _finish(action, _OTHER_RUN, started, busy)
+
+    bodies = github.bodies("pat-owner")
+    assert all(body in bodies for body in progress)
+    assert sum("skipped for `infra/a`" in body for body in bodies) == 1
+
+    _finish(action, _RUN, ("infra/a", "infra/b"))
+    results = [body for body in github.bodies("pat-owner") if "1 to add" in body]
+    # The newer commit was still not planned, so its notice stays next to the finished result.
+    assert any("skipped for `infra/a`" in body for body in github.bodies("pat-owner"))
+    assert not any("⏳" in body for body in github.bodies("pat-owner"))
+
+    _start_partly(action, _OTHER_RUN, started, busy)
+    _finish(action, _OTHER_RUN, started, busy)
+    kept = github.bodies("pat-owner")
+    assert all(body in kept for body in results if "`infra/c`" not in body)
+    assert sum("skipped for `infra/a`" in body for body in kept) == 1
+
+
+def test_the_next_run_that_starts_the_folder_removes_its_skip_notice(github: FakeGitHub) -> None:
+    _finish("plan", _RUN, (), ("infra/a", "infra/b"))
+    assert len(github.bodies("pat-owner")) == 3
+    _start("plan", _OTHER_RUN, folders=("infra/a",))
+
+    bodies = github.bodies("pat-owner")
+    assert not any("skipped for `infra/a`" in body for body in bodies)
+    assert any("skipped for `infra/b`" in body for body in bodies)
+
+
+@pytest.mark.parametrize("started", [(), ("infra/c",)])
+@pytest.mark.parametrize("action", ["plan", "report"])
+def test_a_busy_run_that_stops_removes_only_its_own_progress(
+    github: FakeGitHub, action: str, started: tuple[str, ...]
+) -> None:
+    _start(action)
+    progress = github.bodies("pat-owner")
+    _start_partly(action, _OTHER_RUN, started, ("infra/a",))
+    assert len(github.bodies("pat-owner")) == 4 + len(started)
+    _stop(action, run_id=_OTHER_RUN)
+
+    bodies = github.bodies("pat-owner")
+    assert bodies[:3] == progress and len(bodies) == 4
+    assert "openci-tf run failed at RunFolders" in bodies[3]
+
+
+def test_an_automatic_plan_without_folders_keeps_the_running_plan(github: FakeGitHub) -> None:
+    _start("plan")
+    progress = github.bodies("pat-owner")
+    for _ in range(2):
+        render.handler(_event("plan", _OTHER_RUN, folders=[], no_op_reason="no configured folders are affected"), None)
+
+    bodies = github.bodies("pat-owner")
+    assert bodies[:3] == progress and len(bodies) == 4
+    assert bodies[3].startswith("## Plan skipped\n")
+
+
+def test_a_refused_pipeline_plan_keeps_the_running_plan(github: FakeGitHub) -> None:
+    _start("plan")
+    progress = github.bodies("pat-owner")
+    outcome = {"folder": "config", "status": "infrastructure_error", "error": "folder 'infra/a' is locked"}
+    render.handler(_event("plan", _OTHER_RUN, outcomes=[outcome], skipped=[]), None)
+
+    bodies = github.bodies("pat-owner")
+    assert bodies[:3] == progress and "is locked" in bodies[3]
+
+
+@pytest.fixture
+def progress_registry(github: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    _registry(monkeypatch, [])
+    monkeypatch.setattr(render.UnmergedApplyLookup, "for_run_folder", lambda *_: None)
+
+
+@pytest.fixture
+def saved(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """The stored pipeline comment. Like the table, it returns what was saved."""
+    state: dict[str, Any] = {}
+    monkeypatch.setattr(pipeline_aggregate, "get_pipeline_aggregate_state", lambda **_: state or None)
+    monkeypatch.setattr(pipeline_aggregate, "save_pipeline_aggregate_state", lambda **fields: state.update(fields))
+    monkeypatch.setattr(render, "_source_plan_run_id", lambda *_: None)
+    return state
+
+
+def _step_event(action: str, run_id: str, step: int, folder: str, **fields: Any) -> dict[str, Any]:
+    """Only the fields that the mutation state machines pass on."""
+    event = _event(action, run_id, folders=[folder], requested_comment_body=f"tf {action} pipeline core step {step}", **fields)
+    event["webhook_info"] |= {
+        "trigger_id": "sample-trigger", "pipeline": "core", "pipeline_sha256": _PIPELINE_SHA,
+        "pipeline_step_index": step, "pipeline_step_count": 3, "comment_body": f"tf {action} confirm deadbeef",
+    }
+    return event
+
+
+def _apply_step(step: int, folder: str, action: str = "apply") -> None:
+    render.handler(_step_event(action, _RUN, step, folder, outcomes=[_done(folder)], skipped=[]), None)
+
+
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+@pytest.mark.parametrize("redo", [False, True])
+def test_a_config_stop_on_a_pipeline_step_changes_no_step_result(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, saved: dict[str, Any], action: str, redo: bool
+) -> None:
+    reason = "folder 'infra/b' is locked during pipeline resolution"
+    _registry(monkeypatch, [], {"failure": {"stage": "resolve", "summary": reason}})
+    _apply_step(1, "infra/a", action)
+    if redo:
+        _apply_step(2, "infra/b", action)
+    before, [listed] = copy.deepcopy(saved), github.bodies("pat-owner")
+    outcome = {"folder": "config", "status": "infrastructure_error", "error": "configuration resolution failed"}
+    result = render.handler(_step_event(action, _OTHER_RUN, 2, "infra/b", outcomes=[outcome], skipped=[]), None)
+
+    assert result["execution_failed"] is True
+    assert saved == before
+    bodies = github.bodies("pat-owner")
+    assert len(bodies) == 2 and bodies[0] == listed
+    assert bodies[1].startswith(f"## {action.title()} not started ❌: pipeline `core` step 2\n")
+    assert reason in bodies[1] and "this run changed nothing" in bodies[1]
+    assert f"`tf {action} pipeline core step 2`" in bodies[1]
+    assert "Confirmed ✅" not in bodies[1] and "`config`" not in bodies[1] and "deadbeef" not in bodies[1]
+
+
+def test_a_config_stop_does_not_need_the_recorded_reason(github: FakeGitHub, saved: dict[str, Any]) -> None:
+    outcome = {"folder": "config", "status": "infrastructure_error", "error": "configuration resolution failed"}
+    render.handler(_step_event("apply", _RUN, 1, "infra/a", outcomes=[outcome], skipped=[]), None)
+
+    [body] = github.bodies("pat-owner")
+    assert "configuration resolution failed" in body and not saved
+
+
+def test_a_real_folder_named_config_is_a_normal_step(github: FakeGitHub, saved: dict[str, Any]) -> None:
+    _apply_step(1, "config")
+    [body] = github.bodies("pat-owner")
+    assert "- Step 1/3 · `config`: Apply succeeded ✅" in body
+
+
+@pytest.mark.parametrize("failed_step", [2, 3])
+def test_a_stopped_step_is_not_hidden_by_earlier_confirmed_results(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, saved: dict[str, Any], failed_step: int
+) -> None:
+    """Step 2 stops for the first time, or step 3 stops when it is repeated after a finished pipeline."""
+    folders = {1: "infra/a", 2: "infra/b", 3: "infra/c"}
+    _rows_by_run(monkeypatch, {_OTHER_RUN: [_failed_row(folders[failed_step])]})
+    for step in (1,) if failed_step == 2 else (1, 2, 3):
+        _apply_step(step, folders[step])
+    before, [listed] = copy.deepcopy(saved), github.bodies("pat-owner")
+    render.handler(_step_event("apply", _OTHER_RUN, failed_step, folders[failed_step],
+                               pipeline_failure={"failed_step": "RunFoldersSequential"}), None)
+
+    bodies = github.bodies("pat-owner")
+    assert bodies[0] == listed and saved == before and len(bodies) == 2
+    assert "0 failed" not in listed and "complete" not in listed
+    assert f"**{1 if failed_step == 2 else 3} confirmed succeeded**" in listed
+    assert "A run that stopped has its own comment and is not counted here." in listed
+    assert bodies[1].startswith(f"## Apply failed ❌: pipeline `core` step {failed_step}\n")
+    assert "This run is not counted in the pipeline comment" in bodies[1]
+
+
+def _preview(github: FakeGitHub, action: str = "plan") -> str:
+    steps = [["infra/b", "infra/c"], ["infra/a"]] if action == "plan_destroy" else [["infra/a"], ["infra/b", "infra/c"]]
+    folders = [folder for step in steps for folder in step]
+    event = _event(action, _OTHER_RUN, folders=folders, steps=steps, pipeline_plan_focus=True,
+                   outcomes=[_done(folder) for folder in folders], skipped=[])
+    event["webhook_info"] |= {"trigger_id": "sample-trigger", "pipeline": "core"}
+    render.handler(event, None)
+    return github.bodies("pat-owner")[-1]
+
+
+@pytest.mark.usefixtures("progress_registry")
+@pytest.mark.parametrize(
+    ("action", "folders"),
+    [("plan", ("infra/a", "infra/b", "infra/c")), ("plan_destroy", ("infra/c", "infra/b", "infra/a"))],
+)
+@pytest.mark.parametrize("completed", [0, 1, 2, 3])
+def test_preview_names_the_command_for_the_recorded_progress(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, action: str, folders: tuple[str, ...], completed: int
+) -> None:
+    verb = "destroy" if action == "plan_destroy" else "apply"
+    monkeypatch.setattr(render, "list_text_prefix", lambda *_: {"tf/plan.out": _PLAN, "destroy.plan.out": _PLAN})
+    identities: list[dict[str, Any]] = []
+
+    def checkpoint(**identity: Any) -> dict[str, Any] | None:
+        identities.append(identity)
+        step = identity["step_index"]
+        return {"pipeline_checkpoint_completed_at": 100 + step} if step <= completed else None
+
+    monkeypatch.setattr(run_registry, "find_latest_successful_pipeline_checkpoint", checkpoint)
+    body = _preview(github, action)
+
+    # The same identity as the gate that checks the next request.
+    assert {identity["pipeline_sha256"] for identity in identities} == {_PIPELINE_SHA}
+    assert {identity["action"] for identity in identities} == {verb}
+    commands = set(re.findall(rf"`(tf {verb} [^`]+)`", body))
+    if completed == 0:
+        assert commands == {f"tf {verb} pipeline core"} and "starts at step 1" in body
+    elif completed < 3:
+        following = f"tf {verb} pipeline core step {completed + 1}"
+        assert commands == {f"tf {verb} pipeline core", following}
+        assert f"continue with `{following}` for `{folders[completed]}`" in body
+        assert body.index("repeat that step first with the command in its failure comment") < body.index(f"`{following}`")
+    else:
+        assert commands == {f"tf {verb} pipeline core"}
+        assert "repeat that step first with the command in its failure comment" in body
+        assert "Every step has a confirmed success" in body
+
+
+@pytest.mark.usefixtures("progress_registry")
+def test_preview_continues_after_the_step_that_was_repeated_last(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    completed = {1: 300, 2: 200}
+    monkeypatch.setattr(
+        run_registry, "find_latest_successful_pipeline_checkpoint",
+        lambda **identity: {"pipeline_checkpoint_completed_at": completed[identity["step_index"]]}
+        if identity["step_index"] in completed else None,
+    )
+    assert "continue with `tf apply pipeline core step 2` for `infra/b`" in _preview(github)
+
+
+@pytest.mark.usefixtures("progress_registry")
+@pytest.mark.parametrize(
+    "error",
+    [EndpointConnectionError(endpoint_url="https://registry.example.test"), run_registry.RunRegistryError("bad row")],
+)
+def test_preview_does_not_invent_progress_that_it_cannot_read(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+
+    def unreadable(**_: Any) -> None:
+        raise error
+
+    monkeypatch.setattr(run_registry, "find_latest_successful_pipeline_checkpoint", unreadable)
+    body = _preview(github)
+    assert "comment `tf apply pipeline core`." in body and "add the word `step` and the number of the next step to it" in body
+    assert "could not read" in body and "confirmed success" not in body
+
+
+@pytest.mark.usefixtures("progress_registry")
+@pytest.mark.parametrize(("action", "preview"), [("apply", "plan"), ("destroy", "plan_destroy")])
+def test_a_replan_after_a_stopped_repeat_agrees_with_the_failure_comment(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, saved: dict[str, Any], action: str, preview: str
+) -> None:
+    """All steps succeed, a repeat of the last one stops, then the whole pipeline is planned again."""
+    monkeypatch.setattr(render, "list_text_prefix", lambda *_: {"tf/plan.out": _PLAN, "destroy.plan.out": _PLAN})
+    monkeypatch.setattr(
+        run_registry, "find_latest_successful_pipeline_checkpoint",
+        lambda **identity: {"pipeline_checkpoint_completed_at": 100 + identity["step_index"]},
+    )
+    for step, folder in enumerate(("infra/a", "infra/b", "infra/c"), start=1):
+        _apply_step(step, folder, action)
+    monkeypatch.setattr(run_registry, "list_folder_records", lambda _run: [_failed_row("infra/c")])
+    render.handler(_step_event(action, _OTHER_RUN, 3, "infra/c",
+                               pipeline_failure={"failed_step": "RunFoldersSequential"}), None)
+    listed, failure = github.bodies("pat-owner")
+    _start(preview, _OTHER_RUN, pipeline_plan_focus=True)
+    body = _preview(github, preview)
+
+    assert github.bodies("pat-owner") == [listed, failure, body]
+    assert f"`tf {action} pipeline core step 3`" in failure
+    assert body.index("If a newer run of any step stopped") < body.index("to start again at step 1")
+
+
+@pytest.mark.usefixtures("progress_registry")
+def test_a_destroy_preview_keeps_the_pipeline_result_and_replaces_an_older_preview(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, saved: dict[str, Any]
+) -> None:
+    """The replan that each later step needs must not delete what the earlier steps recorded."""
+    monkeypatch.setattr(run_registry, "find_latest_successful_pipeline_checkpoint", lambda **_: None)
+    _apply_step(1, "infra/a", "destroy")
+    [listed] = github.bodies("pat-owner")
+    for _ in range(2):
+        _start("plan_destroy", _OTHER_RUN, pipeline_plan_focus=True)
+        preview = _preview(github, "plan_destroy")
+        assert github.bodies("pat-owner") == [listed, preview]
+    _finish("plan_destroy", _OTHER_RUN, ("infra/z",))
+    assert listed in github.bodies("pat-owner")
+
+    _apply_step(2, "infra/b", "destroy")
+    results = [body for body in github.bodies("pat-owner") if body.startswith("## Pipeline destroy `core`")]
+    assert len(results) == 1 and "**2 confirmed succeeded**" in results[0]
+    # The same comment is updated, and the used preview goes.
+    assert github.bodies("pat-owner")[0] == results[0] and preview not in github.bodies("pat-owner")
+
+
+# A configuration that did not resolve is reported as "config", which can also be a real folder
+
+_CONFIG_ERROR = "openci-tf configuration error"
+_READ_ACTIONS = ["plan", "plan_destroy", "drift", "report"]
+
+
+def _config_stop(action: str, reason: str = "sample reason") -> None:
+    outcome = {"folder": "config", "status": "infrastructure_error", "error": reason}
+    render.handler(_event(action, _OTHER_RUN, outcomes=[outcome], skipped=[]), None)
+
+
+@pytest.mark.parametrize("action", _READ_ACTIONS)
+def test_a_folder_named_config_and_a_config_stop_keep_their_own_comments(github: FakeGitHub, action: str) -> None:
+    _finish(action, _RUN, ("config",))
+    result = github.bodies("pat-owner")
+    _config_stop(action, "first reason")
+    _config_stop(action, "second reason")
+
+    bodies = github.bodies("pat-owner")
+    # The result stays, and the second stop replaces only the first.
+    assert bodies[:-1] == result
+    assert _CONFIG_ERROR in bodies[-1] and "second reason" in bodies[-1]
+
+    _finish(action, _RUN, ("config",))
+    after = github.bodies("pat-owner")
+    assert bodies[-1] in after
+    # A list links to its folder comments, which have new ids.
+    plain = [sorted(re.sub(r"issuecomment-\d+", "", body) for body in found) for found in (after, bodies)]
+    assert plain[0] == plain[1]
+
+
+@pytest.mark.parametrize("action", [*_READ_ACTIONS, "apply", "destroy"])
+def test_a_config_stop_keeps_the_progress_of_a_folder_named_config(github: FakeGitHub, action: str) -> None:
+    _start(action, folders=("config",))
+    progress = github.bodies("pat-owner")
+    assert len(progress) == 2
+    _config_stop(action)
+
+    bodies = github.bodies("pat-owner")
+    assert bodies[:2] == progress and len(bodies) == 3 and "sample reason" in bodies[2]
+
+    _finish(action, _RUN, ("config",))
+    bodies = github.bodies("pat-owner")
+    assert not any(body in bodies for body in progress[:1])
+    assert any("sample reason" in body for body in bodies)
+
+
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+def test_a_mutation_config_stop_keeps_the_result_and_the_destroy_plan_of_a_folder_named_config(
+    github: FakeGitHub, action: str
+) -> None:
+    _finish(action, _RUN, ("config",))
+    _finish("plan_destroy", _RUN, ("config",))
+    before = github.bodies("pat-owner")
+    assert len(before) == 2
+    _config_stop(action)
+
+    bodies = github.bodies("pat-owner")
+    assert bodies[:2] == before and len(bodies) == 3

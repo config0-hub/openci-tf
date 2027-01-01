@@ -78,11 +78,11 @@ def test_pipeline_summary_marks_a_step_with_a_missing_folder_as_not_run() -> Non
         steps=[["infra/vpc"], ["infra/rds", "infra/ec2"], ["infra/app"]],
     )
 
-    assert "Step 1/3 · infra/vpc · ok" in rendered
-    assert "Step 2/3 · infra/rds, infra/ec2 · failed" in rendered
-    assert "Step 3/3 · infra/app · not run" in rendered
-    assert "**3 folders**" in rendered
-    assert "| `infra/app` |" not in rendered
+    assert "- Step 1/3: `infra/vpc`, finished" in rendered
+    assert "- Step 2/3: `infra/rds`, `infra/ec2`, failed" in rendered
+    assert "- Step 3/3: `infra/app`, not run" in rendered
+    assert rendered.startswith("## Plan of 3 folders: 1 failed, 2 unknown")
+    assert rendered.count("`infra/app`") == 1
 
 
 def test_pipeline_step_index_matches_between_inner_collect_and_final_replay() -> None:
