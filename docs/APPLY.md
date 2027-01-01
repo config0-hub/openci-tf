@@ -70,8 +70,10 @@ instead:
   that the run ended or stopped. It does not mean that the run succeeded. Accept the line only from
   the account that posts the comments of openci-tf. If the comment is gone, look for the newest comment
   with the same `run:<run-id>`.
-- **Success or failure:** read `status` from the [apply and destroy history](API.md#apply-and-destroy-history).
-  It needs no comment text.
+- **Success or failure:** read `status` from the [apply and destroy history](API.md#apply-and-destroy-history),
+  with the run id of the hidden line. That is the run with `phase: confirmation`. The run that only asked
+  for the confirmation has its own id, and its `succeeded` does not mean that anything was applied. The
+  caller needs the `mutation_history` read class.
 
 ## Commands
 

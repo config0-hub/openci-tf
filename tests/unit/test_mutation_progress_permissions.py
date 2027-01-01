@@ -11,6 +11,9 @@ from typing import Any, Callable
 import pytest
 from botocore.exceptions import ClientError
 
+from src.domain.engine.artifact_limits import MAX_INNER_STATE_BYTES, STEP_FUNCTIONS_STATE_LIMIT
+from src.domain.engine.inner_state import serialized_state_bytes
+from src.domain.run.limits import MAX_FOLDER_PATH_LENGTH, MAX_FOLDERS_PER_REQUEST
 from src.platform.aws import run_registry
 from src.platform.aws.run_registry.keys import folder_submission_sk, folder_summary_sk, run_meta_sk, run_pk
 from src.services.run_folder import notify, publish_mutation_progress
@@ -141,6 +144,20 @@ def test_a_folder_list_that_does_not_fit_gives_the_link_and_no_guess(
 def test_the_state_machines_pass_the_folder_list_to_that_lambda(action: str) -> None:
     outer = render_mutation_outer_definition(f"openci_tf_{action}")
     assert outer["States"]["RunFoldersSequential"]["ItemSelector"]["run_folders.$"] == "$.folders"
-    # The inner machine passes its whole input on.
+    # Every state between the list and the Lambda passes its whole input on.
+    folder_states = outer["States"]["RunFoldersSequential"]["Iterator"]["States"]
+    assert folder_states["SequentialRunFolder"]["Parameters"]["Input.$"] == "$"
     submit = load_rendered_run_folder_definition(action)["States"]["PrepareAndSubmit"]
     assert not {"Parameters", "InputPath"} & set(submit)
+
+
+def test_the_largest_folder_list_fits_the_reserve_of_the_folder_state() -> None:
+    """The list joins a folder after its size was checked, so it may only use the reserve of that check."""
+    largest = ["x" * MAX_FOLDER_PATH_LENGTH] * MAX_FOLDERS_PER_REQUEST
+    assert serialized_state_bytes({"run_folders": largest}) < (STEP_FUNCTIONS_STATE_LIMIT - MAX_INNER_STATE_BYTES) // 2
+
+
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+def test_a_resolve_step_that_failed_is_never_tried_again(action: str) -> None:
+    """The console says that such a run changed nothing. A second try could still start a folder."""
+    assert "Retry" not in render_mutation_outer_definition(f"openci_tf_{action}")["States"]["ValidateAndResolve"]

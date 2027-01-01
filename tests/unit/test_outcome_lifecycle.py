@@ -549,6 +549,22 @@ def test_each_result_answers_its_own_folder_of_a_skip(github: FakeGitHub) -> Non
     assert "`infra/c`" in listed() and not any("skipped for `infra/" in body for body in github.bodies("pat-owner"))
 
 
+def test_an_answered_skip_keeps_the_other_advice_of_the_list(github: FakeGitHub) -> None:
+    drifted = {**_done("infra/c"), "drift_detected": True}
+    failed = {**_done("infra/d"), "status": "failed", "succeeded": False, "error": "sample error"}
+    render.handler(_event("drift", _OTHER_RUN, folders=["infra/c", "infra/d", "infra/a"], outcomes=[drifted, failed],
+                          skipped=[_busy("infra/a")]), None)
+    [before] = [body for body in github.bodies("pat-owner") if "- ⏭️ " in body]
+    advice = "This check changed nothing, and openci-tf does not repair drift."
+    assert advice in before and "After the other run ends" in before
+
+    _finish("drift", _RUN, ("infra/a",))
+    [after] = [body for body in github.bodies("pat-owner") if "- ⏭️ " in body]
+    assert advice in after and "`infra/d`" in after and "After the other run ends" not in after
+    changed = set(before.splitlines()) ^ set(after.splitlines())
+    assert all("`infra/a`" in line or line.startswith("Skipped folders have no result") for line in changed)
+
+
 @pytest.mark.usefixtures("progress_registry")
 def test_a_pipeline_preview_answers_the_skip_of_its_folders(
     github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
