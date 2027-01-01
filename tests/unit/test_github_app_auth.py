@@ -62,8 +62,8 @@ def test_auto_plan_runs_end_to_end_as_the_app(
     [body] = github.bodies(FakeGitHubApp.LOGIN)
     assert "# plan of infra/b" in body
     assert not any(path == "/user" for _, path, _ in github.calls)
-    # The webhook, resolve, placeholder and render steps each get their own token.
-    assert len(github.issued) == len(set(github.issued)) == 4
+    # The webhook, resolve, placeholder and render steps each get their own token, and the commit status one more.
+    assert len(github.issued) == len(set(github.issued)) == 5
     [clone_token] = flow.clone_tokens
     assert clone_token in github.issued and clone_token != webhook_token
     public = json.dumps(flow.executions) + json.dumps(flow.read_run.maps) + body + caplog.text

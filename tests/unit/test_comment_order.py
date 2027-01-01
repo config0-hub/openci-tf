@@ -116,6 +116,8 @@ class _GitHub:
             self._add(new_id, _BOT, body)
             self.order.append(f"post {body.splitlines()[-1]}")
             return _Response({"id": new_id})
+        if (method, path) == ("POST", f"/repos/org/repo/statuses/{_COMMIT}"):
+            return _Response({"id": 1})
         assert method == "DELETE", (method, path)
         comment_id = int(path.removeprefix("/repos/org/repo/issues/comments/"))
         assert comment_id in {comment["id"] for comment in self.comments}

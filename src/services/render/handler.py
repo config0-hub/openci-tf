@@ -61,7 +61,8 @@ from src.domain.engine.summary import (
 from src.platform.aws.intent_registry import get_intent_record
 from src.domain.engine.artifact_paths import pr_pointer_key
 from src.platform.aws.s3 import UNVERIFIED_TEXT, list_text_prefix
-from src.platform.aws.ssm import get_github_token
+from src.platform.aws.ssm import get_commit_status_token, get_github_token
+from src.services.commit_status import CommitStatusPublisher
 from src.platform.github.client import GitHubClient, comment_url
 from src.platform.github.command_comment_cleanup import (
     delete_acknowledged_command_comment,
@@ -1085,6 +1086,24 @@ def _post_run_failure(
     )
 
 
+def _publish_stopped_statuses(event: dict[str, Any], action: str, rows: list[dict[str, Any]]) -> None:
+    """Report the folders that this run started. Another run may hold the others and reports them itself."""
+    webhook, run_id = event["webhook_info"], _resolve_run_id(event)
+    statuses = CommitStatusPublisher(
+        repo_name=webhook["repo_name"], commit_hash=webhook.get("commit_hash") or "", action=action, run_id=run_id,
+        read_token=lambda: get_commit_status_token(event["settings"]["ssm_openci_tf_github_token"]),
+    )
+    recorded = {row["folder"] for row in rows if not is_config_failure(row)}
+    for folder in event.get("folders") or []:
+        try:
+            started = folder in recorded or bool(_folder_submission(run_id, folder, None))
+        except (BotoCoreError, ClientError) as error:
+            logger.warning("folder submission not read: %s", type(error).__name__, extra={"run_id": run_id})
+            return
+        if started:
+            statuses.publish_stopped(folder)
+
+
 def _render_pipeline_failure(event: dict[str, Any]) -> dict[str, Any]:
     event = _event_with_recovered_intent_metadata(event)
     run_id = _resolve_run_id(event)
@@ -1112,19 +1131,22 @@ def _render_pipeline_failure(event: dict[str, Any]) -> dict[str, Any]:
         repo, pr = webhook["repo_name"], webhook["pr_number"]
         token = get_github_token(event["settings"]["ssm_openci_tf_github_token"])
         client = GitHubClient(token)
+        rows = _load_folder_rows(event)
         _post_run_failure(
             client,
             event,
             action=event_action,
             failed_step=failed_step,
             failure_label=failure_label,
-            rows=_load_folder_rows(event),
+            rows=rows,
             reason=_recorded_stop_reason(event),
         )
         if event_action in MANAGED_COMMENT_ACTIONS:
             _delete_pending_comments(client, repo, pr, run_id)
         _delete_transient_status_comment(client, repo, pr, run_id)
         _cleanup_terminal_mutation_comments(client, repo, pr, event)
+        if rows is not None and folders_started(failed_step) and event_action in {"plan", "plan_destroy"}:
+            _publish_stopped_statuses(event, event_action, rows)
     return {"pipeline_failure_rendered": True, "failed_step": failed_step}
 
 
@@ -1309,6 +1331,10 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         pr_number=pr,
         read_token=lambda: token,
     )
+    statuses = CommitStatusPublisher(
+        repo_name=repo, commit_hash=commit_hash, action=action, run_id=run_id,
+        read_token=lambda: get_commit_status_token(event["settings"]["ssm_openci_tf_github_token"]),
+    )
     unmerged: dict[str, UnmergedApply] = {}
     unmerged_findings: list[UnmergedApplyFinding] = []
     source_plan_run_ids: dict[str, str | None] = {}
@@ -1429,6 +1455,10 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                     emit_marker=busy or should_emit_comment_object_marker(action, terminal=True),
                 )
                 folder_urls[folder] = comment_url(repo, pr, comment_id)
+            statuses.publish(
+                outcome, plan_text=_human_plan_text(action, artifacts), verified=manifest is not None,
+                target_url=folder_urls.get(folder),
+            )
         finally:
             _release_folder_lock(table, repo, event, outcome)
     if pipeline_mutation and config_stop:
