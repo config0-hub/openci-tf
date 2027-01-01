@@ -224,6 +224,8 @@ _SAME_RECORD = rf"(?:(?!{_NEXT_RECORD})[^{{}}\n])*"
 _OWN_VALUE = rf"(?<![\w-])value(?:\\*[\"'])?:\s+(?:{_YAML_BLOCK}\s+)?(?:\\*[\"'])?\*{{3}}"
 _OWN_VALUE_BEFORE_RE = re.compile(rf"{_OWN_VALUE}{_SAME_RECORD}\Z", re.IGNORECASE)
 _OWN_VALUE_AFTER_RE = re.compile(rf"{_SAME_RECORD}{_OWN_VALUE}", re.IGNORECASE)
+# An object between two fields of a record does not end it.
+_INNER_OBJECT_RE = re.compile(r"\{[^{}]*\}")
 _QUOTED_KEY_RE = re.compile(r"(?<!\S)(?P<quote>\\*[\"'])[\w./-]{1,128}(?P=quote):(?=\s)")
 # Without the spaces, because a printed record can align its values far to the right.
 _MAX_RECORD_GAP: Final = 256
@@ -258,21 +260,43 @@ _YAML_LEAD_RE = re.compile(
     r"[ \t|│]*(?P<markers>(?:[-+~][ \t]+)*)"
 )
 _YAML_FIELD_RE = re.compile(r"(?P<quote>\\*[\"'])?(?P<field>name|key|value)(?(quote)(?P=quote)):(?:[ \t]+|$)", re.IGNORECASE)
-_YAML_KEY_RE = re.compile(r"(?P<quote>\\*[\"'])?[\w./-]{1,128}(?(quote)(?P=quote)):(?=\s|$)")
+_YAML_KEY_RE = re.compile(r"(?:(?P<quote>\\*[\"'])(?:(?!(?P=quote))[^\n]){1,128}(?P=quote)|[\w./-]{1,128}):(?=\s|$)")
 # Starts the next document, unless it stands further right than the fields, in a block of text.
 _YAML_DOCUMENT_RE = re.compile(r"---(?=\s|\Z)")
 # A quoted string, or a comment up to the end of its line. What starts first counts: "a # b" has no comment, and # don't no string.
 # A string starts a line or stands after a separator, so the apostrophe in don't opens none.
-# It ends on its line. Otherwise a stray quote would reach into a later comment.
+# It can end on a later line, but not behind a field of a record. Otherwise a stray quote would reach into a later comment.
+_FIELD_IN_TEXT = r"(?<![\w-])(?:name|key|value)(?:\\*[\"'])?\s*[=:])"
+_NO_FIELD_IN_DOUBLE, _NO_FIELD_IN_SINGLE = rf"(?![^\"\n]*{_FIELD_IN_TEXT}", rf"(?![^'\n]*{_FIELD_IN_TEXT}"
 _STRING_OR_COMMENT_RE = re.compile(
     r"(?P<lead>(?:^|\\{1,8}n)[^\w\"'\\#\n]*+(?:\d{1,7}[^\w\"'\\#\n]++)?+|[=:,>\[({][ \t]*+)"
     r"(?:(?P<open>(?P<escape>\\{1,7})?\")"
     r"(?P<inner>(?(escape)(?:[^\"\\\n]|(?:(?P=escape)\\){2}|(?!(?P=open))\\++[^\\\n])*+|(?:[^\"\\\n]|\\[^\n])*+))(?P=open)"
-    r"|(?P<single>')(?P<text>(?:[^'\n]|'')*+)')(?=[\s,:;)\]}\\\"']|\Z)"
+    r"|(?P<single>')(?P<text>(?:[^'\n]|'')*+)'"
+    rf"|(?P<open_lines>(?P<escape_lines>\\{{1,7}})?\"){_NO_FIELD_IN_DOUBLE}(?P<double_text>(?(escape_lines)"
+    rf"(?:[^\"\\\n]|(?:(?P=escape_lines)\\){{2}}|(?!(?P=open_lines))\\++[^\\\n]|\n{_NO_FIELD_IN_DOUBLE})*+"
+    rf"|(?:[^\"\\\n]|\\[^\n]|\\?\n{_NO_FIELD_IN_DOUBLE})*+))(?P=open_lines)"
+    rf"|(?P<single_lines>'){_NO_FIELD_IN_SINGLE}(?P<single_text>(?:[^'\n]|''|\n{_NO_FIELD_IN_SINGLE})*+)')(?=[\s,:;)\]}}\\\"']|\Z)"
     r"|(?:(?<!\S)|(?<=\\n))#(?:[^\\\n]|\\(?!n))*", re.MULTILINE
 )
 # A plan prints this in place of list elements, so the lines around it are not neighbors.
 _HIDDEN_ELEMENTS_RE = re.compile(r"# \(\d+ unchanged ")
+# Brackets of JSON and of YAML in one line. In "note: a {" the bracket is text, so one that opens a collection stands
+# at the start of a line or of a value, or directly before a string or another bracket.
+_BRACKET_RE = re.compile(r"[\[\]{}]")
+# A line number of a scan is no text of the string around it.
+_TEXT_OF_STRING_RE = re.compile(r"((?<=\n)[ \t]*\d{1,7}(?![\w.]))|[^\n]")
+_STRING_MARK: Final = "\x01"
+_BEFORE_COLLECTION_RE = re.compile(
+    rf"(?:(?:{_STRING_MARK}[^{_STRING_MARK}]*{_STRING_MARK}|[\w./-]+)\s*[:=]\s*)?(?:[\w.]+\(\s*)*"
+)
+_IN_COLLECTION_RE = re.compile(rf"\s*(?:{_STRING_MARK}|\\*[\"']|[\[{{])")
+_OPEN_QUOTE_RE = re.compile(r"(?:^|[=:,>\[({])[ \t]*\\*[\"']")
+_CODE_RE = re.compile(rf"[^\s{_STRING_MARK}]")
+_VALUE_START_RE = re.compile(r"\s*(?=\S)")
+_READ_VALUE_RE = re.compile(rf"{_STRING_MARK}|[\[{{]|-?\d|null\b")
+_BLOCK_OPENER_RE = re.compile(rf":\s+{_YAML_BLOCK}$")
+_DOCUMENT_OPENER_RE = re.compile(r"<<[-~]?\\*[\"']?(\w{1,64})\\*[\"']?[\s)]*$")
 # A quoted value that ends on its line, and the rest of one that an earlier line opened.
 _CLOSED_QUOTE_RES: Final = {
     '"': re.compile(r"(?:[^\"\\]|\\.)*\"[\s,}\]]*(?:(?<=\s)#.*)?"),
@@ -485,7 +509,7 @@ def _hide_escaped_blocks(match: re.Match[str]) -> str:
     if len(parts) == 1:
         return match[0]
     # Every line keeps its place, so each one gets back the line break it was written with.
-    parts[::2] = _redact_yaml_records(_redact_blocks("\n".join(parts[::2]))).split("\n")
+    parts[::2] = _redact_record_values(_redact_yaml_records(_redact_blocks("\n".join(parts[::2])))).split("\n")
     return f'"{"".join(parts)}{match[2]}'
 
 
@@ -532,6 +556,10 @@ class _YamlScalar:
         self._started = False
         self._quote: re.Pattern[str] | None = None
         self.holds_comments = False
+
+    @property
+    def is_started(self) -> bool:
+        return self._started
 
     @property
     def is_quote_open(self) -> bool:
@@ -744,14 +772,173 @@ def _hide_line(line: str) -> str:
     return lead[0] + _REDACTED if line.strip() else line
 
 
+class _FlowLayout:
+    """Where the records of a JSON text end, and those of YAML in brackets: at a bracket outside strings and comments.
+
+    The fields of such a record can start in the same column as those of the next one. Every heredoc and every
+    YAML block is a text of its own. Without proof two fields stand in the same record. A text with added lines
+    gives none, because a record can go on behind a line of the other side. The sides of a changed plan string are
+    read alone before this.
+    """
+
+    def __init__(self, text: str) -> None:
+        # The innermost open bracket before each line and the last character of the code before it.
+        self._places: dict[int, tuple[int | None, str]] = {}
+        # The line of each bracket, and the line on which it is closed.
+        self._opened: list[int] = []
+        self._closed: dict[int, int] = {}
+        self._doubts: list[int] = []
+        if not re.search(r"[\[{]", text):
+            return
+        self._lines = _without_comments(text, mark_strings=True).split("\n")
+        self._read = [_Line.read(line) for line in self._lines]
+        self._read_brackets(*self._documents())
+        shown = text.split("\n")
+        self._doubts = [
+            index for index, line in enumerate(self._read)
+            if _OPEN_QUOTE_RE.search(line.code) or self._starts_unread_record(shown, index)
+        ]
+
+    def _starts_unread_record(self, shown: list[str], index: int) -> bool:
+        """Say whether a record starts behind the start of this line and one of its fields has no quotes.
+
+        No rule reads such a record: one wants quotes or a number, and the other one a line for each field.
+        """
+        start = self._read[index].start
+        first = _CODE_RE.search(self._lines[index], start)
+        places = [
+            match.end() for match in _RECORD_FIELD_RE.finditer(shown[index], start)
+            if first and first.start() < match.start() and self._is_field(index, match.start())
+        ]
+        if not places:
+            return False
+        if any(self._has_plain_value(index, place) for place in places):
+            return True
+        record = self._places.get(index + 1, (None, ""))[0]
+        for near in range(index + 1, min(index + 1 + _MAX_RECORD_LINES, len(shown))):
+            if record is None or self._closed.get(record, near) < near:
+                break
+            field_match = _YAML_FIELD_RE.match(shown[near], self._read[near].start)
+            if field_match and self._places.get(near, (None, ""))[0] == record and self._has_plain_value(near, field_match.end()):
+                return True
+        return False
+
+    def _is_field(self, index: int, place: int) -> bool:
+        """Say whether the field name at this place is no word in a string or in a comment."""
+        code = self._lines[index]
+        return code[place] != " " or code[place - 1:place] == _STRING_MARK
+
+    def _has_plain_value(self, index: int, place: int) -> bool:
+        for line in self._read[index:index + 1 + _MAX_RECORD_LINES]:
+            if value := _VALUE_START_RE.match(line.text, place if line is self._read[index] else line.start):
+                return not _READ_VALUE_RE.match(line.text, value.end())
+        return True
+
+    def _documents(self) -> tuple[list[int], set[int]]:
+        """Return the heredoc or the YAML block of each line, and the ones with added lines."""
+        documents: list[int] = []
+        changed: set[int] = set()
+        count = 0
+        # The closing tag of a heredoc, or the line of the field that a block belongs to.
+        open_documents: list[tuple[int, str, _Line | None]] = [(0, "", None)]
+        for line in self._read:
+            code = line.code.strip()
+            while code and (block := open_documents[-1][2]) and not line.is_right_of(block):
+                open_documents.pop()
+            if len(open_documents) > 1 and code in {open_documents[-1][1], "EOT"}:
+                open_documents.pop()
+            documents.append(open_documents[-1][0])
+            if line.text[line.gutter:line.start].lstrip(" \t|│").startswith("+"):
+                changed.add(documents[-1])
+            if opener := _DOCUMENT_OPENER_RE.search(code):
+                count += 1
+                open_documents.append((count, opener[1], None))
+            elif _BLOCK_OPENER_RE.search(code):
+                count += 1
+                open_documents.append((count, "", line))
+        return documents, changed
+
+    def _read_brackets(self, documents: list[int], changed: set[int]) -> None:
+        open_brackets: dict[int, list[tuple[int, str]]] = {}
+        last: dict[int, str] = {}
+        for index, document in enumerate(documents):
+            if document in changed:
+                continue
+            code = self._read[index].code
+            brackets = open_brackets.setdefault(document, [])
+            self._places[index] = (brackets[-1][0] if brackets else None, last.get(document, ""))
+            closed_at = -1
+            for bracket in _BRACKET_RE.finditer(code):
+                if bracket[0] in "]}":
+                    if brackets and brackets[-1][1] == bracket[0]:
+                        self._closed[brackets.pop()[0]] = index
+                        closed_at = bracket.end()
+                elif (
+                    brackets
+                    or (closed_at >= 0 and code[closed_at:bracket.start()].strip() in {"", ","})
+                    or _IN_COLLECTION_RE.match(code, bracket.end())
+                    or _BEFORE_COLLECTION_RE.fullmatch(code, 0, bracket.start())
+                ):
+                    brackets.append((len(self._opened), "]" if bracket[0] == "[" else "}"))
+                    self._opened.append(index)
+            if code.strip():
+                last[document] = code.rstrip()[-1]
+
+    def _has_doubt(self, first: int, last: int) -> bool:
+        return bisect.bisect_left(self._doubts, first) < bisect.bisect_right(self._doubts, last)
+
+    def _holds_field(self, line: int) -> bool:
+        """Say whether the field at the start of this line stands in brackets, and not in a plain text with one."""
+        bracket, last = self._places.get(line, (None, ""))
+        return bracket is not None and last in {",", "[", "{"} and not self._has_doubt(line, line)
+
+    def separates(self, first: int, last: int) -> bool:
+        """Say whether the record of the first line ends before the field on the last line."""
+        if not self._holds_field(first) or not self._holds_field(last) or self._has_doubt(first, last):
+            return False
+        old, new = self._places[first][0], self._places[last][0]
+        return old is not None and new is not None and self._closed.get(old, last) < last and self._opened[new] >= first
+
+    def starts_value(self, opener: int, line: int) -> bool:
+        """Say whether this line starts the value of a field in brackets. There it can stand in any column."""
+        return self._holds_field(opener) and line in self._places and not self.ends_value(opener, line)
+
+    def ends_value(self, opener: int, line: int) -> bool:
+        """Say whether a value in brackets has its end before this line."""
+        if not self._holds_field(opener) or line not in self._places:
+            return False
+        (around, _), (inner, last) = self._places[opener], self._places[line]
+        if inner != around and (around is None or self._closed.get(around, line) >= line):
+            return False  # the value is a collection that is still open
+        return last in {",", "[", "{", "]", "}"} or self._read[line].code.lstrip()[:1] in {",", "]", "}"}
+
+    def record_end(self, opener: int, line: int, start: int) -> tuple[int, int] | None:
+        """Return the place of the bracket that ends the record of this field, if it is on this line, and of the last code."""
+        if not self._holds_field(opener) or self._has_doubt(line, line) or line not in self._places:
+            return None
+        if line != opener and self._places[line][0] != self._places[opener][0]:
+            return None
+        code, depth = self._lines[line], 0
+        for bracket in _BRACKET_RE.finditer(code, start):
+            depth += 1 if bracket[0] in "[{" else -1
+            if depth < 0:
+                return bracket.start(), len(code.rstrip())
+        return None
+
+
 @dataclass
 class _YamlRecord:
     column: int
+    first: int
     side: str = ""
     is_named: bool = False
     is_secret: bool = False
     values: list[tuple[int, int]] = field(default_factory=list)
-    more_lines: list[int] = field(default_factory=list)
+    more_lines: list[tuple[int, int]] = field(default_factory=list)
+
+    def read_name(self, text: str) -> None:
+        name = _bare(re.split(r"(?:\A|\s)#", text, maxsplit=1)[0].strip().rstrip(","))
+        self.is_secret |= names_a_secret(name) and not re.search(r"\s", name)
 
 
 def _redact_yaml_records(text: str) -> str:
@@ -772,20 +959,28 @@ def _redact_yaml_records(text: str) -> str:
 def _hide_yaml_values(lines: list[str], leads: list[re.Match[str]], columns: list[int]) -> None:
     """Hide the values of every record with a secret name, in place.
 
-    The fields of one record start in the same column. A list item or a line further left ends it.
+    The fields of one record start in the same column. A list item, a line further left or its bracket ends it.
     """
+    flow = _FlowLayout("\n".join(lines))
     records: list[_YamlRecord] = []
     open_records: list[_YamlRecord] = []
     # A changed first line shows one item twice, and the unchanged name after both belongs to its old and new side.
     other_sides: dict[int, _YamlRecord] = {}
+    # The record whose last field can go on, the line of that field and whether it is a name.
     continued: _YamlRecord | None = None
+    opener, is_name, name_side = 0, False, ""
     scalar = _YamlScalar()
+
+    def share_secret(record: _YamlRecord, side: str) -> None:
+        if record.is_secret and not side and record.column in other_sides:
+            other_sides[record.column].is_secret = True
+
     previous: tuple[int, list[str]] | None = None
     for index, (line, lead, column) in enumerate(zip(lines, leads, columns, strict=True)):
-        if continued and lead["gutter"] and not leads[continued.values[-1][0]]["gutter"]:
+        if continued and not is_name and lead["gutter"] and not leads[opener]["gutter"]:
             # The value has no line number, so a number further right on a later line is part of it.
-            if len(line) - len(line.lstrip()) > continued.column:
-                continued.more_lines.append(index)
+            if len(line) - len(line.lstrip()) > continued.column and not flow.ends_value(opener, index):
+                continued.more_lines.append((index, opener))
                 scalar.read(line)
                 continue
         if not lead.string[lead.end():].strip():
@@ -797,8 +992,8 @@ def _hide_yaml_values(lines: list[str], leads: list[re.Match[str]], columns: lis
             # A comment can stand in any column, so it ends no record.
             if continued and column <= continued.column:
                 scalar.end_block()
-            elif continued and scalar.holds_comments:
-                continued.more_lines.append(index)
+            elif continued and not is_name and scalar.holds_comments:
+                continued.more_lines.append((index, opener))
             continue
         side = markers[0] if len(markers) > is_item else ""
         # An old and a new first line, "- - name: a" and "+ - name: b", start the same item.
@@ -808,10 +1003,22 @@ def _hide_yaml_values(lines: list[str], leads: list[re.Match[str]], columns: lis
         ended = None
         while open_records and open_records[-1].column > edge:
             ended = open_records.pop()
-        if continued and edge > continued.column:
-            continued.more_lines.append(index)
-            scalar.read(line[len(lead["gutter"] or ""):].lstrip(" \t│"))
-            continue
+        if continued and (
+            not flow.ends_value(opener, index) if edge > continued.column
+            else not scalar.is_started and flow.starts_value(opener, index)
+        ):
+            code = line[lead.end():]
+            if not is_name:
+                continued.more_lines.append((index, opener))
+                scalar.read(line[len(lead["gutter"] or ""):].lstrip(" \t│"))
+                continue
+            # A list or a map below "name:" is no name, and it can hold records of its own.
+            if not is_item and not _YAML_NO_SECRET_RE.match(code):
+                end = flow.record_end(opener, index, lead.end())
+                continued.read_name(line[lead.end():end[0]] if end else code)
+                share_secret(continued, name_side)
+                scalar.read(code)
+                continue
         continued = None
         if _YAML_DOCUMENT_RE.match(line, lead.end()):
             open_records = [record for record in open_records if record.column < column]
@@ -824,40 +1031,50 @@ def _hide_yaml_values(lines: list[str], leads: list[re.Match[str]], columns: lis
         found = _YAML_FIELD_RE.match(line, lead.end())
         if not found:
             continue
+        if open_records and open_records[-1].column == column and flow.separates(open_records[-1].first, index):
+            open_records.pop()
         if not open_records or open_records[-1].column != column:
-            open_records.append(_YamlRecord(column, side=side))
+            open_records.append(_YamlRecord(column, index, side=side))
             records.append(open_records[-1])
         record = open_records[-1]
         if found["field"].lower() != "value":
-            name = _bare(re.split(r"\s#", line[found.end():], maxsplit=1)[0].strip().rstrip(","))
+            end = flow.record_end(index, index, found.end())
+            name = (line[found.end():end[0]] if end else line[found.end():]).strip()
             record.is_named = True
-            record.is_secret |= names_a_secret(name) and not re.search(r"\s", name)
-            if record.is_secret and not side and column in other_sides:
-                other_sides[column].is_secret = True
+            record.read_name(name)
+            share_secret(record, side)
+            if not name or name.startswith("#") or _YAML_BLOCK_RE.fullmatch(name):
+                continued, opener, is_name, name_side, scalar = record, index, True, side, _YamlScalar()
+                scalar.read(name)
         elif not (found["quote"] and line.startswith(("{", "["), found.end())):
             # A JSON object or list has its own fields.
             record.values.append((index, found.end()))
-            continued, scalar = record, _YamlScalar()
+            continued, opener, is_name, scalar = record, index, False, _YamlScalar()
             scalar.read(line[found.end():])
     for record in records:
         if not record.is_secret:
             continue
         for index, start in record.values:
-            value = lines[index][start:].strip()
+            end = flow.record_end(index, index, start)
+            rest = lines[index][end[0]:end[1]] if end else ""
+            value = (lines[index][start:end[0]] if end else lines[index][start:]).strip()
             if re.match(r"#+(?:\s|\Z)", value):
                 continue  # the value stands on a later line
             # JSON writes a comma after the value, and its keys have quotes.
-            comma = "," if value.endswith(",") and re.match(r"\\*[\"']", lines[index][leads[index].end():]) else ""
+            is_json = re.match(r"\\*[\"']", lines[index][leads[index].end():])
+            comma = "," if value.endswith(",") and is_json else ""
             value = value.removesuffix(comma)
             if _bare(value) not in (*_HARMLESS_LITERALS, "~") and not _YAML_BLOCK_RE.fullmatch(value):
                 quote = re.match(r"\\*[\"']", value)
-                mark = quote[0] if quote else '"' if comma else ""
-                lines[index] = f"{lines[index][:start]}{mark}{_REDACTED}{mark}{comma}"
+                mark = quote[0] if quote else '"' if comma or (rest and is_json) else ""
+                lines[index] = f"{lines[index][:start]}{mark}{_REDACTED}{mark}{comma}{rest}"
         # Only a numbered record has line numbers. Elsewhere a number is part of the value.
         numbered = all(leads[index]["gutter"] for index, _ in record.values)
-        for index in record.more_lines:
+        for index, opener in record.more_lines:
             gutter = len(leads[index]["gutter"] or "") if numbered else 0
-            lines[index] = lines[index][:gutter] + _hide_line(lines[index][gutter:])
+            end = flow.record_end(opener, index, leads[index].end())
+            rest = lines[index][end[0]:end[1]] if end else ""
+            lines[index] = lines[index][:gutter] + _hide_line(lines[index][gutter:]) + rest
 
 
 def _bare(literal: str) -> str:
@@ -934,14 +1151,15 @@ class _YamlLayout:
     def __init__(self, text: str) -> None:
         self._keys: list[_YamlKey] = []
         self._at: dict[int, int] = {}
-        open_lists: list[_YamlList] = []
-        last_source = 0
+        # A string with lines of its own ends no list around it.
+        lists: dict[int, list[_YamlList]] = {}
         for offset, source, code in _source_lines(text):
-            if source != last_source:
-                open_lists, last_source = [], source
+            open_lists = lists.setdefault(source, [])
             line = _Line.read(code)
             if _YAML_DOCUMENT_RE.match(code, line.start):
-                open_lists = []
+                # Further right than a list item the dashes stand in a block of it.
+                while open_lists and not line.is_right_of(open_lists[-1].line):
+                    open_lists.pop()
                 self._keys.append(_YamlKey(line, source, None, starts_document=True))
                 continue
             key = _YAML_KEY_RE.match(code, line.start)
@@ -961,6 +1179,9 @@ class _YamlLayout:
                 items = None
             self._at[offset + line.start + len(key["quote"] or "")] = len(self._keys)
             self._keys.append(_YamlKey(line, source, items))
+
+    def knows(self, place: int) -> bool:
+        return place in self._at
 
     def separates(self, left: int, right: int) -> bool:
         """Say whether the fields at these two places stand in different records. Without proof they do not."""
@@ -1027,17 +1248,24 @@ def _names_beside(
     """Return the name fields next to a value, up to the next value or the end of the record."""
     names: list[_RecordField] = []
     near = index + step
+    # The last field whose place is known. A field after it can be words in a string.
+    known = fields[index]
     while 0 <= near < len(fields) and not fields[near].holds_value:
         left, right = sorted((fields[near - step], fields[near]), key=lambda item: item.start)
         end = left.literals[-1].end()
         between = "".join(text[end:right.start].split())
-        if right.starts_yaml_item or right.start < end or len(between) > _MAX_RECORD_GAP or re.search(r"[{}]", between):
+        if right.starts_yaml_item or right.start < end or len(between) > _MAX_RECORD_GAP:
             break
-        if layout.separates(left.start, right.start) or _has_hidden_value(text, end, right.start):
+        while (outer := _INNER_OBJECT_RE.sub("", between)) != between:
+            between = outer
+        if re.search(r"[{}]", between):
+            break
+        if layout.separates(*sorted((known.start, fields[near].start))) or _has_hidden_value(text, end, right.start):
             break
         if _has_its_own_value(text, fields[near], end, right.start):
             break
         names.append(fields[near])
+        known = fields[near] if layout.knows(fields[near].start) else known
         near += step
     return names
 
@@ -1070,19 +1298,24 @@ def _without_strings(text: str, strings: re.Pattern[str]) -> str:
     return strings.sub(blank, text)
 
 
-def _without_comments(text: str) -> str:
+def _without_comments(text: str, *, mark_strings: bool = False) -> str:
     """Put spaces in place of every comment. Every field outside them keeps its place.
 
     A string can hold lines with comments of their own. Such a comment ends with the string at the latest.
+    One of several lines holds no field, so it is blank and its brackets end no record.
+    With marks the other strings are blank too, and a mark stands in place of their quotes.
     """
     def blank(match: re.Match[str]) -> str:
-        quote = match["open"] or match["single"]
+        quote = match["open"] or match["single"] or match["open_lines"] or match["single_lines"]
         if not quote:
             return " " * len(match[0])
-        inner = match["inner"] if match["open"] else match["text"]
+        inner = next(text for text in match.group("inner", "text", "double_text", "single_text") if text is not None)
+        if mark_strings or "\n" in inner:
+            mark = _STRING_MARK * len(quote) if mark_strings else quote
+            return f"{match['lead']}{mark}{_TEXT_OF_STRING_RE.sub(lambda part: part[1] or ' ', inner)}{mark}"
         return f"{match['lead']}{quote}{_without_comments(inner)}{quote}"
 
-    return _STRING_OR_COMMENT_RE.sub(blank, text) if "#" in text else text
+    return _STRING_OR_COMMENT_RE.sub(blank, text) if mark_strings or "#" in text or "\n" in text else text
 
 
 def _redact_record_values(text: str) -> str:
