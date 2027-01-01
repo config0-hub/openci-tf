@@ -186,10 +186,12 @@ then deletions, replacements, and high findings, then other changes. Folders wit
 changes are in a closed section at the end. A folder that another run holds is
 skipped. It has no result and nothing is pending, so comment again after that run ends.
 The skip notice and the list of a run that skipped a folder are separate comments. They
-never replace the progress or the results of the other run. When that run posts the result of
-the same commit, it removes the notice of that folder. The list goes too once every folder in it
-has a result. A notice about another commit stays, because that commit has no result yet. The
-next run of the same kind that starts the folder also removes its notice.
+never replace the progress or the results of the other run. When the other run posts the result of
+the same action and commit, the notice of that folder goes. It does not matter which of the two runs
+ends first. The list then says "skipped, another run posted its result" for that folder and no longer
+asks for another run of it. A list that holds nothing but such folders goes too. A notice about another
+commit stays, because that commit has no result yet. The next run of the same kind that starts the
+folder also removes its notice.
 
 If an apply or destroy of the folder is turned off, the comment says so first and shows no command
 for it:

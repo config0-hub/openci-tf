@@ -206,7 +206,10 @@ Requested by sample-requester. Commit `aaaaaaa`.
   `null` for non-pipeline (ad hoc folder) intents
 
 The `json` block is the contract for automation, and its fields are unchanged. Other text of the
-prompt can change. The second line is hidden on GitHub. It was visible text in older releases, and
+prompt can change. The title was `## tf apply intent created` in older releases. The block goes away when the
+run starts, because the same comment then shows the run. See
+[how to read the outcome from automation](APPLY.md#read-the-outcome-from-automation).
+The second line is hidden on GitHub. It was visible text in older releases, and
 openci-tf still accepts a confirmation of such a prompt.
 
 Locks are held only for the current mutation checkpoint. Each step is its own run with

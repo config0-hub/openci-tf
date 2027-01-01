@@ -35,7 +35,7 @@ progress of the run and then its result:
 | --- | --- |
 | Requested | What will change, and the command that confirms it |
 | Confirmed | Each folder and its wait before it starts |
-| Running | The current folder, and the folders that finished |
+| Running | The folder that was sent to CodeBuild with its job, the folders before it with their results, and the next folder with its wait |
 | Ended | The result, or why the run stopped |
 
 - The last line of the comment is hidden and names the run:
@@ -43,11 +43,35 @@ progress of the run and then its result:
   the comment by it. Progress never replaces a result, also when a step is repeated.
 - If someone deletes the comment, or the credential may not edit it, openci-tf posts a new one and
   continues there.
+- Nothing updates the comment while the next folder waits. The folder before it can have ended by
+  then. So the comment says "sent to CodeBuild" and not that the folder still runs. Its result appears
+  when the next folder starts or the run ends.
+- While a later folder still has to wait, the comment says how to stop the run in that wait. Stop the
+  Step Functions execution. That does not undo or stop a folder that was already sent to CodeBuild.
 - Every run has its own comment, so the results of earlier runs stay. Each step of a pipeline is
   its own run.
 - If someone stops the Step Functions execution, or it reaches its time limit, openci-tf cannot
   update the comment. The comment then keeps its last progress. Check the execution for the end of
   the run.
+
+### Read the outcome from automation
+
+Older releases posted a new comment for each step of a run. Now one comment changes in place, and its
+title changes with it. `## tf apply intent created` is now `## Confirm this apply: ...`, and for a
+destroy `## Confirm this destroy: ...`. A script that searches for the old title, or that only reads
+new comments, misses the progress and the result. Titles and sentences can change again. Use these
+instead:
+
+- **Confirm:** read the [JSON block](PIPELINES.md#machine-readable-intent-block). Its fields are
+  unchanged, and prompts of older releases have the same block. It is there only until the run starts
+  or is refused.
+- **Progress and end:** read the prompt comment again by its id, or handle the `edited` event of
+  `issue_comment`. The hidden last line says `state:progress` or `state:result`. `state:result` means
+  that the run ended or stopped. It does not mean that the run succeeded. Accept the line only from
+  the account that posts the comments of openci-tf. If the comment is gone, look for the newest comment
+  with the same `run:<run-id>`.
+- **Success or failure:** read `status` from the [apply and destroy history](API.md#apply-and-destroy-history).
+  It needs no comment text.
 
 ## Commands
 

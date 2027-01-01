@@ -98,6 +98,8 @@ The pull request author is never used instead.
 A run that stopped before any folder started can include
 `failure: {"stage": "resolve", "summary": "..."}` with the redacted reason.
 For an AWS, GitHub, Git or YAML error the reason is a fixed sentence, never the original message.
+For an apply or destroy the console then shows "Not started" and says that the run changed nothing. Without
+that stage, or with a folder row, it does not claim so.
 
 `GET /runs` accepts an optional `trigger_id`, optional case-insensitive `repo`
 substring filter, `limit`, and `cursor`. When `trigger_id` is omitted, the API
