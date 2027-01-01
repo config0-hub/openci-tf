@@ -334,7 +334,8 @@ def test_resolve_tells_each_folder_how_long_the_next_one_waits(monkeypatch, acti
     assert result["folders"] == list(folders)
 
 
-def test_resolve_held_lock_is_skipped_with_reply(monkeypatch):
+@pytest.mark.parametrize("holder", ["", "1787000000000.abc12345"], ids=["unknown-holder", "known-holder"])
+def test_resolve_held_lock_is_skipped_with_reply(monkeypatch, holder):
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setattr(resolve.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _: object()))
     monkeypatch.setattr(resolve, "get_github_token", lambda _: "token")
@@ -343,10 +344,12 @@ def test_resolve_held_lock_is_skipped_with_reply(monkeypatch):
     monkeypatch.setattr(resolve, "validate_reserved_package_names", lambda _: None)
     monkeypatch.setattr(resolve, "resolve_outer_state", lambda *_, **__: {"folder_configs": {"infra/a": {"account_alias": "target"}}, "upstream_urls": {"tofu": "https://example/tofu"}})
     monkeypatch.setattr(resolve, "load_account_alias", lambda _: SimpleNamespace(account_id="123456789012", role_name="target", poweruser_role_name=None, external_id="openci-tf-6be00970ed31c57d", max_ttl=3600, enable_apply=True))
-    monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_: (_ for _ in ()).throw(LockHeldError("run already in progress (exec other)")))
+    held = LockHeldError("run already in progress (exec other)", folder="infra/a", holder_run_id=holder)
+    monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_: (_ for _ in ()).throw(held))
     result = resolve.handler(_safe_event(), None)
     assert result["map_items"] == []
-    assert result["skipped"] == [{"folder": "infra/a", "account_id": "123456789012", "status": "in_progress", "reply": "Run already in progress (exec other)."}]
+    known = {"holder_run_id": holder} if holder else {}
+    assert result["skipped"] == [{"folder": "infra/a", "account_id": "123456789012", "status": "in_progress", "reply": "Run already in progress (exec other).", **known}]
 
 
 def test_affected_selection_with_no_matches_is_successful_no_op(monkeypatch):

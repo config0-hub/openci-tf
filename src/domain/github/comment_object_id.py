@@ -32,6 +32,8 @@ _TERMINAL_MUTATION_HEADING = re.compile(r"^## (?P<action>Apply|Destroy) (succeed
 # The prompt shows its command in a code block to copy. This line names it for the cleanup.
 _INTENT_MARKER = re.compile(r"^openci-tf:intent action:(?P<action>apply|destroy) token:(?P<token>\S+)$")
 _MUTATION_RUN_MARKER = re.compile(r"^openci-tf:mutation-run run:(?P<run_id>\S+) state:(?P<state>progress|result)$")
+# The line above the last one of a finished read-only comment. The short commit in the text can fit two commits.
+_READ_RUN_MARKER = re.compile(r"^<!-- openci-tf:read-run run:(?P<run_id>\S+) commit:(?P<commit>[0-9a-f]{40}) -->$")
 _HTML_COMMENT_LINE = re.compile(r"^<!--\s*(?P<text>.*?)\s*-->$")
 _CODE_FENCE_START = re.compile(r"^\s*(?P<fence>`{3,}).*$")
 _STATUS_COMMENT_PREFIX = "#openci-tf:::status_comment\t"
@@ -194,6 +196,19 @@ def find_mutation_run_marker(body: str) -> dict[str, str] | None:
     """Return the run and the state of the comment of one apply or destroy run."""
     trailing = _last_non_empty_line(body)
     match = _MUTATION_RUN_MARKER.match(_identity_text(trailing)) if trailing else None
+    return match.groupdict() if match else None
+
+
+def format_read_run_marker(run_id: str | None, commit_hash: str) -> str:
+    """Name the run and the exact commit of a finished comment. Empty when one of them is not known."""
+    line = hidden_line(f"openci-tf:read-run run:{run_id} commit:{commit_hash.lower()}")
+    return line if run_id and _READ_RUN_MARKER.match(line) else ""
+
+
+def find_read_run_marker(body: str) -> dict[str, str] | None:
+    """Return the run and the commit of a finished comment. Only the line above the last one counts."""
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    match = _READ_RUN_MARKER.match(lines[-2]) if len(lines) > 1 else None
     return match.groupdict() if match else None
 
 

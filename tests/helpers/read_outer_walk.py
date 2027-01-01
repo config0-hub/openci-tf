@@ -176,7 +176,11 @@ class ReadRun:
 
     def _acquire(self, _table: Any, _repo: str, folder: str, execution_id: str, *_: Any) -> None:
         if folder in self.locks:
-            raise LockHeldError(f"run already in progress (exec {self.locks[folder]})", folder=folder)
+            # An execution id is the run id, a digest of the folder and the attempt.
+            run_id, *rest = self.locks[folder].rsplit(".", 2)
+            raise LockHeldError(
+                f"run already in progress (exec {self.locks[folder]})", folder=folder, holder_run_id=run_id if rest else ""
+            )
         self.locks[folder] = execution_id
 
     def _release(self, _table: Any, _repo: str, folder: str, execution_id: str) -> None:

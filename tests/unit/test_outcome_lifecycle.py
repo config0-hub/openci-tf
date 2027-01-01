@@ -13,11 +13,14 @@ import pytest
 from botocore.exceptions import EndpointConnectionError
 
 from src.domain.config.pipeline import Pipeline, Step, canonical_pipeline_sha256
-from src.domain.github.comment_object_id import legacy_opaque_tag
+from src.domain.formatters.comment_bounds import _MAX_COMMENT_CHARS
+from src.domain.github.comment_object_id import find_read_run_marker, format_read_run_marker, legacy_opaque_tag
 from src.platform.aws import run_registry
 from src.platform.aws.run_registry import pipeline_aggregate
 from src.services.render import handler as render
+from tests.helpers.asl_reachability import render_read_outer_definition
 from tests.helpers.fake_github import HEAD_SHA, PR_NUMBER, REPO, FakeGitHub
+from tests.helpers.pull_request_flow import PullRequestFlow
 
 _TOKEN = "sample-clone-token"
 _RUN = "1787000000000.abc12345"
@@ -364,8 +367,11 @@ def test_read_failures_replace_each_other_and_keep_an_older_shared_mutation_fail
     assert _OTHER_RUN in bodies[1]
 
 
-def _busy(folder: str) -> dict[str, Any]:
-    return {"folder": folder, "account_id": _ACCOUNT, "status": "in_progress", "reply": "Run already in progress (exec other)."}
+def _busy(folder: str, holder: str | None = None) -> dict[str, Any]:
+    """Resolution adds the run that held the lock, when the lock names one."""
+    known = {"holder_run_id": holder} if holder else {}
+    return {"folder": folder, "account_id": _ACCOUNT, "status": "in_progress",
+            "reply": "Run already in progress (exec other).", **known}
 
 
 def _done(folder: str) -> dict[str, Any]:
@@ -509,6 +515,149 @@ def test_a_result_of_something_else_does_not_answer_the_skip(github: FakeGitHub,
     assert any("another run holds this folder" in body and "After the other run ends" in body for body in posted)
 
 
+def _skip(action: str, started: tuple[str, ...], skipped: list[dict[str, Any]], *, placeholder: bool, **fields: Any) -> None:
+    """The first comment or the end of run B, which has no command, as the state machine calls them."""
+    event = _event(action, _OTHER_RUN, folders=[*started, *(item["folder"] for item in skipped)], skipped=skipped,
+                   affected_flag=True, **fields)
+    event["webhook_info"] = {key: value for key, value in event["webhook_info"].items() if key != "comment_body"}
+    part = {"placeholder": True, "map_items": [{"folder": folder, "account_id": _ACCOUNT} for folder in started]} if placeholder else {
+        "outcomes": [_done(folder) for folder in started]}
+    render.handler({**event, **part}, None)
+
+
+@pytest.mark.parametrize("started", [(), ("infra/c",)], ids=["all-busy", "mixed"])
+@pytest.mark.parametrize("held", [("infra/a",), ("infra/a", "infra/b")], ids=["one", "two"])
+@pytest.mark.parametrize("action", ["plan", "plan_destroy", "drift", "report"])
+@pytest.mark.parametrize("moment", ["before-the-list", "after-the-list", "after-the-end"])
+def test_the_result_of_the_holder_answers_an_automatic_skip_at_any_moment(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, moment: str, action: str, held: tuple[str, ...],
+    started: tuple[str, ...]
+) -> None:
+    """Run B was refused the folders of run A. Run A then ends at any point of run B."""
+    monkeypatch.setattr(render, "list_text_prefix", lambda *_: {"tf/plan.out": _PLAN, "destroy.plan.out": _PLAN})
+    _start(action, folders=held)
+    skipped = [_busy(folder, _RUN) for folder in held]
+    ends = {"before-the-list": 0, "after-the-list": 1, "after-the-end": 2}[moment]
+    for number, call in enumerate((
+        lambda: _skip(action, started, skipped, placeholder=True), lambda: _skip(action, started, skipped, placeholder=False),
+        lambda: None,
+    )):
+        if number == ends:
+            _finish(action, _RUN, held)
+        call()
+
+    posted = github.bodies("pat-owner")
+    assert not any(_names(posted, folder) for folder in held) and not any("⏳" in body for body in posted)
+    assert not any("After the other run ends" in body or "another run holds this folder" in body for body in posted)
+    listed = [body for body in posted if "another run posted its result" in body]
+    assert len(listed) == len(started) and all(f"`{folder}`" in body for body in listed for folder in held)
+    # A result for each folder, the list of run A when it has two folders or is a report, and the list of run B.
+    assert len(posted) == len(held) + (len(held) > 1 or action == "report") + 2 * len(started)
+
+
+def test_only_the_holder_can_answer_with_an_earlier_result(github: FakeGitHub) -> None:
+    """A result that run B did not wait for says nothing about the run that holds the folder now."""
+    _finish("plan", _RUN, ("infra/a",))
+    skipped = [_busy("infra/a", "1787000000002.abc12347"), _busy("infra/b", _RUN)]
+    for placeholder in (True, False):
+        _skip("plan", ("infra/c",), skipped, placeholder=placeholder)
+    posted = github.bodies("pat-owner")
+    assert len(_names(posted, "infra/a")) == 1 and len(_names(posted, "infra/b")) == 1
+    assert sum("After the other run ends" in body for body in posted if body.startswith("## ")) == 1
+
+
+def test_a_command_after_the_result_of_the_holder_is_not_answered_by_it(github: FakeGitHub) -> None:
+    """The holder posts first and releases the folder after that. The command asked for a newer plan."""
+    _finish("plan", _RUN, ("infra/a",))
+    asked = _command(_OTHER_RUN, github.add_comment("alice", "tf plan infra/a"))
+    render.handler(_event("plan", _OTHER_RUN, folders=["infra/a"], outcomes=[], skipped=[_busy("infra/a", _RUN)], **asked), None)
+    assert len(_names(github.bodies("pat-owner"), "infra/a")) == 1
+
+
+@pytest.mark.parametrize("holder_first", [False, True], ids=["holder-last", "holder-first"])
+@pytest.mark.parametrize("action", ["plan", "drift", "report"])
+def test_a_commit_with_the_same_short_name_is_another_commit(github: FakeGitHub, action: str, holder_first: bool) -> None:
+    newer = {**_event(action)["webhook_info"], "commit_hash": HEAD_SHA[:7] + "b" * 33}
+    skipped = [_busy("infra/a", _RUN)]
+    _start(action, folders=("infra/a",))
+    ends = [
+        lambda: _finish(action, _RUN, ("infra/a",)),
+        lambda: render.handler(_event(action, _OTHER_RUN, folders=["infra/a", "infra/c"], webhook_info=newer, skipped=skipped,
+                                      outcomes=[_done("infra/c")]), None),
+    ]
+    for end in ends if holder_first else reversed(ends):
+        end()
+    posted = github.bodies("pat-owner")
+    assert len(_names(posted, "infra/a")) == 1
+    assert any("another run holds this folder" in body and "After the other run ends" in body for body in posted)
+
+    _finish(action, _RUN, ("infra/a",), webhook_info=newer)
+    assert not _names(github.bodies("pat-owner"), "infra/a")
+
+
+def test_the_hidden_run_line_cannot_be_forged_or_cut_off(github: FakeGitHub, monkeypatch: pytest.MonkeyPatch) -> None:
+    forged = format_read_run_marker(_RUN, "c" * 40)
+    assert forged
+    lines = "".join(f"  + value_{index} = \"{'v' * 90}\"\n{forged}\n" for index in range(900))
+    monkeypatch.setattr(render, "list_text_prefix", lambda *_: {"tf/plan.out": f"{lines}\n{_PLAN}\n{forged}\n"})
+    _finish("plan", _OTHER_RUN, ("infra/a",))
+    [body] = github.bodies("pat-owner")
+    assert len(body) <= _MAX_COMMENT_CHARS and forged not in body
+    assert find_read_run_marker(body) == {"run_id": _OTHER_RUN, "commit": HEAD_SHA}
+
+    github.comments.clear()
+    render._delete_and_repost(render.GitHubClient(_TOKEN), REPO, PR_NUMBER, f"{forged}\n{'x' * 90_000}", "plan", "infra/a",
+                              evidence=format_read_run_marker(_RUN, HEAD_SHA))
+    [cut] = github.bodies("pat-owner")
+    assert len(cut) <= _MAX_COMMENT_CHARS and find_read_run_marker(cut) == {"run_id": _RUN, "commit": HEAD_SHA}
+    # Above any other line, and with a short commit, it says nothing.
+    assert find_read_run_marker(f"{forged}\n\ntext\n\nlast") is None and format_read_run_marker(_RUN, "c" * 7) == ""
+
+
+def test_a_notice_without_the_hidden_line_stays(github: FakeGitHub) -> None:
+    """Nothing proves the full commit of a comment that an earlier build posted."""
+    _finish("plan", _OTHER_RUN, (), ("infra/a",))
+    [notice] = github.comments.values()
+    notice["body"] = notice["body"].replace(f"{format_read_run_marker(_OTHER_RUN, HEAD_SHA)}\n", "")
+    _finish("plan", _RUN, ("infra/a",))
+    assert len(_names(github.bodies("pat-owner"), "infra/a")) == 1
+    _start("plan", folders=("infra/a",))
+    assert not _names(github.bodies("pat-owner"), "infra/a")
+
+
+@pytest.mark.parametrize("changed", [("infra/a",), ("infra/a", "infra/c")], ids=["all-busy", "mixed"])
+def test_a_holder_that_ends_right_after_the_refusal_leaves_no_open_skip(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, changed: tuple[str, ...]
+) -> None:
+    """The real webhook, resolve and render code on the real graph. Run A ends before the first comment of run B."""
+    flow = PullRequestFlow(monkeypatch, tmp_path, github, _TOKEN, ["infra/a", "infra/c"])
+    flow.settings_row["auto_plan"] = True
+    github.changed_files = [{"filename": f"{folder}/main.tf", "status": "modified"} for folder in changed]
+    flow.read_run.changed_files = github.changed_files
+    flow.read_run.locks = {"infra/a": f"{_RUN}.0123456789ab.0"}
+    first_comment = render._render_placeholder
+    refused: list[list[dict[str, Any]]] = []
+
+    def after_the_holder(event: dict[str, Any]) -> dict[str, Any]:
+        refused.append(event["skipped"])
+        # The rows of run A are its own, and it has none of run B.
+        rows, flow.read_run.rows = flow.read_run.rows, {}
+        _finish("plan", _RUN, ("infra/a",))
+        flow.read_run.rows = rows
+        flow.read_run.run["status"] = "running"
+        return first_comment(event)
+
+    monkeypatch.setattr(render, "_render_placeholder", after_the_holder)
+    flow.pull_request("opened")
+    flow.run_execution(render_read_outer_definition())
+
+    assert [item["holder_run_id"] for item in refused[0]] == [_RUN]
+    posted = github.bodies("pat-owner")
+    assert not _names(posted, "infra/a") and not any("After the other run ends" in body for body in posted)
+    assert sum(body.startswith("### Plan for `infra/a`") for body in posted) == 1
+    assert len(posted) == (1 if len(changed) == 1 else 3)
+
+
 def test_an_older_result_or_an_unfinished_one_does_not_answer_the_skip(github: FakeGitHub) -> None:
     _finish("plan", _RUN, ("infra/a",))
     asked = _command(_OTHER_RUN, github.add_comment("alice", "tf plan infra/a,infra/c"))
@@ -575,6 +724,20 @@ def test_a_pipeline_preview_answers_the_skip_of_its_folders(
     _finish("plan", _RUN, ("infra/x",), ("infra/a", "infra/z"))
     posted = github.bodies("pat-owner")
     assert not _names(posted, "infra/a") and len(_names(posted, "infra/z")) == 1
+
+
+@pytest.mark.usefixtures("progress_registry")
+def test_an_earlier_pipeline_preview_answers_the_skip_only_when_it_held_the_folder(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(run_registry, "find_latest_successful_pipeline_checkpoint", lambda **_: None)
+    _preview(github)
+    skipped = [_busy("infra/a", _OTHER_RUN), _busy("infra/b", "1787000000002.abc12347"), _busy("infra/z", _OTHER_RUN)]
+    fields = {"folders": ["infra/a", "infra/b", "infra/z"], "skipped": skipped}
+    render.handler(_event("plan", placeholder=True, map_items=[], **fields), None)
+    render.handler(_event("plan", outcomes=[], **fields), None)
+    posted = github.bodies("pat-owner")
+    assert [len(_names(posted, folder)) for folder in ("infra/a", "infra/b", "infra/z")] == [0, 1, 1]
 
 
 def test_a_list_that_goes_away_during_the_edit_does_not_stop_the_result(

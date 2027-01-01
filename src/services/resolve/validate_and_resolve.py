@@ -607,11 +607,14 @@ def _resolve(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                     raise ConfigResolutionError(
                         f"folder {folder!r} is locked during ordered mutation"
                     ) from error
+                # The held lock names the run whose result can answer this skip.
+                holder = {"holder_run_id": error.holder_run_id} if error.holder_run_id else {}
                 skipped.append({
                     "folder": folder,
                     "account_id": item["account_id"],
                     "status": "in_progress",
                     "reply": run_lock.in_progress_reply(str(error).removeprefix("run already in progress (exec ").removesuffix(")")),
+                    **holder,
                 })
                 continue
             acquired.append((folder, execution_id))

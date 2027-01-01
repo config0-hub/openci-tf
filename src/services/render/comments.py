@@ -14,7 +14,6 @@ from src.domain.formatters.artifacts import (
     PENDING_MARK,
     answer_skipped_folders,
     bound_comment,
-    command_commit,
     metadata_section,
     only_answered_skips,
     prominent_command_header,
@@ -28,6 +27,7 @@ from src.domain.github.comment_object_id import (
     body_has_status_comment_marker_prefix,
     body_has_trailing_managed_marker,
     comment_type_for_action,
+    find_read_run_marker,
     find_trailing_comment_object_marker,
     folder_value_for_comment,
     format_comment_object_marker,
@@ -283,7 +283,9 @@ def _delete_and_repost(
     *,
     report_all: bool = False,
     emit_marker: bool = True,
+    evidence: str = "",
 ) -> int:
+    """Replace the managed comment. ``evidence`` is the hidden line that names the run and its commit."""
     marker = _managed_comment_marker(repo, pr, action, folder, report_all=report_all)
     _delete_managed_comment(
         client,
@@ -295,7 +297,8 @@ def _delete_and_repost(
         ),
         preview=action == "plan_destroy",
     )
-    suffix = f"\n\n{hidden_line(marker)}" if emit_marker else ""
+    hidden = [line for line in (evidence, hidden_line(marker)) if line]
+    suffix = "\n\n" + "\n".join(hidden) if emit_marker else ""
     return client.create_comment(repo, pr, bound_comment(body, suffix=suffix))
 
 
@@ -366,22 +369,24 @@ def _folders_answered_since(
     *,
     run_id: str,
     command_comment_id: int | None,
+    holders: dict[str, str],
 ) -> list[str]:
     """Return the skipped folders whose result another run posted while this run was going.
 
     ``folders`` maps each folder to the key of its comment. Only a finished result of the same action and
-    commit counts, and only one that is newer than the command of this run, or than its progress list when
-    it has no command. GitHub numbers comments in the order they are posted. Without either, nothing counts.
+    the same full commit counts, and only one that is newer than the command of this run, or than its
+    progress list when it has no command. GitHub numbers comments in the order they are posted.
+
+    ``holders`` maps each folder to the run that held it. That run can post its result after this run was
+    refused the folder and before this run posts its first comment, so its result counts at any place. A
+    command that is newer than the result asks for another one, so there the order still decides.
     """
     if not callable(getattr(client, "token_login", None)):
         return []
-    commit = command_commit(commit_hash)
+    commit = commit_hash.lower()
     progress = _managed_comment_marker(repo, pr, action, _run_list_key(run_id))
     whole_run = _managed_comment_marker(repo, pr, action, "all")
     results = {folder: _managed_comment_marker(repo, pr, action, key) for folder, key in folders.items()}
-
-    def is_result(body: str) -> bool:
-        return commit in body and not body.lstrip().startswith((PENDING_MARK, f"## {PENDING_MARK}"))
 
     def answers(folder: str, body: str) -> bool:
         if _has_marker(results[folder], body):
@@ -396,10 +401,18 @@ def _folders_answered_since(
     ]
     found = find_bot_comments(client, repo, pr, *rules)
     started = command_comment_id or next((item["id"] for item in found if _has_marker(progress, item["body"])), None)
-    if started is None:
-        return []
-    newer = [item["body"] for item in found if item["id"] > started and is_result(item["body"])]
-    return [folder for folder in folders if any(answers(folder, body) for body in newer)]
+    # A progress comment names no commit, so only finished results are left here.
+    finished = [(item, run) for item in found if (run := find_read_run_marker(item["body"])) and run["commit"] == commit]
+
+    def counts(folder: str, comment_id: int, run: str) -> bool:
+        if started is not None and comment_id > started:
+            return True
+        return command_comment_id is None and holders.get(folder) == run
+
+    return [
+        folder for folder in folders
+        if any(counts(folder, item["id"], run["run_id"]) and answers(folder, item["body"]) for item, run in finished)
+    ]
 
 
 def _retire_answered_skip_notices(
@@ -409,14 +422,16 @@ def _retire_answered_skip_notices(
 
     The run that posts a result calls this, and so does a run that skipped the folder and ends later. Each
     posts first and looks after that, so one of the two always sees the other. A notice about another
-    commit stays, because that commit has no result yet. A list that says more than the skips stays too.
+    commit stays, because that commit has no result yet. Commits are compared in full. A notice that does
+    not name its full commit stays too, and so does a list that says more than the skips.
     """
     notices = [_managed_comment_marker(repo, pr, action, _skip_notice_key(folder)) for folder in folders]
     shared = _managed_comment_marker(repo, pr, action, SKIPPED_LIST)
-    commit = command_commit(commit_hash)
+    commit = commit_hash.lower()
 
     def is_answered(marker: str, body: str) -> bool:
-        return commit in body and _has_marker(marker, body)
+        run = find_read_run_marker(body)
+        return run is not None and run["commit"] == commit and _has_marker(marker, body)
 
     if not callable(getattr(client, "token_login", None)):
         return

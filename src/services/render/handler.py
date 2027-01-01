@@ -76,6 +76,7 @@ from src.platform.github.command_comment_cleanup import (
 from src.domain.github.comment_object_id import (
     body_is_confirm_intent_comment,
     format_mutation_run_marker,
+    format_read_run_marker,
     should_emit_comment_object_marker,
 )
 from src.services.render.artifact_access import (
@@ -1343,6 +1344,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     artifacts_by_folder: dict[str, dict[str, str]] = {}
     folder_urls: dict[str, str] = {}
     table = cast(Any, boto3.resource("dynamodb")).Table(os.environ["LOCKS_TABLE_NAME"])
+    evidence = format_read_run_marker(run_id, commit_hash)
     pipeline_plan_focus = _pipeline_plan_focus_enabled(event)
     pipeline_mutation = _is_pipeline_mutation(event, action)
     pipeline = webhook.get("pipeline") if isinstance(webhook.get("pipeline"), str) else None
@@ -1462,7 +1464,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                     # Another run holds a busy folder, so its comment stays.
                     busy = outcome.get("status") == "in_progress"
                     if busy and action == "report":
-                        # A report comment has no command line, and the notice has to name its commit.
+                        # A report comment has no command line, and the reader has to see the commit.
                         folder_body += f"\n\n{command_commit(commit_hash)}"
                     comment_id = _delete_and_repost(
                         client,
@@ -1481,6 +1483,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                         _skip_notice_key(folder)
                         if busy
                         else _folder_comment_key(action, folder, config_failed=is_config_failure(outcome)),
+                        evidence=evidence,
                     )
                     folder_urls[folder] = comment_url(repo, pr, comment_id)
             statuses.publish(
@@ -1570,6 +1573,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             "all",
             report_all=_summary_uses_report_all(action),
             emit_marker=should_emit_comment_object_marker(action, terminal=True),
+            evidence=evidence,
         )
     # A configuration stop has its own comment. The shared list may hold the results of another run.
     elif not config_stop and _should_post_final_summary(action, render_items):
@@ -1600,6 +1604,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             SKIPPED_LIST if skipped_run else "all",
             report_all=_summary_uses_report_all(action) and not skipped_run,
             emit_marker=should_emit_comment_object_marker(action, terminal=True),
+            evidence=evidence,
         )
     # A run that stopped or skipped a folder did not post the shared list, so it may not delete it.
     elif not skipped_run and not config_stop:
@@ -1618,6 +1623,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             client, repo, pr, action, {folder: _folder_comment_key(action, folder) for folder in busy_folders},
             commit_hash, run_id=run_id,
             command_comment_id=webhook.get("comment_id") if type(webhook.get("comment_id")) is int else None,
+            holders={str(item["folder"]): str(item["holder_run_id"]) for item in skipped_items if item.get("holder_run_id")},
         )
         _delete_generated_comment(client, repo, pr, action, _run_list_key(run_id))
     if answered and action not in MUTATION_ACTIONS:

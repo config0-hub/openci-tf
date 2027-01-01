@@ -187,12 +187,19 @@ changes are in a closed section at the end. A folder that another run holds is
 skipped. It has no result and nothing is pending, so comment again after that run ends.
 The skip notice and the list of a run that skipped a folder are separate comments. They
 never replace the progress or the results of the other run. When the other run posts the result of
-the same action and commit, the notice of that folder goes. For a plan or a drift check it does not
-matter which of the two runs ends first. A report result does not name its commit, so after a report that
-ended first the notice stays until the next report of that folder. The list then says "skipped, another run posted its result" for that folder and no longer
-asks for another run of it. A list that holds nothing but such folders goes too. A notice about another
-commit stays, because that commit has no result yet. The next run of the same kind that starts the
-folder also removes its notice.
+the same action and commit, the notice of that folder goes. It does not matter which of the two runs
+ends first. The list then says "skipped, another run posted its result" for that folder and no longer
+asks for another run of it. A list that holds nothing but such folders goes too.
+
+A notice stays in these cases:
+
+- It is about another commit, because that commit has no result yet. openci-tf compares the full commit,
+  which a hidden line of each result, notice and list holds.
+- Your command is newer than the result. The command asked for a new plan, so the notice says to ask again.
+- The other run ended before the first comment of this run, and openci-tf could not read which run held the folder.
+- The comment comes from a release without the hidden line.
+
+The next run of the same kind that starts the folder also removes its notice.
 
 If an apply or destroy of the folder is turned off, the comment says so first and shows no command
 for it:
