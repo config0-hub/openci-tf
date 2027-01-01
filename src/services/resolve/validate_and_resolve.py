@@ -48,6 +48,8 @@ from src.domain.engine.outer_map_state import (
 from src.domain.formatters.command_text import normalized_command_context_line
 from src.domain.locks import run_lock
 from src.domain.run.limits import MAX_FOLDERS_PER_REQUEST
+from src.domain.run.pr_context import pr_number_from_run_record
+from src.platform.aws.run_registry import get_run
 from src.platform.aws.run_registry import set_run_deadline
 from src.platform.aws.run_registry import set_run_failure
 from src.platform.aws.run_registry import set_run_pipeline_metadata
@@ -293,10 +295,35 @@ def _failure_reason(error: Exception) -> str:
     return "a value in the request or the configuration could not be read"
 
 
+def _busy_folder(run_id: str, error: Exception) -> dict[str, Any] | None:
+    """Name the folder that another run holds, and that run as far as its record is readable."""
+    held = error.__cause__
+    # A repeated attempt can meet the lock of this same run. Nobody else holds the folder then.
+    if not isinstance(held, LockHeldError) or not held.folder or held.holder_run_id == run_id:
+        return None
+    busy: dict[str, Any] = {"folder": held.folder}
+    if not held.holder_run_id:
+        return busy
+    busy["run_id"] = held.holder_run_id
+    try:
+        holder = get_run(held.holder_run_id)
+    except (BotoCoreError, ClientError) as failure:
+        logger.warning("holder of a busy folder not read: %s", type(failure).__name__, extra={"run_id": run_id})
+        return busy
+    if holder and isinstance(holder.get("action"), str):
+        busy["action"] = holder["action"]
+    if number := pr_number_from_run_record(holder):
+        busy["pr_number"] = number
+    return busy
+
+
 def _record_failure(run_id: str, error: Exception) -> None:
     """Keep the reason for the pull request comment. The state machine drops it."""
+    busy = _busy_folder(run_id, error)
+    summary = f"another run holds folder {busy['folder']!r}, so nothing was started" if busy else _failure_reason(error)
+    fields = {"busy": busy} if busy else {}
     try:
-        set_run_failure(run_id, stage="resolve", summary=_failure_reason(error))
+        set_run_failure(run_id, stage="resolve", summary=summary, **fields)
     except (BotoCoreError, ClientError) as failure:
         logger.warning("run failure not recorded: %s", type(failure).__name__, extra={"run_id": run_id})
 

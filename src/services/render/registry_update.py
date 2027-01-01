@@ -38,12 +38,15 @@ def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]],
     from src.platform.aws.run_registry import get_folder_record
 
     for outcome in outcomes:
-        for name in ("checks", "apply_result", "failure_details"):
+        for name in ("checks", "apply_result", "failure_details", "busy"):
             outcome.pop(name, None)
         if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
             continue
         if is_config_failure(outcome):
-            outcome["error"] = _recorded_stop_reason(event) or outcome.get("error")
+            failure = _recorded_failure(event)
+            outcome["error"] = failure.get("summary") or outcome.get("error")
+            if isinstance(failure.get("busy"), dict):
+                outcome["busy"] = failure["busy"]
             continue
         verified = bool(outcome.get("manifest_sha256"))
         failed = outcome.get("succeeded") is not True
@@ -89,20 +92,21 @@ def _attach_result(outcome: dict[str, Any], winner: dict[str, Any], *, verified:
         outcome["error"] = recorded["error"]
 
 
-def _recorded_stop_reason(event: dict[str, Any]) -> str | None:
+def _recorded_failure(event: dict[str, Any]) -> dict[str, Any]:
     """Return why folder resolution stopped. The comment must appear even when this is not readable."""
     if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
-        return None
+        return {}
     from src.platform.aws.run_registry import get_run
 
     try:
         run = get_run(_resolve_run_id(event))
     except (BotoCoreError, ClientError) as error:
         logger.warning("run failure not read: %s", type(error).__name__, extra={"run_id": _resolve_run_id(event)})
-        return None
+        return {}
     failure = run.get("failure") if run else None
-    reason = failure.get("summary") if isinstance(failure, dict) else None
-    return reason if isinstance(reason, str) and reason else None
+    if not isinstance(failure, dict) or not isinstance(failure.get("summary"), str):
+        return {}
+    return failure
 
 
 def _load_folder_rows(event: dict[str, Any]) -> list[dict[str, Any]] | None:

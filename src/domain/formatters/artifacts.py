@@ -1806,6 +1806,42 @@ def plan_check_section(outcomes: list[dict[str, Any]], *, max_chars: int = _MAX_
     return f"### Saved plan checks\n\n<pre>{body}</pre>"
 
 
+def busy_folder_comment(
+    busy: dict[str, Any], *, action: str, folders: list[str], pipeline: str | None,
+    pipeline_step: int | None = None, console_url: str | None,
+) -> str:
+    """Say that a run stopped before its first folder because another run holds one of them.
+
+    ``busy`` is the record of the run. It names the folder, and the other run only as far as it was readable.
+    """
+    folder = str(busy["folder"])
+    number, other = busy.get("pr_number"), _ACTION_NAMES.get(str(busy.get("action")), "")
+    holder = f"another run ({other.lower()})" if other else "another run"
+    if type(number) is int:
+        holder += f" from PR #{number}"
+    target = f"pipeline {inline_code(pipeline)}" if pipeline else ", ".join(map(inline_code, folders[:_MAX_UNNAMED_FOLDERS]))
+    if pipeline and pipeline_step:
+        target += f" step {pipeline_step}"
+    parts = [
+        f"## {_ACTION_NAMES[action]} not started ⏭️: {target or inline_code(folder)}",
+        f"{inline_code(folder)} is in use by {holder}. openci-tf did not start any folder, so this run changed nothing. "
+        "This is not an error in your configuration.",
+    ]
+    if action in {"apply", "destroy"}:
+        plan = _ask_pipeline_plan(action, pipeline) if pipeline else _ask_again(action, folders or [folder])
+        again = _ask_pipeline_step(action, pipeline, pipeline_step) if pipeline else _ask(action, folders or [folder])
+        parts.append(
+            f"**Next:** wait until that run ends. It can change what your plan is based on, so {plan}. Review the new "
+            f"plan, then {again} and confirm again. The confirmation that you gave is used up."
+        )
+    else:
+        again = _ask_pipeline_plan("destroy" if action == "plan_destroy" else "apply", pipeline) if pipeline else _ask_again(action, folders)
+        parts.append(f"**Next:** wait until that run ends, then {again}.")
+    run = f"- Run that holds the folder: {inline_code(busy['run_id'])}" if busy.get("run_id") else ""
+    parts.append(run_details(run, _execution_lines(console_url=console_url)))
+    return "\n\n".join(part for part in parts if part)
+
+
 def _folder_failure(
     folder: str, outcome: dict[str, Any], *, action: str, files: str, console_url: str | None, pipeline: str | None
 ) -> str:
@@ -1856,6 +1892,10 @@ def folder_comment(
     """Render one folder. ``run_succeeded`` says that every folder of its run succeeded."""
     if not is_config_failure({**outcome, "folder": folder}):
         _require_account_id(outcome, folder)
+    elif outcome.get("busy"):
+        return busy_folder_comment(
+            outcome["busy"], action=action, folders=[str(outcome["busy"]["folder"])], pipeline=pipeline, console_url=console_url
+        )
     status = outcome.get("status")
     if status == "in_progress":
         reply = inline_code(outcome.get("reply", "Run already in progress."))

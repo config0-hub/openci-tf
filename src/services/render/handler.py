@@ -34,6 +34,7 @@ from src.domain.formatters.artifacts import (
     mutation_terminal_comment,
     pending_plan_comment,
     pending_summary,
+    busy_folder_comment,
     pipeline_failure_comment,
     pipeline_plan_preview_comment,
     pipeline_mutation_aggregate_comment,
@@ -105,7 +106,7 @@ from src.services.render.registry_update import (
     _load_folder_evidence,
     _load_folder_rows,
     _pipeline_progress,
-    _recorded_stop_reason,
+    _recorded_failure,
     _resolve_run_id,
     _run_drift_detected as _registry_run_drift_detected,
     _terminal_status,
@@ -1160,7 +1161,7 @@ def _render_pipeline_failure(event: dict[str, Any]) -> dict[str, Any]:
             failed_step=failed_step,
             failure_label=failure_label,
             rows=rows,
-            reason=_recorded_stop_reason(event),
+            reason=_recorded_failure(event).get("summary"),
         )
         if event_action in MANAGED_COMMENT_ACTIONS:
             _delete_pending_comments(client, repo, pr, run_id)
@@ -1482,7 +1483,17 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             )
         finally:
             _release_folder_lock(table, repo, event, outcome)
-    if pipeline_mutation and config_stop:
+    busy = next((item["busy"] for item in outcomes if item.get("busy")), None)
+    if action in MUTATION_ACTIONS and busy:
+        # No folder started, so the stored pipeline results and the preview stay as they are.
+        body = busy_folder_comment(
+            busy, action=action, folders=[str(folder) for folder in event.get("folders") or []],
+            pipeline=pipeline, pipeline_step=webhook.get("pipeline_step_index"), console_url=console_url,
+        )
+        _mutation_comment(client, event).show_result(
+            _with_command_context(event, body, run_id=run_id, comments_removed=True, include_account=False)
+        )
+    elif pipeline_mutation and config_stop:
         # No step ran, so the pipeline comment, its stored results and the preview stay as they are.
         _post_run_failure(
             client,

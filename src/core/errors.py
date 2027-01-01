@@ -5,7 +5,15 @@
 class BudgetUnmintableError(RuntimeError): pass
 class PayloadTooLargeError(ValueError): pass
 class ConfigValidationError(ValueError): pass
-class LockHeldError(RuntimeError): pass
+class LockHeldError(RuntimeError):
+    """Another run holds the lock. The fields are empty when the caller did not learn them."""
+
+    def __init__(self, message: str, *, folder: str = "", holder_run_id: str = "") -> None:
+        super().__init__(message)
+        self.folder = folder
+        self.holder_run_id = holder_run_id
+
+
 class EngineAckError(RuntimeError): pass
 class SignerHorizonExceededError(RuntimeError): pass
 class DeadlineExceededError(RuntimeError): pass

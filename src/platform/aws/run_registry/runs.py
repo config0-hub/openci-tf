@@ -136,15 +136,23 @@ def set_run_deadline(run_id: str, deadline_at: str) -> None:
     )
 
 
-def set_run_failure(run_id: str, *, stage: str, summary: str) -> None:
-    """Keep why the run stopped before any folder ran. The state machine keeps only the step name."""
+def set_run_failure(
+    run_id: str, *, stage: str, summary: str, busy: dict[str, Any] | None = None
+) -> None:
+    """Keep why the run stopped before any folder ran. The state machine keeps only the step name.
+
+    ``busy`` names the folder that another run holds and what is known about that run.
+    """
+    failure: dict[str, Any] = {"stage": stage, "summary": summary}
+    if busy:
+        failure["busy"] = busy
     _shared._table().update_item(
         Key={"pk": run_pk(run_id), "sk": run_meta_sk()},
         UpdateExpression="SET #failure = :failure, updated_at = :updated",
         ConditionExpression="attribute_exists(pk)",
         ExpressionAttributeNames={"#failure": "failure"},
         ExpressionAttributeValues={
-            ":failure": {"stage": stage, "summary": summary},
+            ":failure": failure,
             ":updated": int(time.time()),
         },
     )
