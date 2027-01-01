@@ -188,6 +188,9 @@ class _Registry:
     def get_item(self, *, Key, **_):
         return {"Item": self.items.get((Key["pk"], Key["sk"]))}
 
+    def put_item(self, *, Item):
+        self.items[Item["pk"], Item["sk"]] = Item
+
     def query(self, **_):
         return {"Items": [item for (_, sk), item in self.items.items() if sk.startswith("folder#")]}
 

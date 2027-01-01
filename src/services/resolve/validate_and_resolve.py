@@ -46,6 +46,7 @@ from src.domain.engine.outer_map_state import (
     validate_folder_config_outer_size,
 )
 from src.domain.formatters.command_text import normalized_command_context_line
+from src.domain.intent.gates import disabled_gates
 from src.domain.locks import run_lock
 from src.domain.run.limits import MAX_FOLDERS_PER_REQUEST
 from src.domain.run.pr_context import pr_number_from_run_record
@@ -54,6 +55,7 @@ from src.platform.aws.run_registry import set_run_deadline
 from src.platform.aws.run_registry import set_run_failure
 from src.platform.aws.run_registry import set_run_pipeline_metadata
 from src.platform.aws.run_registry import put_folder_gate_observations
+from src.platform.aws.run_registry import put_run_review_only
 from src.platform.aws.ssm import get_github_token
 from src.platform.git.clone import cleanup_clone, resolve_rules, shallow_clone
 from src.platform.git.origin import validate_clone_source
@@ -442,6 +444,7 @@ def _resolve(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     candidates: list[dict[str, Any]] = []
     folder_windows: list[tuple[int, int]] = []
     account_by_alias: dict[str, AccountAlias] = {}
+    review_only: dict[str, list[str]] = {}
     for folder in folders:
         raw = configs.get(folder)
         if not isinstance(raw, dict):
@@ -469,6 +472,10 @@ def _resolve(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 account = load_account_alias(config.account_alias)
                 account_by_alias[config.account_alias] = account
             binding = account_binding_from_alias(account)
+            if action != "drift" and os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+                change = "destroy" if action == "plan_destroy" else "apply"
+                if refused := disabled_gates(change, folder, config, account):
+                    review_only[folder] = list(refused)
         account_id = binding.account_id
         budget = default_budget_for_action(action, config.timeout)
         try:
@@ -564,6 +571,8 @@ def _resolve(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             },
             observed_at=now,
         )
+        if review_only:
+            put_run_review_only(run_id, review_only)
     items: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
     acquired: list[tuple[str, str]] = []

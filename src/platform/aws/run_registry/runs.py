@@ -15,6 +15,7 @@ from .keys import (
     pipeline_apply_gsi_sk,
     run_meta_sk,
     run_pk,
+    run_review_only_sk,
     terminal_rank,
 )
 
@@ -156,6 +157,28 @@ def set_run_failure(
             ":updated": int(time.time()),
         },
     )
+
+
+def put_run_review_only(run_id: str, folders: dict[str, list[str]]) -> None:
+    """Keep which planned folders cannot be applied or destroyed, and the settings that say so.
+
+    The row is separate from the run row, because the API returns that one to every reader of the run.
+    """
+    now = int(time.time())
+    _shared._table().put_item(
+        Item={
+            "pk": run_pk(run_id), "sk": run_review_only_sk(), "folders": folders,
+            "updated_at": now, "expire_ttl": expire_ttl(now),
+        }
+    )
+
+
+def get_run_review_only(run_id: str) -> dict[str, list[str]]:
+    """Return the recorded folders. An older run has no row, so an empty result proves nothing."""
+    item = _normalize(
+        _shared._table().get_item(Key={"pk": run_pk(run_id), "sk": run_review_only_sk()}, ConsistentRead=True).get("Item")
+    )
+    return item["folders"] if item and not is_expired(item) else {}
 
 
 def set_run_requester(run_id: str, login: str) -> None:

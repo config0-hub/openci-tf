@@ -225,6 +225,7 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Any:
             rows[folder] = stored.row(**({"checks": checks} if rules and checks else {}))
             outcomes.append(stored.outcome)
         monkeypatch.setattr(run_registry, "get_folder_record", lambda _run, folder: rows.get(folder))
+        monkeypatch.setattr(run_registry, "get_run_review_only", lambda _run: {})
         render.handler({
             "action": action, "run_id": _RUN, "folders": list(folders), "outcomes": outcomes, "skipped": skipped,
             "settings": {"ssm_openci_tf_github_token": "/sample/token"},

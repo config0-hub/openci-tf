@@ -213,6 +213,7 @@ def test_render_replays_winning_checks_before_plan_text(monkeypatch, focused):
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
     monkeypatch.setattr(run_registry, "get_folder_record", lambda run, folder: winner)
+    monkeypatch.setattr(run_registry, "get_run_review_only", lambda _run: {})
     monkeypatch.setattr(run_registry, "put_folder_record", lambda **kw: writes.append(kw))
     monkeypatch.setattr(run_registry, "update_run_status", lambda *_, **__: None)
     monkeypatch.setattr(render, "get_github_token", lambda _: "token")

@@ -83,6 +83,8 @@ def test_resolve_consumes_parse_preserved_settings_contract_and_builds_inner_map
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
     gate_observations: list[dict[str, object]] = []
+    review_only: list[dict[str, list[str]]] = []
+    monkeypatch.setattr(resolve, "put_run_review_only", lambda _run, folders: review_only.append(folders))
     monkeypatch.setattr(
         resolve,
         "put_folder_gate_observations",
@@ -94,7 +96,7 @@ def test_resolve_consumes_parse_preserved_settings_contract_and_builds_inner_map
     monkeypatch.setattr(resolve, "cleanup_clone", lambda _: None)
     monkeypatch.setattr(resolve, "validate_reserved_package_names", lambda _: None)
     monkeypatch.setattr(resolve, "resolve_outer_state", lambda *_, **__: {"folder_configs": {"infra/a": {"account_alias": "target"}}, "upstream_urls": {"tofu": "https://example/tofu"}})
-    monkeypatch.setattr(resolve, "load_account_alias", lambda _: SimpleNamespace(account_id="123456789012", role_name="target", poweruser_role_name=None, external_id="openci-tf-6be00970ed31c57d", max_ttl=3600))
+    monkeypatch.setattr(resolve, "load_account_alias", lambda _: SimpleNamespace(account_id="123456789012", role_name="target", poweruser_role_name=None, external_id="openci-tf-6be00970ed31c57d", max_ttl=3600, enable_apply=True))
     monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_, **__: None)
     monkeypatch.setattr(resolve, "set_run_deadline", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(resolve, "set_run_pipeline_metadata", lambda *_args, **_kwargs: None)
@@ -124,6 +126,8 @@ def test_resolve_projects_folder_gate_flags_before_observation_writes(monkeypatc
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
     gate_observations: list[dict[str, object]] = []
+    review_only: list[dict[str, list[str]]] = []
+    monkeypatch.setattr(resolve, "put_run_review_only", lambda _run, folders: review_only.append(folders))
     monkeypatch.setattr(
         resolve,
         "put_folder_gate_observations",
@@ -158,6 +162,7 @@ def test_resolve_projects_folder_gate_flags_before_observation_writes(monkeypatc
             poweruser_role_name=None,
             external_id="openci-tf-6be00970ed31c57d",
             max_ttl=3600,
+            enable_apply=True,
         ),
     )
     monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_, **__: None)
@@ -169,6 +174,9 @@ def test_resolve_projects_folder_gate_flags_before_observation_writes(monkeypatc
     resolve.handler(event, None)
 
     assert len(gate_observations) == 1
+    assert review_only == [
+        {"infra/a": ["account_role_missing", "folder_not_allowed"], "infra/b": ["account_role_missing"]}
+    ]
     folder_configs = gate_observations[0]["folder_configs"]
     assert folder_configs == {
         "infra/a": {"apply": False, "destroy": False},
@@ -205,6 +213,7 @@ def test_resolve_rejects_malformed_folder_gate_flags(monkeypatch):
             poweruser_role_name=None,
             external_id="openci-tf-6be00970ed31c57d",
             max_ttl=3600,
+            enable_apply=True,
         ),
     )
     monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_, **__: None)
@@ -277,7 +286,7 @@ def test_resolve_held_lock_is_skipped_with_reply(monkeypatch):
     monkeypatch.setattr(resolve, "cleanup_clone", lambda _: None)
     monkeypatch.setattr(resolve, "validate_reserved_package_names", lambda _: None)
     monkeypatch.setattr(resolve, "resolve_outer_state", lambda *_, **__: {"folder_configs": {"infra/a": {"account_alias": "target"}}, "upstream_urls": {"tofu": "https://example/tofu"}})
-    monkeypatch.setattr(resolve, "load_account_alias", lambda _: SimpleNamespace(account_id="123456789012", role_name="target", poweruser_role_name=None, external_id="openci-tf-6be00970ed31c57d", max_ttl=3600))
+    monkeypatch.setattr(resolve, "load_account_alias", lambda _: SimpleNamespace(account_id="123456789012", role_name="target", poweruser_role_name=None, external_id="openci-tf-6be00970ed31c57d", max_ttl=3600, enable_apply=True))
     monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_: (_ for _ in ()).throw(LockHeldError("run already in progress (exec other)")))
     result = resolve.handler(_safe_event(), None)
     assert result["map_items"] == []
@@ -1091,6 +1100,7 @@ def test_pipeline_resolution_lock_failure_releases_all_acquired_locks(monkeypatc
             poweruser_role_name=None,
             external_id="openci-tf-6be00970ed31c57d",
             max_ttl=3600,
+            enable_apply=True,
         ),
     )
     acquired: list[str] = []
@@ -1140,6 +1150,7 @@ def test_non_pipeline_read_only_lock_failure_still_skips_without_release_all(mon
             poweruser_role_name=None,
             external_id="openci-tf-6be00970ed31c57d",
             max_ttl=3600,
+            enable_apply=True,
         ),
     )
     monkeypatch.setattr(

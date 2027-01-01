@@ -122,6 +122,7 @@ def _registry(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], run: 
     by_folder = {row["folder"]: row for row in rows}
     monkeypatch.setattr(run_registry, "list_folder_records", lambda _run: rows)
     monkeypatch.setattr(run_registry, "get_folder_record", lambda _run, folder: by_folder.get(folder))
+    monkeypatch.setattr(run_registry, "get_run_review_only", lambda _run: {})
     monkeypatch.setattr(run_registry, "get_run", lambda _run: run or {})
     monkeypatch.setattr(run_registry, "get_folder_submission", lambda *_: None)
     monkeypatch.setattr(render, "_update_run_registry", lambda *_, **__: None)

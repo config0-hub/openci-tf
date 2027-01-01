@@ -1068,6 +1068,39 @@ def _execution_lines(
     return "\n".join(lines)
 
 
+def _review_only_reason(outcome: dict[str, Any], action: str) -> str:
+    """Say which settings refuse the change of this folder. Empty when none is recorded."""
+    account, verb = inline_code(outcome.get("account_id") or "unknown"), "destroy" if action == "plan_destroy" else "apply"
+    words = {
+        "account_disabled": f"account {account} does not allow apply or destroy",
+        "account_role_missing": f"account {account} has no role for apply and destroy",
+        "folder_not_allowed": f"`{verb}.allow: true` is not set in its `.openci_tf/config.yaml`",
+    }
+    return " and ".join(text for code, text in words.items() if code in (outcome.get("review_only") or []))
+
+
+def _review_only_folder(outcome: dict[str, Any], action: str) -> str:
+    """Say up front that openci-tf refuses the change that this plan shows, and why."""
+    verb = "a destroy" if action == "plan_destroy" else "an apply"
+    reason = _review_only_reason(outcome, action)
+    return f"**Review only:** openci-tf refuses {verb} of this folder, because {reason}." if reason else ""
+
+
+def _review_only_lines(outcomes: list[dict[str, Any]], action: str, *, whole_pipeline: bool = False) -> str:
+    """Say the same for several folders. Folders with the same reason share a line."""
+    verb = "a destroy" if action == "plan_destroy" else "an apply"
+    groups: dict[str, list[str]] = {}
+    for item in outcomes:
+        if reason := _review_only_reason(item, action):
+            groups.setdefault(reason, []).append(str(item.get("folder")))
+    if not groups:
+        return ""
+    what = f"openci-tf refuses {verb} of some folders."
+    if whole_pipeline:
+        what = f"openci-tf refuses {verb} of the whole pipeline while one of its folders does not allow it."
+    return "\n".join([f"**Review only:** {what}", "", *(f"- {_some_names(names)}: {reason}." for reason, names in groups.items())])
+
+
 def _next_step(
     row: _ReportRow, outcome: dict[str, Any], *, plan_file: bool, pipeline: str | None, run_succeeded: bool
 ) -> str:
@@ -1087,6 +1120,8 @@ def _next_step(
         return ""
     if any(check.get("status") in {"deny", "error"} for check in outcome.get("checks") or []):
         return f"**Next:** resolve the failed plan checks, then {_ask_again(row.action, [folder], pipeline)}."
+    if outcome.get("review_only"):
+        return ""
     if row.action == "report":
         return f"**Next:** a report cannot be applied. To prepare an apply, {_ask('plan', [folder])}."
     verb = "destroy" if row.action == "plan_destroy" else "apply"
@@ -1151,6 +1186,7 @@ def _report_folder_comment(
     details = run_details(_execution_lines(console_url=console_url), files)
     parts = [
         headline,
+        _review_only_folder(outcome, action) if row.changes_detected else "",
         plan_check_section([outcome]),
         row.facts.native_totals() if not row.is_drift_check else "",
         removals,
@@ -1210,11 +1246,16 @@ def _summary_next_step(
         str(item.get("folder")) for item in outcomes
         if any(check.get("status") in {"deny", "error"} for check in item.get("checks") or [])
     }
-    ready = sorted(row.folder for row in rows if not row.failed and not row.not_run and row.changes_detected and row.folder not in blocked)
+    changed = [row.folder for row in rows if not row.failed and not row.not_run and row.changes_detected]
+    review_only = [item for item in outcomes if item.get("review_only") and item.get("folder") in changed]
+    blocked |= {str(item["folder"]) for item in review_only}
+    ready = sorted(folder for folder in changed if folder not in blocked)
     held = {str(item.get("folder")) for item in outcomes if _needs_whole_run(item, run_succeeded)}
     if action in {"plan", "plan_destroy"} and (waiting := [folder for folder in ready if folder in held]):
         lines.append(_whole_run_step(action, waiting))
         ready = [folder for folder in ready if folder not in held]
+    if review_only:
+        lines.append(_review_only_lines(review_only, action))
     confirm = "openci-tf then asks for a separate confirmation."
     if action == "plan" and ready:
         lines.append(f"**Next:** review each plan. To request an apply, {_ask('apply', ready)}. {confirm}")
@@ -2121,7 +2162,12 @@ def pipeline_plan_preview_comment(
     lines.append(_pipeline_plan_preview_note(action))
     ready = rows and all(not row.failed and not row.not_run and not row.result_unknown for row in rows.values())
     denied = any(check.get("status") in {"deny", "error"} for item in ordered for check in item.get("checks") or [])
-    if pipeline and ready and not denied and any(row.changes_detected for row in rows.values()):
+    changed = any(row.changes_detected for row in rows.values())
+    # The gate of a pipeline reads the settings of every folder, so one refusal stops it.
+    review_only = _review_only_lines(ordered, action, whole_pipeline=True) if changed else ""
+    if review_only:
+        overview = f"{review_only}\n\n{overview}"
+    elif pipeline and ready and not denied and changed:
         written = reversed(steps or []) if action == "plan_destroy" else steps or []
         in_order = [folder for folders in written for folder in folders]
         if action == "plan_destroy":

@@ -37,8 +37,9 @@ def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]],
     """Join checks and recorded results locally, never through a Map outcome or a repository file."""
     from src.platform.aws.run_registry import get_folder_record
 
+    review_only = _review_only_folders(event) if action in _CHECKED_ACTIONS else {}
     for outcome in outcomes:
-        for name in ("checks", "apply_result", "failure_details", "busy"):
+        for name in ("checks", "apply_result", "failure_details", "busy", "review_only"):
             outcome.pop(name, None)
         if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
             continue
@@ -50,6 +51,8 @@ def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]],
             continue
         verified = bool(outcome.get("manifest_sha256"))
         failed = outcome.get("succeeded") is not True
+        if outcome["folder"] in review_only:
+            outcome["review_only"] = review_only[outcome["folder"]]
         # A success without a manifest digest has nothing that could match its row.
         if not verified and not failed:
             continue
@@ -73,6 +76,19 @@ def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]],
                 raise ValueError("plan checks do not match the winning folder attempt")
             outcome["checks"] = winner["checks"]
         _attach_result(outcome, winner, verified=verified and same_attempt)
+
+
+def _review_only_folders(event: dict[str, Any]) -> dict[str, list[str]]:
+    """Return the folders that cannot be applied or destroyed. Empty also when that is not known."""
+    if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+        return {}
+    from src.platform.aws.run_registry import get_run_review_only
+
+    try:
+        return get_run_review_only(_resolve_run_id(event))
+    except (BotoCoreError, ClientError) as error:
+        logger.warning("review only folders not read: %s", type(error).__name__, extra={"run_id": _resolve_run_id(event)})
+        return {}
 
 
 def _attach_result(outcome: dict[str, Any], winner: dict[str, Any], *, verified: bool) -> None:
