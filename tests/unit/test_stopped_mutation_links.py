@@ -161,7 +161,7 @@ def test_a_changed_plan_copy_falls_back_to_the_verified_source_plan(run: _Run) -
     run.store("apply").write("plan-show.out", "changed plan")
     source = run.source_plan("apply")
     body = run.stop("apply")
-    assert "- Approved plan: [plan.out](" in body and f"{source.prefix}tf/plan.out" in body
+    assert "- Plan pointer: [plan.out](" in body and f"{source.prefix}tf/plan.out" in body
     assert "plan-show.out" not in _files(body)
 
 

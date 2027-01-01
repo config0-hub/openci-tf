@@ -19,15 +19,16 @@ diff of the pinned head.
   the matching mutation. See [Apply and destroy](APPLY.md) for the checks.
 
 Every `tf` comment is first written to one durable audit comment per PR
-(marker `comment_object_id: <repo>:::pr-<n>::commands-run`, `accepted` or
+(hidden marker `comment_object_id: <repo>:::pr-<n>::commands-run`, `accepted` or
 `not supported` rows keyed by GitHub delivery id, 200 rows and 60,000
 characters at most, confirm tokens redacted). The write is serialized by a
 60 second per-PR lock in the locks table, and an accepted row that cannot be
 written stops the run with `502`. Invalid syntax gets a transient help comment
 that is deleted with the user's comment after 10 seconds; closed, merged, or
 unreadable (403/404) pull requests get a short ignore comment. Read-lane user
-comments are deleted once acknowledged; apply/destroy request, intent, and
-confirmation comments are deleted only by the terminal render, and stale token
+comments are deleted once acknowledged; apply/destroy request and
+confirmation comments are deleted only by the terminal render. The confirmation
+prompt becomes the progress and the result of its run. Stale token
 sweeps touch bot-authored comments only. See GITHUB_WEBHOOK.md.
 
 The outer state machine routes the safe verbs, resolves folders, renders in-progress

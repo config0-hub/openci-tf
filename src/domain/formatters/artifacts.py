@@ -1032,7 +1032,7 @@ def _artifact_lines(
 
     lines = []
     if approved_plan_pointer_key:
-        lines.append(f"- Approved plan: {link(approved_plan_pointer_key.rsplit('/', 1)[-1], approved_plan_pointer_key)}")
+        lines.append(f"- Plan pointer: {link(approved_plan_pointer_key.rsplit('/', 1)[-1], approved_plan_pointer_key)}")
     for group_name, members in group_specs:
         links = [
             link(

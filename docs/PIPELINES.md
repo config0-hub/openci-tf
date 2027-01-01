@@ -154,9 +154,9 @@ Apply order:
 2. `tf apply pipeline X` starts checkpoint 1 (first folder in apply order).
    openci-tf checks all the plans. If the checks pass, it pins the first
    folder's plan and posts `tf apply confirm <token>`.
-3. After `tf apply confirm <token>` succeeds, the aggregate comment shows the
-   result. If the run stops instead, it posts its own failure comment, and the aggregate
-   comment keeps only the results confirmed before it. If another checkpoint remains, run `tf plan pipeline X` again.
+3. After `tf apply confirm <token>`, the prompt becomes the comment of that run. Its result lists
+   every step confirmed so far. If the run stops instead, its comment says why, and the comments
+   of earlier steps keep their results. If another checkpoint remains, run `tf plan pipeline X` again.
 4. Review the new result, then post `tf apply pipeline X step 2` and confirm
    with its new token. Repeat for each remaining checkpoint.
 
@@ -179,11 +179,20 @@ fenced JSON block so automation can parse the token instead of scraping prose.
 The human-readable text stays; the block is additive:
 
 ````markdown
-## tf apply intent created
+## Confirm this apply: pipeline `data/primary` step 2 of 3, `infra/vpc`
+<!-- openci-tf:intent action:apply token:a1b2c3d4 -->
 
-- `infra/vpc`: pinned plan from execution `run-abc`
+- ⚠️ `infra/vpc` in account `123456789012`: **1 to delete, 1 to replace**
+  - To delete: `aws_sqs_queue.jobs`
+  - To replace: `aws_instance.web`
 
-To proceed within 10 min: `tf apply confirm a1b2c3d4`
+**To confirm, post this command before 2023-11-14 22:23 UTC:**
+
+```
+tf apply confirm a1b2c3d4
+```
+
+Requested by sample-requester. Commit `aaaaaaa`.
 
 ```json
 {"intent_id": "intent-0011223344556677", "confirm_token": "a1b2c3d4", "expires_at": 1700000600, "pipeline": "data/primary", "step": 2}
@@ -196,9 +205,13 @@ To proceed within 10 min: `tf apply confirm a1b2c3d4`
 - `pipeline` / `step` — the pipeline name and 1-based checkpoint index; both
   `null` for non-pipeline (ad hoc folder) intents
 
-Locks are held only for the current mutation checkpoint. One stable aggregate managed
-PR comment is updated in place after each mutation that reaches its normal result. Separate
-command-audit and confirmation comments are preserved.
+The `json` block is the contract for automation, and its fields are unchanged. Other text of the
+prompt can change. The second line is hidden on GitHub. It was visible text in older releases, and
+openci-tf still accepts a confirmation of such a prompt.
+
+Locks are held only for the current mutation checkpoint. Each step is its own run with
+[its own comment](APPLY.md#submission-acknowledgement-and-the-comment-of-a-run). The command audit
+comment stays apart from them.
 
 Deploying a release that changes pipeline checkpoint registry keys leaves in-flight
 multi-step pipelines fail-closed: checkpoints recorded under the prior key are not
@@ -222,7 +235,9 @@ Common messages are:
 - `no fresh plan — run tf plan <folders> first`, for an apply without a pipeline. Plan all its folders
   in one run.
 - `plan predates prior pipeline checkpoint — create a fresh plan with tf plan pipeline <name>`
-- `folder '<folder>' is locked during pipeline resolution`
+
+If another run holds a folder, the comment reads `Plan not started ⏭️` or `Apply not started ⏭️`. It
+names the folder, and the other run when that is recorded.
 
 For destroy, the recovery command is `tf plan --destroy pipeline <name>`.
 

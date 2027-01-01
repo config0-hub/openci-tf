@@ -379,8 +379,13 @@ def _retire_answered_skip_notices(
     notices = [_managed_comment_marker(repo, pr, action, _skip_notice_key(folder)) for folder in folders]
     shared = _managed_comment_marker(repo, pr, action, SKIPPED_LIST)
     commit = command_commit(commit_hash)
-    rules = [(marker, lambda body, marker=marker: _has_marker(marker, body) and commit in body) for marker in notices]
-    rules.append((shared, lambda body: _has_marker(shared, body) and _only_says_skipped(body, commit_hash, folders)))
+
+    def is_answered(marker: str, body: str) -> bool:
+        if not _has_marker(marker, body):
+            return False
+        return _only_says_skipped(body, commit_hash, folders) if marker == shared else commit in body
+
+    rules = [(marker, partial(is_answered, marker)) for marker in (*notices, shared)]
     for comment_id in _bot_authored_comment_ids(client, repo, pr, *rules):
         delete_acknowledged_command_comment(client, repo, comment_id)
 
