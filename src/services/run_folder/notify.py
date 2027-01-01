@@ -117,6 +117,7 @@ def _notify_after_acceptance(
             codebuild_build_id=codebuild_build_id,
             ssm_github_token_path=str(event["ssm_openci_tf_github_token"]),
             command_context=command_context if isinstance(command_context, dict) else None,
+            run_folders=event.get("run_folders"),
         )
     except _NOTIFICATION_ERRORS as error:
         return _notification_failure(event=event, result=result, error=error)

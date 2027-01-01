@@ -532,6 +532,10 @@ def _resolve(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         folder_windows.append((budget, grace_seconds))
         validate_folder_config_outer_size(raw)
         candidates.append(item)
+    if action in _MUTATION_ACTIONS:
+        # While a folder waits, the comment still shows the folder before it, so that one names the wait.
+        for item, following in zip(candidates, candidates[1:]):
+            item["command_context"]["next_grace_seconds"] = following["grace_seconds"]
     deadline_at = compute_deadline_at(
         action, folder_windows, resolved_at=now
     )

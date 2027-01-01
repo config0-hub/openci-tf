@@ -742,7 +742,7 @@ class _ReportRow:
         if self.failed:
             return f"failed: {inline_code(self.cause)}" if self.cause else "failed"
         if self.busy:
-            return "skipped, another run holds this folder"
+            return _BUSY_WORDS
         if self.status == "skipped":
             return "not run"
         if self.result_unknown:
@@ -1238,6 +1238,47 @@ def _summary_title(rows: list[_ReportRow], action: str) -> str:
     return f"## {_ACTION_NAMES[action]} of {_folder_count(len(rows))}: {words}"
 
 
+# The list of a run that skipped a folder says this until another run posts the result of the folder.
+_BUSY_WORDS = "skipped, another run holds this folder"
+_ANSWERED_WORDS = "skipped, another run posted its result"
+_BUSY_ENTRY = re.compile(rf"^- ⏭️ \[?(?P<name>`[^`]+`)(?:\]\([^)\n]*\))?: {_BUSY_WORDS}$", re.MULTILINE)
+_BUSY_ADVICE = "Skipped folders have no result and nothing is pending. After the other run ends, "
+_OPEN_ADVICE = (
+    "The other skipped folders have no result and nothing is pending. Each has its own comment that says how to run it again."
+)
+
+
+def answer_skipped_folders(body: str, folders: list[str]) -> str:
+    """Return a posted list once another run has posted the results of these folders.
+
+    The list still says that its run skipped them. The link to the deleted notice and the advice to run
+    them again go. No text gets longer, so the list still fits its comment.
+    """
+    visible, opening, details = body.partition(RUN_DETAILS_OPEN)
+    answered = {inline_code(folder) for folder in folders}
+
+    def entry(found: re.Match[str]) -> str:
+        return f"- ⏭️ {found['name']}: {_ANSWERED_WORDS}" if found["name"] in answered else found[0]
+
+    shown = _BUSY_ENTRY.sub(entry, visible)
+    if shown == visible:
+        return body
+    advice = _OPEN_ADVICE if _BUSY_ENTRY.search(shown) else None
+    parts = [
+        advice if part.startswith((_BUSY_ADVICE, _OPEN_ADVICE)) else part for part in shown.split("\n\n")
+    ]
+    return "\n\n".join(part for part in parts if part is not None) + opening + details
+
+
+def only_answered_skips(body: str) -> bool:
+    """Say whether a list holds nothing but folders whose results another run has posted."""
+    visible = body.partition(RUN_DETAILS_OPEN)[0]
+    entries = re.findall(r"^- .*$", visible, re.MULTILINE)
+    return bool(entries) and "[!" not in body and all(
+        entry.startswith("- ⏭️ ") and entry.endswith(f": {_ANSWERED_WORDS}") for entry in entries
+    )
+
+
 def _summary_next_step(
     rows: list[_ReportRow], outcomes: list[dict[str, Any]], action: str, *, pipeline: str | None, run_succeeded: bool
 ) -> str:
@@ -1245,7 +1286,7 @@ def _summary_next_step(
     lines = []
     if busy:
         retry = _ask_again(action, busy, pipeline)
-        lines.append(f"Skipped folders have no result and nothing is pending. After the other run ends, {retry}.")
+        lines.append(f"{_BUSY_ADVICE}{retry}.")
     if action == "drift" and any(row.changes_detected for row in rows):
         lines.append("This check changed nothing, and openci-tf does not repair drift.")
     blocked = {
@@ -1311,11 +1352,15 @@ def status_comment_marker_prefix(run_id: str) -> str:
     return f"#openci-tf:::status_comment\t{run_id}\t"
 
 
-def _progress_note(console_url: str | None) -> str:
+def _progress_note(console_url: str | None, *, stoppable: bool) -> str:
+    """Say what comes next. Only a folder that still waits can be stopped before it starts."""
+    note = "openci-tf replaces this text with the result of the run."
+    if not stoppable:
+        return note
     execution = f"[Step Functions execution]({console_url})" if console_url else "Step Functions execution"
     return (
-        "openci-tf replaces this text with the result of the run. To stop the run before a folder starts, stop the "
-        f"{execution} during the wait of that folder. openci-tf cannot update this comment after that."
+        f"{note} To stop the run before a folder starts, stop the {execution} during the wait of that folder. "
+        "openci-tf cannot update this comment after that."
     )
 
 
@@ -1330,7 +1375,7 @@ def mutation_confirmed_comment(*, action: str, waits: list[tuple[str, int]], con
     lines += [f"- {PENDING_MARK} {inline_code(folder)}: {_wait_words(seconds)}" for folder, seconds in waits]
     if len(waits) > 1:
         lines += ["", "The folders run one after the other. A failure stops the folders after it."]
-    return "\n".join([*lines, "", _progress_note(console_url)])
+    return "\n".join([*lines, "", _progress_note(console_url, stoppable=any(seconds for _, seconds in waits))])
 
 
 def mutation_progress_comment(
@@ -1344,18 +1389,37 @@ def mutation_progress_comment(
     console_url: str | None,
     codebuild_url: str | None,
     codebuild_account_id: str | None = None,
+    next_folder: str | None = None,
+    next_wait: int | None = None,
 ) -> str:
-    """Show the running folder, and what the folders before it recorded."""
-    position = f" (folder {number} of {count})" if count > 1 else ""
-    lines = [f"## {PENDING_MARK} {_running_label(action)} {inline_code(folder)}{position}", ""]
+    """Show the folder that was sent to CodeBuild, and what the folders before it recorded.
+
+    Nothing updates the comment while the next folder waits, and by then this folder has ended. So as long
+    as a folder follows, the text says what was sent and never what runs. ``next_wait`` is None when unknown.
+    """
+    waiting = count - number
+    name = inline_code(folder)
+    if waiting:
+        title = f"{_ACTION_NAMES[action]} in progress: {number} of {count} folders sent to CodeBuild"
+        state_words = "sent to CodeBuild. Its result appears here when the next folder starts or the run ends"
+    else:
+        title = f"{_running_label(action)} {name}" + (f" (folder {number} of {count})" if count > 1 else "")
+        state_words = "sent to CodeBuild, no result yet"
+    lines = [f"## {PENDING_MARK} {title}", ""]
     for row in finished:
         state = _row_state(row)
         lines.append(f"- {_MUTATION_ICONS[state]} {inline_code(row.get('folder', 'unknown'))}: {_mutation_entry(row, state)}")
     account = f" in account {inline_code(account_id)}" if account_id else ""
-    lines.append(f"- {PENDING_MARK} {inline_code(folder)}{account}: sent to CodeBuild, no result yet")
-    if waiting := count - number:
+    lines.append(f"- {PENDING_MARK} {name}{account}: {state_words}")
+    if waiting and next_folder and next_wait is not None:
+        after = f"{next_wait} second{'' if next_wait == 1 else 's'}" if next_wait else "directly"
+        lines.append(f"- {PENDING_MARK} {inline_code(next_folder)}: starts {after} after {name} succeeds")
+        waiting -= 1
+        if waiting:
+            lines.append(f"- {_folder_count(waiting)} to start after that")
+    elif waiting:
         lines.append(f"- {_folder_count(waiting)} still to start")
-    lines += ["", "openci-tf replaces this text with the result of the run."]
+    lines += ["", _progress_note(console_url, stoppable=number < count and next_wait != 0)]
     links = _execution_lines(
         console_url=console_url, codebuild_url=codebuild_url, codebuild_account_id=codebuild_account_id
     )
@@ -1753,9 +1817,9 @@ def pipeline_failure_comment(
             )
         if len(names) > len(shown) and rows is not None:
             parts.append(f"{_folder_count(len(names) - len(shown))} more not shown. Check the run.")
-    # A result that could not be posted may already be in the pipeline comment.
+    # A result that could not be posted may already be stored with the results of the pipeline.
     if mutation and started and pipeline and failed_step != "RenderPR":
-        parts.append("This run is not counted in the pipeline comment, if there is one. That comment lists confirmed results only.")
+        parts.append("This run is not counted in the results of other steps. Their comments list confirmed results only.")
     if mutation:
         unresolved = [folder for folder in names if by_folder.get(folder, {}).get("status") != "succeeded"]
         if not started:
@@ -1829,7 +1893,7 @@ def pending_summary(
     lines = [f"{title}{_pending_run(run_id)}", ""]
     lines += [f"- {PENDING_MARK} {inline_code(item.get('folder', 'unknown'))}" for item in folders]
     lines += [
-        f"- ⏭️ {inline_code(item.get('folder', 'unknown'))}: skipped, another run holds this folder"
+        f"- ⏭️ {inline_code(item.get('folder', 'unknown'))}: {_BUSY_WORDS}"
         for item in skipped or []
     ]
     return "\n".join(lines)

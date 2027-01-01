@@ -18,8 +18,7 @@ from src.domain.formatters.artifacts import (
     run_details,
     split_run_details,
 )
-from src.domain.run.outcome import is_config_failure
-from src.platform.aws.run_registry import get_run, list_folder_records
+from src.platform.aws.run_registry import get_folder_record, get_run
 from src.platform.aws.ssm import get_github_token
 from src.platform.github.client import GitHubClient, comment_url
 from src.services.mutation_comment import MutationComment
@@ -77,9 +76,23 @@ def _progress_body_with_command_context(
     return "\n\n".join([visible, header, run_details(details, metadata_lines)])
 
 
-def _finished_folders(run_id: str, folder: str) -> list[dict[str, Any]]:
-    """Return what the earlier folders of this run recorded."""
-    return [row for row in list_folder_records(run_id) if row.get("folder") != folder and not is_config_failure(row)]
+def _run_order(run_folders: object, folder: str, number: int, count: int) -> list[str]:
+    """Return the folders of the run in their order, or nothing when they do not fit this folder.
+
+    An execution that started before an upgrade does not pass them.
+    """
+    if not isinstance(run_folders, list) or not all(isinstance(name, str) and name for name in run_folders):
+        return []
+    fits = len(run_folders) == count and run_folders[number - 1 : number] == [folder]
+    return run_folders if fits else []
+
+
+def _finished_folders(run_id: str, earlier: list[str]) -> list[dict[str, Any]]:
+    """Return what the earlier folders of this run recorded, one read for each.
+
+    This Lambda may read single registry rows and may not query them. A row that is gone stays unknown.
+    """
+    return [get_folder_record(run_id, folder) or {"folder": folder} for folder in earlier]
 
 
 def publish_codebuild_link(
@@ -94,6 +107,7 @@ def publish_codebuild_link(
     ssm_github_token_path: str,
     account_id: str = "",
     command_context: dict[str, Any] | None = None,
+    run_folders: object = None,
 ) -> dict[str, Any]:
     """Show in the comment of the run that CodeBuild has this folder. A repeated call changes nothing."""
     run = get_run(run_id)
@@ -128,16 +142,21 @@ def publish_codebuild_link(
     if not console_url:
         return {"updated": False, "reason": "missing outer execution ARN"}
     context = command_context or {}
+    number = _int_field(context.get("folder_number")) or 1
+    count = _int_field(context.get("folder_count")) or 1
+    order = _run_order(run_folders, folder, number, count)
     body = mutation_progress_comment(
         action=action,
         folder=folder,
         account_id=account_id,
-        number=_int_field(context.get("folder_number")) or 1,
-        count=_int_field(context.get("folder_count")) or 1,
-        finished=_finished_folders(run_id, folder),
+        number=number,
+        count=count,
+        finished=_finished_folders(run_id, order[: number - 1]),
         console_url=console_url,
         codebuild_url=codebuild_url,
         codebuild_account_id=os.environ.get("ENGINE_CODEBUILD_ACCOUNT_ID") or None,
+        next_folder=next(iter(order[number:]), None),
+        next_wait=_int_field(context.get("next_grace_seconds")),
     )
     body = _progress_body_with_command_context(
         body=body,

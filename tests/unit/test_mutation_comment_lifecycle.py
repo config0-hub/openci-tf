@@ -92,7 +92,11 @@ class _World:
             "placeholder_rendered": True
         }
 
-    def build(self, folder: str, action: str = "apply", run_id: str = _RUN, folders: tuple[str, ...] = _FOLDERS) -> None:
+    def build(
+        self, folder: str, action: str = "apply", run_id: str = _RUN, folders: tuple[str, ...] = _FOLDERS, wait: int = 15
+    ) -> None:
+        number = folders.index(folder) + 1
+        following = {"next_grace_seconds": wait} if number < len(folders) else {}
         result = publish_mutation_progress.publish_codebuild_link(
             run_id=run_id, repo_name=REPO, folder=folder, action=action, commit_hash=HEAD_SHA, account_id=_ACCOUNT,
             codebuild_project="openci-tf-worker", codebuild_build_id="openci-tf-worker:11111111-2222-3333-4444-555555555555",
@@ -101,8 +105,9 @@ class _World:
                 "comment_id": self.confirmation, "comment_body": f"tf {action} confirm <redacted>",
                 "requested_comment_id": self.request, "requested_comment_body": f"tf {action} {','.join(folders)}",
                 "intent_comment_id": self.prompt or None,
-                "folder_number": folders.index(folder) + 1, "folder_count": len(folders),
+                "folder_number": number, "folder_count": len(folders), **following,
             },
+            run_folders=list(folders),
         )
         assert result["updated"] is True
 
@@ -144,7 +149,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(render, "get_intent_record", lambda _token: None)
     rows = world.rows
     monkeypatch.setattr(run_registry, "list_folder_records", lambda _run: list(rows.values()))
-    monkeypatch.setattr(publish_mutation_progress, "list_folder_records", lambda _run: list(rows.values()))
+    monkeypatch.setattr(publish_mutation_progress, "get_folder_record", lambda _run, folder: rows.get(folder))
     monkeypatch.setattr(run_registry, "get_folder_record", lambda _run, folder: rows.get(folder))
     monkeypatch.setattr(run_registry, "get_folder_submission", lambda *_: None)
     monkeypatch.setattr(run_registry, "get_run", lambda _run: {})
@@ -182,7 +187,7 @@ def test_the_prompt_becomes_the_progress_and_then_the_result(world: _World, acti
     assert "- ⏳ `infra/a`: starts after a wait of 15 seconds" in confirmed
     assert "Confirmed by bob" in confirmed
     running = {"apply": "Applying", "destroy": "Destroying"}[action]
-    assert first.startswith(f"## ⏳ {running} `infra/a` (folder 1 of 2)\n") and "- 1 folder still to start" in first
+    assert first.startswith(f"## ⏳ {title} in progress: 1 of 2 folders sent to CodeBuild\n")
     assert second.startswith(f"## ⏳ {running} `infra/b` (folder 2 of 2)\n") and "- ✅ `infra/a`: " in second
     assert result.startswith(f"## {title} of 2 folders: 2 succeeded\n") and "⏳" not in result
     for body in shown:
@@ -193,6 +198,43 @@ def test_the_prompt_becomes_the_progress_and_then_the_result(world: _World, acti
         assert find_mutation_run_marker(body) is not None
     # The two commands go only when the result is there.
     assert world.request not in world.github.comments and world.confirmation not in world.github.comments
+
+
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+@pytest.mark.parametrize("wait", [15, 1, 0])
+def test_the_wait_of_a_later_folder_does_not_call_the_folder_before_it_running(
+    world: _World, action: str, wait: int
+) -> None:
+    """Nothing edits the comment in that wait, so what it says must still hold after the folder ended."""
+    folders = ("infra/a", "infra/b", "infra/c")
+    world.ask(action, folders)
+    world.confirm(action)
+    world.start(action=action, folders=folders)
+    for number, folder in enumerate(folders[:2], start=1):
+        world.build(folder, action, folders=folders, wait=wait)
+        world.record(folder)
+
+        _, body = world.only()
+        visible = body.partition("<details>")[0]
+        name = {"apply": "Apply", "destroy": "Destroy"}[action]
+        assert visible.startswith(f"## ⏳ {name} in progress: {number} of 3 folders sent to CodeBuild\n")
+        assert "no result yet" not in visible and "Applying" not in visible and "Destroying" not in visible
+        assert f"`{folder}` in account `{_ACCOUNT}`: sent to CodeBuild. Its result appears here when" in visible
+        after = {15: "15 seconds after", 1: "1 second after", 0: "directly after"}[wait]
+        assert f"- ⏳ `{folders[number]}`: starts {after} `{folder}` succeeds" in visible
+        assert ("- 1 folder to start after that" in visible) is (number == 1)
+        # Only a wait gives the time to stop the run.
+        assert ("during the wait of that folder" in visible) is (wait > 0)
+        assert f"executions/details/{_ARN}" in body and "CodeBuild job" in body
+        confirmed = [line for line in visible.splitlines() if line.startswith("- ✅")]
+        assert [line.split("`")[1] for line in confirmed] == list(folders[: number - 1])
+
+    world.build("infra/c", action, folders=folders)
+    _, last = world.only()
+    running = {"apply": "Applying", "destroy": "Destroying"}[action]
+    assert last.startswith(f"## ⏳ {running} `infra/c` (folder 3 of 3)\n")
+    assert "`infra/c` in account" in last and "sent to CodeBuild, no result yet" in last
+    assert last.count("- ✅ ") == 2 and "To stop the run" not in last
 
 
 def test_late_progress_never_replaces_the_result(world: _World) -> None:
@@ -207,6 +249,63 @@ def test_late_progress_never_replaces_the_result(world: _World) -> None:
     world.start()
 
     assert world.only() == result
+
+
+def _older_prompt(action: str) -> str:
+    """The prompt as releases before the plan review wrote it. Its JSON block is the contract for automation."""
+    return (
+        f"## tf {action} intent created\n\nPinned commit `{HEAD_SHA}`\n\nRequested by alice.\n\n"
+        f"- `infra/a`: pinned\n- `infra/b`: pinned\n\nTo proceed within 10 min: `tf {action} confirm {_TOKEN}`\n\n"
+        f'```json\n{{"intent_id": "intent-0011223344556677", "confirm_token": "{_TOKEN}", "expires_at": 4000000000, '
+        '"pipeline": null, "step": null}\n```\n'
+    )
+
+
+@pytest.mark.parametrize("stored", [True, False], ids=["stored-id", "no-stored-id"])
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+def test_a_prompt_from_an_older_release_still_becomes_the_run(world: _World, action: str, stored: bool) -> None:
+    """The controller was upgraded while the prompt was open."""
+    world.ask(action)
+    prompt = world.prompt
+    world.github.comments[prompt]["body"] = _older_prompt(action)
+    if not stored:
+        world.prompt = 0
+    world.confirm(action)
+    world.start(action=action)
+    for folder in _FOLDERS:
+        world.build(folder, action)
+        world.record(folder)
+    world.finish(action=action)
+
+    [result] = [body for body in world.github.bodies(_BOT) if find_mutation_run_marker(body)]
+    assert result.startswith(f"## {action.title()} of 2 folders: 2 succeeded\n")
+    assert find_mutation_run_marker(result) == {"run_id": _RUN, "state": "result"}
+    assert _TOKEN not in result and "```json" not in result
+    # Without the stored id the run writes its own comment and leaves no second one behind.
+    assert world.only()[1] == result and (world.only()[0] == prompt) is stored
+
+
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+def test_a_refusal_replaces_a_prompt_from_an_older_release(
+    world: _World, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    prompt = world.ask(action)
+    world.github.comments[prompt]["body"] = _older_prompt(action)
+    record = IntentRecord(
+        token=_TOKEN, trigger_id="trigger", pr_number=PR_NUMBER, action=action, source_run_id=_RUN, folders=_FOLDERS,
+        commit_hash=HEAD_SHA, folder_pins=(), expires_at=4_000_000_000,
+        intent_comment_id=prompt, requested_comment_id=world.request,
+    )
+    monkeypatch.setattr(intent_handler, "get_intent", lambda _token: record)
+    monkeypatch.setattr(intent_handler, "confirm_intent", lambda **_: ([IntentGateFailure("sample refusal")], None))
+    world.confirm(action)
+    event = world.event(action)
+    event["webhook_info"]["trigger_id"] = "trigger"
+    assert intent_handler.confirm_handler({**event, "confirm_token": _TOKEN}, None)["intent_failed"] is True
+
+    number, body = world.only()
+    assert number == prompt and body.startswith(f"## tf {action} refused\n") and "sample refusal" in body
+    assert _TOKEN not in body and "```json" not in body
 
 
 @pytest.mark.parametrize("gone", ["deleted", "other-login"])

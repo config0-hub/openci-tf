@@ -33,7 +33,7 @@ def test_codebuild_progress_keeps_placeholder_command_context(monkeypatch) -> No
     repo_name = "org/repo"
     client = CommentClient()
     captured = client.posted
-    monkeypatch.setattr(publish_mutation_progress, "list_folder_records", lambda _run: [])
+    monkeypatch.setattr(publish_mutation_progress, "get_folder_record", lambda *_: None)
 
     monkeypatch.setattr(
         publish_mutation_progress,
@@ -74,7 +74,7 @@ def test_codebuild_progress_bounds_large_command_context(monkeypatch) -> None:
     monkeypatch.setenv("AWS_REGION", "us-east-1")
     client = CommentClient()
     captured = client.posted
-    monkeypatch.setattr(publish_mutation_progress, "list_folder_records", lambda _run: [])
+    monkeypatch.setattr(publish_mutation_progress, "get_folder_record", lambda *_: None)
 
     monkeypatch.setattr(
         publish_mutation_progress,

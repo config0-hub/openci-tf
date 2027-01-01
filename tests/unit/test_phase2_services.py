@@ -278,6 +278,62 @@ def test_resolve_confirmed_pipeline_apply_uses_intent_step_index(monkeypatch):
     assert result["steps"] == []
 
 
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+def test_resolve_tells_each_folder_how_long_the_next_one_waits(monkeypatch, action):
+    """The comment shows a folder until the next one is sent, so it has to know the wait of the next one."""
+    folders = {"infra/a": 20, "infra/b": 0, "infra/c": 45}
+    monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
+    monkeypatch.setattr(
+        resolve.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _: object())
+    )
+    monkeypatch.setattr(resolve, "get_github_token", lambda _: "token")
+    monkeypatch.setattr(resolve, "shallow_clone", lambda *_args, **_kwargs: "clone")
+    monkeypatch.setattr(resolve, "cleanup_clone", lambda _: None)
+    monkeypatch.setattr(resolve, "validate_reserved_package_names", lambda _: None)
+    monkeypatch.setattr(
+        resolve,
+        "resolve_outer_state",
+        lambda *_args, **_kwargs: {
+            "folder_configs": {
+                folder: {"account_alias": "target", action: {"allow": True, "grace_seconds": wait}}
+                for folder, wait in folders.items()
+            },
+            "upstream_urls": {"tofu": "https://example/tofu"},
+        },
+    )
+    monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_, **__: None)
+    binding = {
+        "account_id": "123456789012",
+        "readonly_role_name": "openci-tf-executor-readonly",
+        "poweruser_role_name": "openci-tf-executor-poweruser",
+        "external_id": "openci-tf-6be00970ed31c57d",
+        "max_ttl": 3600,
+    }
+    event = _safe_event()
+    event.update(
+        {
+            "action": action,
+            "folders": list(folders),
+            "intent_confirmed": True,
+            "folder_pins": {
+                folder: {"source_run_id": "plan-run", "account_id": "123456789012", "account_binding": binding}
+                for folder in folders
+            },
+            "source_plan_run_id": "plan-run",
+            "webhook_info": _webhook_for_run_id(),
+        }
+    )
+
+    result = resolve.handler(event, None)
+
+    items = result["map_items"]
+    assert [item["grace_seconds"] for item in items] == [20, 0, 45]
+    contexts = [item["command_context"] for item in items]
+    assert [context.get("next_grace_seconds") for context in contexts] == [0, 45, None]
+    assert [(context["folder_number"], context["folder_count"]) for context in contexts] == [(1, 3), (2, 3), (3, 3)]
+    assert result["folders"] == list(folders)
+
+
 def test_resolve_held_lock_is_skipped_with_reply(monkeypatch):
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setattr(resolve.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _: object()))
