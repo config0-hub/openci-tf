@@ -213,6 +213,10 @@ pipeline preview says it when one of its folders is turned off, because then the
 refused. The comment shows the settings at the time of the plan. The
 [checks of an apply](APPLY.md#ask-if-tree-step-1) read them again.
 
+If openci-tf cannot read those recorded settings, the comment says **Settings not read**. It shows no apply or
+destroy command, because it does not know whether the settings refuse it. Plan again to see it. The plan itself
+is not affected, and nothing about who or what may be applied changes.
+
 A failed folder shows every recorded error with its file and line, up to 16, and says how many are
 left out.
 

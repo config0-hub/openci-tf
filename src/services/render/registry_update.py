@@ -40,7 +40,7 @@ def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]],
 
     review_only = _comment_fact(event, run_registry.get_run_review_only) if action in _CHECKED_ACTIONS else {}
     for outcome in outcomes:
-        for name in ("checks", "apply_result", "failure_details", "busy", "review_only"):
+        for name in ("checks", "apply_result", "failure_details", "busy", "review_only", "review_unread"):
             outcome.pop(name, None)
         if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
             continue
@@ -51,7 +51,9 @@ def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]],
             continue
         verified = bool(outcome.get("manifest_sha256"))
         failed = outcome.get("succeeded") is not True
-        if outcome["folder"] in review_only:
+        if review_only is None:
+            outcome["review_unread"] = True
+        elif outcome["folder"] in review_only:
             outcome["review_only"] = review_only[outcome["folder"]]
         # A success without a manifest digest has nothing that could match its row.
         if not verified and not failed:
@@ -78,15 +80,18 @@ def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]],
         _attach_result(outcome, winner, verified=verified and same_attempt)
 
 
-def _comment_fact(event: dict[str, Any], read: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
-    """Return what resolution recorded for the comment alone. Empty also when that is not readable."""
+def _comment_fact(event: dict[str, Any], read: Callable[[str], dict[str, Any]]) -> dict[str, Any] | None:
+    """Return what resolution recorded for the comment alone. None means that it is not readable.
+
+    Empty means that there was nothing to record, or that an older release started the run.
+    """
     if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
         return {}
     try:
         return read(_resolve_run_id(event))
     except (BotoCoreError, ClientError) as error:
         logger.warning("recorded fact of a run not read: %s", type(error).__name__, extra={"run_id": _resolve_run_id(event)})
-        return {}
+        return None
 
 
 def _attach_result(outcome: dict[str, Any], winner: dict[str, Any], *, verified: bool) -> None:

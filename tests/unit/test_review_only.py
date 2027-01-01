@@ -148,12 +148,57 @@ def test_the_record_is_kept_apart_from_the_run_that_the_api_returns(registry: An
     assert run_registry.list_folder_records("1.a") == []
 
 
-def test_an_unreadable_record_never_invents_a_reason(
-    definition: dict[str, Any], run: ReadRun, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("scope", ["folder", "list", "pipeline"])
+@pytest.mark.parametrize("action", ["plan", "plan_destroy"])
+def test_an_unreadable_record_names_no_command_and_invents_no_reason(
+    definition: dict[str, Any], run: ReadRun, monkeypatch: pytest.MonkeyPatch, action: str, scope: str, enabled: bool
 ) -> None:
     def denied(_run: str) -> dict[str, list[str]]:
         raise ClientError({"Error": {"Code": "AccessDenied"}}, "GetItem")
 
     monkeypatch.setattr(run_registry, "get_run_review_only", denied)
-    assert run.start(definition, action="plan", folders=["infra/a"]) == "Done"
-    assert "Review only" not in run.comments["infra/a"] and "`tf apply infra/a`" in run.comments["infra/a"]
+    webhook = {"repo_name": "org/repo", "commit_hash": "a" * 40, "trigger_id": "trigger", "pr_number": 1}
+    selected = {"pipeline": "core", "webhook_info": {**webhook, "pipeline": "core"}} if scope == "pipeline" else {
+        "folders": _FOLDERS if scope == "list" else ["infra/a"]
+    }
+    # The account refuses the change or allows it. The comment does not know which.
+    run.alias.enable_apply = enabled
+    assert run.start(definition, action=action, **selected) == "Done"
+    bodies = {"folder": ["infra/a"], "list": ["infra/a", "infra/b", "all"]}.get(scope, [])
+    shown = [run.comments[name] for name in bodies] or [next(text for text in run.comments.values() if "ipeline" in text)]
+    change, again = ("a destroy", "tf plan --destroy") if action == "plan_destroy" else ("an apply", "tf plan")
+    for body in shown:
+        assert "Review only" not in body and not _CHANGE.search(body)
+        assert f"**Settings not read:** openci-tf could not read whether the settings allow {change} of " in body
+        assert f"To see whether {change} is allowed, comment `{again} " in body
+    # Only the comment is different. The result of the run stays what it is.
+    assert run.run["status"] == "succeeded"
+
+
+@pytest.mark.parametrize("action", ["plan", "plan_destroy"])
+def test_an_older_run_without_a_record_keeps_its_command(definition: dict[str, Any], run: ReadRun, action: str) -> None:
+    """A missing record means that nothing was refused, or that an older release started the run."""
+    run.start(definition, action=action, folders=["infra/a"])
+    verb = "destroy" if action == "plan_destroy" else "apply"
+    assert run.review_only == {} and f"`tf {verb} infra/a`" in run.comments["infra/a"]
+    assert "Settings not read" not in run.comments["infra/a"]
+
+
+@pytest.mark.parametrize("fields", [
+    {"checks": [{"kind": "policy", "name": "sample", "status": "deny", "message": "no"}]},
+    {"checks": [{"kind": "policy", "name": "sample", "status": "pass", "message": "ok"}]},
+    {},
+], ids=["denied", "checked", "plain"])
+@pytest.mark.parametrize("action", ["plan", "plan_destroy", "report"])
+def test_unread_settings_never_name_a_change(action: str, fields: dict[str, Any]) -> None:
+    text = {_PLAN[action]: "Plan: 1 to add, 0 to change, 0 to destroy.\n"}
+    outcome = _outcome(review_unread=True, **fields)
+    for succeeded in (True, False):
+        for body in (
+            folder_comment("infra/a", outcome, text, action=action, run_succeeded=succeeded),
+            summary([outcome], {"infra/a": text}, action=action, run_succeeded=succeeded),
+        ):
+            assert "**Settings not read:**" in body and not _CHANGE.search(body)
+    unchanged = {_PLAN[action]: "No changes. Your infrastructure matches the configuration.\n"}
+    assert "Settings not read" not in folder_comment("infra/a", outcome, unchanged, action=action)

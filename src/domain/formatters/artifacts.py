@@ -1107,6 +1107,25 @@ def _review_only_lines(outcomes: list[dict[str, Any]], action: str, *, whole_pip
     return "\n".join([f"**Review only:** {what}", "", *(f"- {_some_names(names)}: {reason}." for reason, names in groups.items())])
 
 
+def _review_unread_notice(outcomes: list[dict[str, Any]], action: str, *, whole_pipeline: bool = False) -> str:
+    """Say that the settings of these folders could not be read, so nobody takes the plan for an allowed change."""
+    names = [str(item.get("folder")) for item in outcomes if item.get("review_unread")]
+    if not names:
+        return ""
+    verb = "a destroy" if action == "plan_destroy" else "an apply"
+    what = "the whole pipeline" if whole_pipeline else _some_names(names)
+    return (
+        f"**Settings not read:** openci-tf could not read whether the settings allow {verb} of {what}, so this comment "
+        "names no command for it. That changes no setting, and a request still gets the normal checks."
+    )
+
+
+def _review_unread_step(action: str, again: str) -> str:
+    """Name the plan that reads the settings again. It never names the change that may be refused."""
+    verb = "a destroy" if action == "plan_destroy" else "an apply"
+    return f"**Next:** review the plan. To see whether {verb} is allowed, {again}."
+
+
 def _next_step(
     row: _ReportRow, outcome: dict[str, Any], *, plan_file: bool, pipeline: str | None, run_succeeded: bool
 ) -> str:
@@ -1130,6 +1149,8 @@ def _next_step(
         return ""
     if row.action == "report":
         return f"**Next:** a report cannot be applied. To prepare an apply, {_ask('plan', [folder])}."
+    if outcome.get("review_unread"):
+        return _review_unread_step(row.action, _ask_again(row.action, [folder], pipeline))
     verb = "destroy" if row.action == "plan_destroy" else "apply"
     if _needs_whole_run(outcome, run_succeeded):
         return _whole_run_step(row.action, [folder])
@@ -1193,6 +1214,7 @@ def _report_folder_comment(
     parts = [
         headline,
         _review_only_folder(outcome, action) if row.changes_detected else "",
+        _review_unread_notice([outcome], action) if row.changes_detected else "",
         plan_check_section([outcome]),
         row.facts.native_totals() if not row.is_drift_check else "",
         removals,
@@ -1295,7 +1317,8 @@ def _summary_next_step(
     }
     changed = [row.folder for row in rows if not row.failed and not row.not_run and row.changes_detected]
     review_only = [item for item in outcomes if item.get("review_only") and item.get("folder") in changed]
-    blocked |= {str(item["folder"]) for item in review_only}
+    unread = [item for item in outcomes if item.get("review_unread") and item.get("folder") in changed]
+    blocked |= {str(item["folder"]) for item in (*review_only, *unread)}
     ready = sorted(folder for folder in changed if folder not in blocked)
     held = {str(item.get("folder")) for item in outcomes if _needs_whole_run(item, run_succeeded)}
     if action in {"plan", "plan_destroy"} and (waiting := [folder for folder in ready if folder in held]):
@@ -1303,6 +1326,10 @@ def _summary_next_step(
         ready = [folder for folder in ready if folder not in held]
     if review_only:
         lines.append(_review_only_lines(review_only, action))
+    if unread:
+        lines.append(_review_unread_notice(unread, action))
+        if action != "report":
+            lines.append(_review_unread_step(action, _ask_again(action, [str(item["folder"]) for item in unread], pipeline)))
     confirm = "openci-tf then asks for a separate confirmation."
     if action == "plan" and ready:
         lines.append(f"**Next:** review each plan. To request an apply, {_ask('apply', ready)}. {confirm}")
@@ -2241,9 +2268,14 @@ def pipeline_plan_preview_comment(
     changed = any(row.changes_detected for row in rows.values())
     # The gate of a pipeline reads the settings of every folder, so one refusal stops it.
     review_only = _review_only_lines(ordered, action, whole_pipeline=True) if changed else ""
-    if review_only:
-        overview = f"{review_only}\n\n{overview}"
-    if not review_only and pipeline and ready and not denied and changed:
+    unread = _review_unread_notice(ordered, action, whole_pipeline=True) if changed else ""
+    for notice in (review_only, unread):
+        if notice:
+            overview = f"{notice}\n\n{overview}"
+    if unread and pipeline and ready and not denied:
+        again = _ask_pipeline_plan("destroy" if action == "plan_destroy" else "apply", pipeline)
+        lines += ["", _review_unread_step(action, again)]
+    elif not review_only and pipeline and ready and not denied and changed:
         written = reversed(steps or []) if action == "plan_destroy" else steps or []
         in_order = [folder for folders in written for folder in folders]
         if action == "plan_destroy":
