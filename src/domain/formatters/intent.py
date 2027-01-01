@@ -150,7 +150,7 @@ def _prompt(
         notice,
         "\n".join(changes),
         warning,
-        f"**To confirm, post this command before {expires:%Y-%m-%d %H:%M} UTC:**",
+        f"**To confirm, post this command before {expires:%Y-%m-%d %H:%M:%S} UTC:**",
         f"```\ntf {record.action} confirm {record.token}\n```",
         " ".join(part for part in (actors, f"Commit `{record.commit_hash[:7]}`.") if part),
         "<details>\n<summary>Pinned plans and state</summary>\n\n" + "\n".join(pins) + "\n\n</details>",

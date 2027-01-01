@@ -186,7 +186,7 @@ The human-readable text stays; the block is additive:
   - To delete: `aws_sqs_queue.jobs`
   - To replace: `aws_instance.web`
 
-**To confirm, post this command before 2023-11-14 22:23 UTC:**
+**To confirm, post this command before 2023-11-14 22:23:20 UTC:**
 
 ```
 tf apply confirm a1b2c3d4
@@ -201,7 +201,7 @@ Requested by sample-requester. Commit `aaaaaaa`.
 
 - `intent_id` — non-secret identifier minted with the intent record
 - `confirm_token` — the single-use confirmation token (same value as the prose command)
-- `expires_at` — epoch seconds when the token expires
+- `expires_at` — epoch seconds when the token expires, the same second as the time in the prompt
 - `pipeline` / `step` — the pipeline name and 1-based checkpoint index; both
   `null` for non-pipeline (ad hoc folder) intents
 

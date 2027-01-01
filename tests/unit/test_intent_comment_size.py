@@ -102,6 +102,7 @@ def _assert_confirmable(body: str, record: IntentRecord) -> None:
     assert found is not None and found.kind == "intent"
     # One command to copy, and the JSON block that automation reads is still the last thing.
     assert body.count(f"```\ntf {record.action} confirm {record.token}\n```") == 1
+    assert body.count("**To confirm, post this command before 2023-11-14 22:23:20 UTC:**") == 1
     block = re.search(r"\n\n```json\n(.*)\n```\Z", body)
     assert block is not None, body[-300:]
     assert json.loads(block[1]) == {
@@ -179,7 +180,7 @@ def test_a_prompt_that_fits_opens_with_what_it_changes() -> None:
         "- ⚠️ `infra/c` in account `123456789012`: **change totals unknown**\n"
         "  - **Warning:** Open the plan and check it for deletions and replacements.",
         warning,
-        "**To confirm, post this command before 2023-11-14 22:23 UTC:**",
+        "**To confirm, post this command before 2023-11-14 22:23:20 UTC:**",
         "```\ntf apply confirm 0a1b2c3d\n```",
         f"Requested by {'l' * 39}. Commit `aaaaaaa`.",
         "<details>\n<summary>Pinned plans and state</summary>\n\n"
