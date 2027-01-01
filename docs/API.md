@@ -163,6 +163,39 @@ are zero or absent.
 Resource addresses come from the plan text. Callers without the `text` artifact
 class receive `plan_counts` but not the two `resource_changes` fields.
 
+## Unmerged apply warning
+
+A folder row of a pull request's `plan`, `report`, `drift`, or `plan_destroy` run
+can include `unmerged_apply`. It names another pull request that made the latest
+successful apply to the same Terraform state and that GitHub did not report as
+merged when the run finished:
+
+```json
+{
+  "unmerged_apply": {
+    "pr_number": 12,
+    "applied_at": 1786352460,
+    "pr_state": "open",
+    "checked_at": 1786360000,
+    "title": "Add job queue",
+    "author": "sample-author"
+  }
+}
+```
+
+- `pr_state` is `open`, `closed` (without merging), or `unknown` when GitHub gave
+  no usable answer. `unknown` does not mean unmerged.
+- `title` and `author` are untrusted GitHub text and can be absent. `author`
+  opened the pull request. The registry does not record who applied.
+  Recognized secrets in `title` are replaced with `***` before it is stored.
+- Every caller who can read the repository's runs receives the whole field, with
+  the earlier pull request's number, title and author. The `text` artifact class
+  is not required, because none of it comes from the plan text.
+- The field is a snapshot. It does not change when the pull request merges later.
+
+An absent field means no warning was recorded. It does not prove there is no
+overlap. See [the limits](APPLY.md#another-pull-request-applied-to-the-same-state).
+
 ## Admin reference reads
 
 `GET /repos`, `GET /accounts`, `GET /locks`, and `GET /gates` accept `limit`

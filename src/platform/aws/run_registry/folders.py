@@ -44,6 +44,7 @@ def put_folder_submission(
     submitted_at: float,
     engine_execution_arn: str | None = None,
     codebuild_build_id: str | None = None,
+    state_location: str | None = None,
 ) -> dict[str, Any]:
     """Persist immutable engine acceptance before any progress notification."""
     if not run_id or not folder or not execution_id:
@@ -72,6 +73,8 @@ def put_folder_submission(
         item["engine_execution_arn"] = engine_execution_arn
     if codebuild_build_id:
         item["codebuild_build_id"] = codebuild_build_id
+    if state_location:
+        item["state_location"] = state_location
     table = _shared._table()
     try:
         table.put_item(
@@ -390,6 +393,32 @@ def get_folder_record(run_id: str, folder: str) -> dict[str, Any] | None:
     if not item or is_expired(item):
         return None
     return item
+
+
+def get_folder_submission(run_id: str, folder: str, attempt: int) -> dict[str, Any] | None:
+    item = _normalize(
+        _shared._table()
+        .get_item(
+            Key={"pk": run_pk(run_id), "sk": folder_submission_sk(folder, attempt)},
+            ConsistentRead=True,
+        )
+        .get("Item")
+    )
+    if not item or is_expired(item):
+        return None
+    return item
+
+
+def set_folder_unmerged_apply(
+    *, run_id: str, folder: str, execution_id: str, unmerged_apply: dict[str, Any]
+) -> None:
+    """Add the advisory to the folder summary of the execution it was computed for."""
+    _shared._table().update_item(
+        Key={"pk": run_pk(run_id), "sk": folder_summary_sk(folder)},
+        UpdateExpression="SET unmerged_apply = :unmerged_apply",
+        ConditionExpression="execution_id = :execution_id",
+        ExpressionAttributeValues={":unmerged_apply": unmerged_apply, ":execution_id": execution_id},
+    )
 
 
 def get_folder_attempt(run_id: str, folder: str, attempt: int) -> dict[str, Any] | None:

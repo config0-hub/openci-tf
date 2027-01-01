@@ -17,6 +17,7 @@ import pytest
 from src.core.errors import LockHeldError
 from src.platform.aws import run_registry
 from src.platform.aws.run_registry.step_index import registry_step_index_from_state
+from src.services import unmerged_apply
 from src.services.orchestration import finalize_run
 from src.services.render import handler as render
 from src.services.resolve import validate_and_resolve as resolve
@@ -144,6 +145,7 @@ class ReadRun:
                 "get_folder_record": lambda _run, folder: self.rows.get(folder),
                 "update_run_status": self._end_run,
             },
+            unmerged_apply: {"get_folder_submission": lambda *_: None},
             finalize_run: {
                 "dynamo_table": lambda *_: object(),
                 "put_folder_record": self._put_row,

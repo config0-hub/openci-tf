@@ -211,6 +211,7 @@ def test_engine_acceptance_survives_progress_comment_failure(monkeypatch) -> Non
         event=event,
         account_id="123456789012",
         result=result,
+        state_location="s3://state/infra/app.tfstate",
     )
     result.update(
         prepare_and_submit._notify_after_acceptance(
@@ -245,6 +246,7 @@ def test_persist_submission_acknowledgement_rejects_non_integer_attempt(monkeypa
             event=event,
             account_id="123456789012",
             result={**base_result, "attempt": True},
+            state_location="s3://state/infra/app.tfstate",
         )
 
     with pytest.raises(TypeError, match="integer attempt"):
@@ -252,6 +254,7 @@ def test_persist_submission_acknowledgement_rejects_non_integer_attempt(monkeypa
             event=event,
             account_id="123456789012",
             result={**base_result, "attempt": "0"},
+            state_location="s3://state/infra/app.tfstate",
         )
 
 

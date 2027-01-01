@@ -245,6 +245,7 @@ def _persist_submission_acknowledgement(
     event: dict,
     account_id: str,
     result: dict[str, object],
+    state_location: str,
 ) -> None:
     if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
         return
@@ -271,6 +272,7 @@ def _persist_submission_acknowledgement(
             if isinstance(result.get("codebuild_build_id"), str)
             else None
         ),
+        state_location=state_location,
     )
     if not isinstance(accepted, dict):
         return
@@ -549,6 +551,7 @@ def handler(event: dict, _context: object) -> dict:
             event=event,
             account_id=binding.account_id,
             result=result,
+            state_location=f"s3://{effective_state_bucket}/{effective_state_key}",
         )
     finally:
         if clone_dir:

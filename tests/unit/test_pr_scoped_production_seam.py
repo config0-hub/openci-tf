@@ -80,7 +80,19 @@ def _prepare_handler_mocks(monkeypatch, tmp_path):
     return prepare_handler
 
 
-def test_prepare_presigns_only_pr_scoped_artifact_keys(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+  "state_config,expected_state_location",
+  [
+      ({}, "s3://openci-tf-state-123456789012/targets/org/repo/terraform/example.tfstate"),
+      (
+          {"state_bucket": "sample-shared-state", "state_key": "network.tfstate"},
+          "s3://sample-shared-state/network.tfstate",
+      ),
+  ],
+)
+def test_prepare_presigns_only_pr_scoped_artifact_keys(
+  monkeypatch, tmp_path, state_config, expected_state_location
+):
   """Registry-backed PR plan prepare must presign scoped keys only."""
   prepare_handler = _prepare_handler_mocks(monkeypatch, tmp_path)
   presigned_keys: list[str] = []
@@ -92,9 +104,11 @@ def test_prepare_presigns_only_pr_scoped_artifact_keys(monkeypatch, tmp_path):
   monkeypatch.setattr(prepare_handler.s3, "presign_put", capture_presign_put)
   monkeypatch.setattr(prepare_handler.s3, "presign_get", lambda *_: "get-url")
   monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
+  monkeypatch.setattr(prepare_handler, "_require_allowed_state_pair", lambda **_kwargs: None)
+  submissions: list[dict] = []
   monkeypatch.setattr(
       "src.services.run_folder.prepare_and_submit.put_folder_submission",
-      lambda **_kwargs: None,
+      lambda **kwargs: submissions.append(kwargs),
   )
   monkeypatch.setattr(
       "src.services.run_folder.prepare_and_submit._notify_after_acceptance",
@@ -127,7 +141,7 @@ def test_prepare_presigns_only_pr_scoped_artifact_keys(monkeypatch, tmp_path):
               "tfsec": "https://tfsec",
               "infracost": "https://infracost",
           },
-          "folder_config": {"account_alias": "target"},
+          "folder_config": {"account_alias": "target", **state_config},
           "git_url": "https://github.com/org/repo.git",
           "commit_hash": "a" * 40,
           "ssm_openci_tf_github_token": "/openci-tf/clone-token/test",
@@ -138,6 +152,7 @@ def test_prepare_presigns_only_pr_scoped_artifact_keys(monkeypatch, tmp_path):
       },
       object(),
   )
+  assert submissions[0]["state_location"] == expected_state_location
   assert result["plan_metadata_uri"] == f"s3://tmp/{keys.plan_metadata}"
   assert "/pr-17/" in result["plan_metadata_uri"]
   artifact_keys = [key for key in presigned_keys if key.startswith("openci-tf/")]

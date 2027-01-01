@@ -42,7 +42,19 @@ export interface PlanCounts {
   destroy: number;
 }
 
+// Another pull request that last applied to this folder's state, as checked when this run
+// finished. "unknown" means GitHub did not say whether it merged.
+export interface UnmergedApply {
+  pr_number: number;
+  applied_at: number;
+  checked_at: number;
+  pr_state: "open" | "closed" | "unknown";
+  title?: string;
+  author?: string;
+}
+
 export interface FolderRecord {
+  unmerged_apply?: UnmergedApply;
   // Absent means unknown. A replacement counts in both add and destroy.
   plan_counts?: PlanCounts;
   // Absent means unavailable, empty means none. Masked addresses can repeat.

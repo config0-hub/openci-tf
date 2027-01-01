@@ -199,6 +199,15 @@ interface MockFolder {
   manifest_s3_uri?: string;
   manifest_sha256?: string;
   outcome?: { succeeded: boolean; error: string };
+  plan_counts?: { add: number; change: number; destroy: number };
+  unmerged_apply?: {
+    pr_number: number;
+    applied_at: number;
+    checked_at: number;
+    pr_state: "open" | "closed" | "unknown";
+    title?: string;
+    author?: string;
+  };
 }
 
 const folder = (run_id: string, path: string, status: string, offset: number, manifest = true): MockFolder => ({
@@ -220,7 +229,18 @@ const folder = (run_id: string, path: string, status: string, offset: number, ma
 export const mockFolders: Record<string, ReturnType<typeof folder>[]> = {
   "run-progress": [folder("run-progress", "infra/api", "running", -70, false)],
   "run-complete": [
-    folder("run-complete", "infra/network", "succeeded", -6_960),
+    {
+      ...folder("run-complete", "infra/network", "succeeded", -6_960),
+      plan_counts: { add: 0, change: 1, destroy: 2 },
+      unmerged_apply: {
+        pr_number: 471,
+        applied_at: now - 2 * DAY,
+        checked_at: now - 6_950,
+        pr_state: "open",
+        title: "Add a private subnet",
+        author: "sample-author",
+      },
+    },
     folder("run-complete", "infra/dns", "succeeded", -6_900),
   ],
   "run-failed": [

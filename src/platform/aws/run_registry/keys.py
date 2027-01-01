@@ -45,6 +45,17 @@ def folder_gate_sk(repo_name: str, folder: str) -> str:
     return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
+def state_mutation_pk(trigger_id: str, repo_name: str, state_location: str) -> str:
+    if not trigger_id or not repo_name or not state_location:
+        raise ValueError("state mutation identity fields are required")
+    identity = "".join(f"{len(part)}:{part}" for part in (trigger_id, repo_name, state_location))
+    return f"state-mutation#{hashlib.sha256(identity.encode('utf-8')).hexdigest()}"
+
+
+def state_mutation_sk() -> str:
+    return "latest"
+
+
 def repo_gsi_pk(trigger_id: str) -> str:
     return f"repo#{trigger_id}"
 

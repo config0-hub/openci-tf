@@ -46,7 +46,8 @@ _LABELED_SECRET_RE = re.compile(
 )
 
 
-def _redact_text(value: str) -> str:
+def redact_text(value: str) -> str:
+    """Redact recognized secrets without bounding, for text with its own length limit."""
     text = _PRIVATE_KEY_RE.sub(_REDACTED, value)
     text = _URI_CREDENTIAL_RE.sub(r"\1***@", text)
 
@@ -89,7 +90,7 @@ def _bound_text(value: str, *, max_chars: int) -> str:
 
 
 def _bounded_key(value: object) -> str:
-    redacted = _redact_text(str(value))
+    redacted = redact_text(str(value))
     return _bound_text(redacted, max_chars=MAX_TERMINAL_EVIDENCE_KEY_CHARS)
 
 
@@ -104,7 +105,7 @@ def _redact_and_bound(value: object, *, depth: int) -> object:
         return value if math.isfinite(value) else _TRUNCATED
     if isinstance(value, str):
         return _bound_text(
-            _redact_text(value), max_chars=MAX_TERMINAL_EVIDENCE_TEXT_CHARS
+            redact_text(value), max_chars=MAX_TERMINAL_EVIDENCE_TEXT_CHARS
         )
     if isinstance(value, Mapping):
         bounded: dict[str, object] = {}
@@ -122,7 +123,7 @@ def _redact_and_bound(value: object, *, depth: int) -> object:
             for item in value[:MAX_TERMINAL_EVIDENCE_ITEMS]
         ]
     return _bound_text(
-        _redact_text(str(value)), max_chars=MAX_TERMINAL_EVIDENCE_TEXT_CHARS
+        redact_text(str(value)), max_chars=MAX_TERMINAL_EVIDENCE_TEXT_CHARS
     )
 
 

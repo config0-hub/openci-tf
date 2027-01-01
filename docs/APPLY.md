@@ -94,6 +94,52 @@ that reviewer's approval. A review can predate the preview. An authorized
 writer can both request and confirm, including through automation.
 Confirmation alone does not establish human review.
 
+## Another pull request applied to the same state
+
+Suppose pull request 12 applied and has not merged. A plan of pull request 13 is
+made from a branch without those changes, so it can remove or revert what 12
+applied. OpenCI TF warns about it in three places:
+
+- the plan, report, drift, or destroy preview comment, and the pipeline preview;
+- the apply or destroy prompt, checked again when the prompt is created;
+- the folder on the console run page, as checked when that run finished.
+
+The warning links the earlier pull request with its title, author, and apply
+date. The author opened the pull request and is not necessarily the person who
+applied. The warning blocks nothing and changes no plan, lock, or approval.
+Its destroy count covers only the folders it lists, so it can be lower than the
+total of a pipeline preview. Recognized secrets in the title are redacted.
+
+For an ordinary plan or apply, review the earlier pull request, merge the changes
+that should stay, update the branch, and plan again. For a destroy, merging or
+updating the branch does not protect those resources. A confirmed destroy can
+remove them even after the earlier pull request is merged. Review the planned
+deletions and do not confirm the destroy if the resources should stay.
+
+Each successful folder apply or destroy replaces one registry row for its state.
+A state is the trigger, repository, and resolved S3 state location, so two
+folders that share a `state_key` warn about each other. There is no warning when
+the latest successful mutation was a destroy or came from the same pull request,
+or when the earlier pull request is merged. If GitHub cannot be read, the warning
+says the merge status could not be checked.
+
+Limits:
+
+- Applies from before this version, or older than the registry retention (90 days
+  by default), are not known. Neither are applies made outside OpenCI TF, or
+  through another repository or trigger that uses the same state.
+- Only the latest successful mutation of a state counts. An apply that failed
+  partway can have changed resources and gives no warning.
+- The branch contents are not compared. A branch that already contains the
+  earlier changes still gets the warning until that pull request merges. After
+  the merge the warning stops, even for a branch that was not updated and for a
+  destroy that can still remove those resources.
+- Merged means that GitHub reports the pull request as merged, into any base
+  branch. Its changes may not be on the default branch.
+- Runs started through the API without a pull request get no warning.
+- A registry read or write failure is logged and can hide a warning. It never
+  fails the run.
+
 ## State machines and roles
 
 | Lane | Outer Step Function | Inner Step Function | Assumed target role |

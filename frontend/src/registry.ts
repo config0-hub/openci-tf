@@ -31,19 +31,24 @@ export function validateRuns(search: Record<string, unknown>): RunsSearch {
   return result;
 }
 
-export function pullRequest(run: RunRecord) {
-  const target = run.notification_target;
-  const number = target?.pr_number;
+export function pullRequestUrl(repoName: string, number: number | undefined) {
   if (
-    target?.type !== "github_pr" ||
     !number ||
     !Number.isSafeInteger(number) ||
     number < 1 ||
-    !/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(run.repo_name) ||
-    /\/\.{1,2}$/.test(run.repo_name)
+    !/^[a-z0-9-]+\/[a-z0-9_.-]+$/i.test(repoName) ||
+    /\/\.{1,2}$/.test(repoName)
   )
     return;
-  return { number, url: `https://github.com/${run.repo_name}/pull/${number}` };
+  return `https://github.com/${repoName}/pull/${number}`;
+}
+
+export function pullRequest(run: RunRecord) {
+  const target = run.notification_target;
+  const number = target?.pr_number;
+  const url = pullRequestUrl(run.repo_name, number);
+  if (target?.type !== "github_pr" || !number || !url) return;
+  return { number, url };
 }
 
 export function finding(run: RunRecord, folder?: FolderRecord) {

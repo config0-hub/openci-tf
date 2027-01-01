@@ -19,9 +19,11 @@ from src.domain.formatters.artifacts import (
     bound_comment,
     closed_pr_rejection_comment,
     command_context_block,
+    plan_destroy_count,
 )
 from src.domain.formatters.command_text import normalized_command_context_line
 from src.domain.formatters.intent import intent_failure_comment, intent_plan_summary, intent_success_comment
+from src.domain.formatters.unmerged_apply import UnmergedApplyFinding, unmerged_apply_warning
 from src.domain.github.comment_object_id import body_is_confirm_intent_comment
 from src.domain.intent.models import (
     IntentGateFailure,
@@ -48,6 +50,7 @@ from src.services.intent.registry import (
     intent_from_dict,
     store_intent_comment_metadata,
 )
+from src.services.unmerged_apply import UnmergedApplyLookup
 
 logger = get_logger(__name__)
 
@@ -423,6 +426,13 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         }
     intent = intent_from_dict(record)
     summaries = []
+    findings = []
+    lookup = UnmergedApplyLookup(
+        trigger_id=trigger_id,
+        repo_name=repo_name,
+        pr_number=pr_number,
+        read_token=lambda: pull_request.github(settings["ssm_openci_tf_github_token"])[0],
+    )
     for pin in intent.folder_pins:
         try:
             output = pinned_plan_output(
@@ -431,8 +441,14 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             )
         except (BotoCoreError, ClientError, RuntimeError):
             output = ""
-        summaries.append(intent_plan_summary(pin, record["state_locations"][pin.folder], output))
-    body = intent_success_comment(intent, plan_summaries=summaries)
+        state_location = record["state_locations"][pin.folder]
+        summaries.append(intent_plan_summary(pin, state_location, output))
+        earlier = lookup.for_state(state_location)
+        if earlier is not None:
+            findings.append(UnmergedApplyFinding(pin.folder, earlier, plan_destroy_count(output)))
+    body = intent_success_comment(
+        intent, plan_summaries=summaries, warning=unmerged_apply_warning(repo_name, findings, action)
+    )
     body = _with_intent_command_context(
         {**webhook, "commit_hash": record["commit_hash"]},
         action,

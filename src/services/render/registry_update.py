@@ -5,10 +5,17 @@
 from __future__ import annotations
 
 import os
+import time
 from typing import Any
 
+from botocore.exceptions import BotoCoreError, ClientError
+
+from src.core.logging import get_logger
 from src.domain.engine.invocation_id import derive_run_id
+from src.domain.formatters.unmerged_apply import UnmergedApply
 from src.platform.aws.run_registry.step_index import registry_step_index_from_state
+
+logger = get_logger(__name__)
 
 
 def _resolve_run_id(event: dict[str, Any]) -> str:
@@ -121,12 +128,36 @@ def _successful_pipeline_checkpoint_metadata(event: dict[str, Any]) -> dict[str,
     }
 
 
+def _save_unmerged_applies(
+    run_id: str, outcomes: list[dict[str, Any]], unmerged: dict[str, UnmergedApply]
+) -> None:
+    """Keep the posted warning for the console, which cannot ask GitHub itself."""
+    from src.platform.aws.run_registry import set_folder_unmerged_apply
+
+    for outcome in outcomes:
+        earlier = unmerged.get(outcome["folder"])
+        if earlier is None:
+            continue
+        try:
+            set_folder_unmerged_apply(
+                run_id=run_id,
+                folder=outcome["folder"],
+                execution_id=str(outcome.get("execution_id") or outcome.get("exec_id")),
+                unmerged_apply=earlier.registry_field(int(time.time())),
+            )
+        except (BotoCoreError, ClientError) as error:
+            logger.warning(
+                "unmerged apply warning not saved: %s", type(error).__name__, extra={"run_id": run_id}
+            )
+
+
 def _update_run_registry(
     event: dict[str, Any],
     outcomes: list[dict[str, Any]],
     action: str,
     *,
     skipped: list[dict[str, Any]] | None = None,
+    unmerged: dict[str, UnmergedApply] | None = None,
 ) -> None:
     if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
         return
@@ -202,6 +233,8 @@ def _update_run_registry(
             else None,
             step_index=registry_step_index_from_state(outcome.get("step_index")),
         )
+    # The console stops polling at the terminal status, so the warnings go first.
+    _save_unmerged_applies(run_id, outcomes, unmerged or {})
     update_run_status(
         run_id,
         terminal,

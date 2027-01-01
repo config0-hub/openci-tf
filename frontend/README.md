@@ -108,6 +108,10 @@ A replacement counts as one add and one destroy. `resource_changes` lists what
 a drift check would change. An absent list means unavailable, an empty one
 means none. The console never reads the plan file for either.
 
+When another, unmerged pull request last applied to a folder's state, the run
+page shows the `unmerged_apply` snapshot stored with that folder. The console
+never asks GitHub, so it does not follow a later merge.
+
 Execution and drift findings are separate. Only a successful drift execution
 and an explicit boolean from the applicable run or folder establish its result.
 When one folder fails or is locked, the run has no overall result, but each

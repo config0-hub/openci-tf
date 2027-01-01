@@ -36,6 +36,16 @@ class PullRequestState:
     merged: bool | None
 
 
+@dataclass(frozen=True)
+class PullRequestSummary:
+    """Display details of a pull request. Title and author are untrusted text."""
+
+    title: str | None
+    author: str | None
+    state: str | None
+    merged: bool | None
+
+
 def retrying_session() -> requests.Session:
     """Retry a transient 5xx or connection error with backoff: one GitHub 502 is not a failed run."""
     session = requests.Session()
@@ -85,6 +95,22 @@ def create_webhook(repo: str, url: str, secret: str, token: str) -> int:
         "config": {"url": url, "content_type": "json", "secret": secret, "insecure_ssl": "0"},
     })
     return hook["id"]
+
+
+def get_pull_request_summary(repo: str, pr_number: int, token: str) -> PullRequestSummary:
+    """Read one pull request for display. No retry: the caller can go on without it."""
+    session = requests.Session()
+    session.headers.update({"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+    payload = call_github(session, "GET", f"/repos/{repo}/pulls/{pr_number}", "GitHub pull request read")
+    user = payload.get("user")
+    title, state, merged = payload.get("title"), payload.get("state"), payload.get("merged")
+    author = user.get("login") if isinstance(user, dict) else None
+    return PullRequestSummary(
+        title=title if isinstance(title, str) else None,
+        author=author if isinstance(author, str) else None,
+        state=state if isinstance(state, str) else None,
+        merged=merged if isinstance(merged, bool) else None,
+    )
 
 
 class GitHubClient:
