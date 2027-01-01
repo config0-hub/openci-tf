@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -13,6 +14,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 GITHUB_API = "https://api.github.com"
+_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
 class GitHubChangedFilesLimitExceeded(ValueError):
@@ -23,8 +25,14 @@ class GitHubCallError(requests.RequestException):
     """A GitHub call gave no usable answer. The text never holds a header or a request body.
 
     It carries no ``response``: callers read a 403 or 404 response as an unreadable pull
-    request, and this failure says nothing about the pull request.
+    request, and this failure says nothing about the pull request. ``status_code`` is
+    None when GitHub did not answer.
     """
+
+    def __init__(self, message: str, *, status_code: int | None = None, rate_limited: bool = False) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.rate_limited = rate_limited
 
 
 @dataclass(frozen=True)
@@ -46,14 +54,14 @@ class PullRequestSummary:
     merged: bool | None
 
 
-def retrying_session() -> requests.Session:
+def retrying_session(retries: int = 3) -> requests.Session:
     """Retry a transient 5xx or connection error with backoff: one GitHub 502 is not a failed run."""
     session = requests.Session()
     session.mount(
         "https://",
         HTTPAdapter(
             max_retries=Retry(
-                total=3,
+                total=retries,
                 backoff_factor=1,
                 status_forcelist=(500, 502, 503, 504),
                 allowed_methods=frozenset({"GET", "POST", "PATCH", "DELETE"}),
@@ -74,7 +82,13 @@ def call_github(
     except requests.RequestException as error:
         raise GitHubCallError(f"{purpose} failed: {type(error).__name__}") from None
     if response.status_code not in (200, 201):
-        raise GitHubCallError(f"{purpose} failed: HTTP {response.status_code}")
+        raise GitHubCallError(
+            f"{purpose} failed: HTTP {response.status_code}",
+            status_code=response.status_code,
+            rate_limited=response.status_code == 429
+            or (response.status_code == 403
+                and ("retry-after" in response.headers or response.headers.get("x-ratelimit-remaining") == "0")),
+        )
     try:
         payload = response.json()
     except ValueError:
@@ -95,6 +109,30 @@ def create_webhook(repo: str, url: str, secret: str, token: str) -> int:
         "config": {"url": url, "content_type": "json", "secret": secret, "insecure_ssl": "0"},
     })
     return hook["id"]
+
+
+def create_commit_status(
+    repo: str,
+    commit_hash: str,
+    *,
+    state: str,
+    context: str,
+    description: str,
+    target_url: str | None,
+    token: str,
+) -> None:
+    """Set one status on exactly this commit. GitHub shows the last one of each context.
+
+    One retry only: the caller posts many, and a result that is late helps nobody.
+    """
+    if not _COMMIT_SHA.fullmatch(commit_hash):
+        raise ValueError("a commit status needs a full 40-character git SHA")
+    session = retrying_session(retries=1)
+    session.headers.update({"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+    body = {"state": state, "context": context, "description": description}
+    if target_url is not None:
+        body["target_url"] = target_url
+    call_github(session, "POST", f"/repos/{repo}/statuses/{commit_hash}", "GitHub commit status", body)
 
 
 def get_pull_request_summary(repo: str, pr_number: int, token: str) -> PullRequestSummary:

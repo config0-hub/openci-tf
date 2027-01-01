@@ -18,6 +18,7 @@ Select these repository permissions for every registered repository:
 | Contents | Read and write | Pinned cloning and root-content checks; config0 add-on registration also writes a file on a throwaway probe branch. The repository must have initial content/default branch. |
 | Pull requests | Read and write | PR list, metadata, and changed-files reads; config0 add-on registration also creates and closes a throwaway probe PR. |
 | Issues | Read and write | Repository-wide and PR issue-comment list/create/update/delete. |
+| Commit statuses | Read and write (optional) | Shows each plan as passed or failed [next to the merge button](#plan-results-next-to-the-merge-button). Everything else works without it. |
 
 Do **not** select Administration unless GitHub changes the official endpoint
 requirements. Current GitHub REST docs for "Get repository permissions for a
@@ -42,6 +43,65 @@ Relevant GitHub REST permission references:
 - Get repository permissions for a user — Metadata read; no Administration
   permission requested:
   <https://docs.github.com/rest/collaborators/collaborators#get-repository-permissions-for-a-user>
+- Create a commit status - Commit statuses write, optional:
+  <https://docs.github.com/en/rest/commits/statuses#create-a-commit-status>
+
+## Plan results next to the merge button
+
+With the optional **Commit statuses** permission, openci-tf sets one
+[commit status](https://docs.github.com/en/rest/commits/statuses#create-a-commit-status)
+for each planned folder. GitHub shows it in the merge box of the pull request, with the totals
+and a link to the folder's comment when there is one.
+
+| Command | Status name |
+| --- | --- |
+| `tf plan` and automatic plans | `openci-tf/plan: <folder>` |
+| `tf plan --destroy` | `openci-tf/destroy-plan: <folder>` |
+
+Plans of all folders and of a pipeline set the same names. Drift checks, reports, applies and destroys set none.
+
+| State | Meaning |
+| --- | --- |
+| Success | The plan finished, its files were verified, its totals are known and no plan check blocks it. It can still delete or replace resources. The text says how many. |
+| Failure | The plan failed, its AWS credentials expired or a plan check denied it. |
+| Error | There is no proven result. The run stopped, a check gave no result, or the files or totals could not be verified. |
+
+- The status belongs to the exact commit that was planned. A new push starts without one.
+  Planning the same commit again replaces the status of that folder only.
+- openci-tf never sets a pending status, because a run that is stopped by hand could not end it.
+  While a plan runs, the merge box shows the last result of that commit, or nothing.
+- A refused command, a configuration that does not resolve, and a folder that another run holds set no status.
+  The comment says what happened. An earlier status of the same commit stays.
+- A success says that this folder's plan passed. It approves nothing and does not replace
+  [the checks before an apply](APPLY.md), which also need a fresh plan and a run that succeeded as a whole.
+
+### Turn it on
+
+- **PAT:** edit the token in GitHub, set **Commit statuses** to **Read and write**, and save. If an
+  organization must approve the change, wait for that. The stored value stays the same.
+- **GitHub App:** add **Commit statuses: Read and write** to the App, then accept the new permission on
+  the installation. openci-tf requests a separate token for statuses that can do nothing else, so an
+  App without the permission keeps working.
+
+Then comment `tf plan <folder>` and look at the merge box. Registration does not test this permission.
+
+If no status appears, search the `render-pr` Lambda log for `commit status not posted`. The line
+gives the cause and the run ID. After a missing permission, a rate limit or an outage, that run posts
+no more statuses. Its comments and its result are not affected. An older status of the same commit then stays, so
+read the comment and plan again.
+
+### Require it before a merge
+
+A branch protection rule or ruleset can require a status by its exact name, for example
+`openci-tf/plan: infra/network`. openci-tf never changes these rules.
+
+- A required status blocks **every** pull request until that folder is planned on its latest commit.
+  [Automatic plans](GITHUB_WEBHOOK.md#automatic-plans) cover only the folders that changed. Require a folder only if
+  each pull request plans it.
+- Do not require a `destroy-plan` status. Most pull requests never ask for one.
+- Test that statuses appear before you require one. Without the permission, the rule would block every merge.
+- GitHub ignores upper and lower case in status names. Two folders whose paths differ only in case share
+  one status, so do not rely on it for them.
 
 ## Credential boundaries
 
@@ -148,7 +208,8 @@ parameter that would hold the PAT. Each Lambda step that calls GitHub or clones 
 repository signs a JWT that lasts under ten minutes and gets a new
 [installation token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app).
 That token expires after an hour, reaches only the registered repository, and is
-limited to Metadata read, Contents read, Issues write and Pull requests write. The
+limited to Metadata read, Contents read, Issues write and Pull requests write. Plans
+request one more token that can only write [commit statuses](#plan-results-next-to-the-merge-button). The
 private key and the token never enter the Terraform job, its encrypted secrets or
 the run input. Logs and errors do not print them.
 
@@ -161,6 +222,7 @@ the run input. Logs and errors do not print them.
    | Contents | Read | Pinned cloning. |
    | Pull requests | Read and write | PR metadata, changed files, reviews and PR comments. |
    | Issues | Read and write | PR comment list, create, update and delete. |
+   | Commit statuses | Read and write (optional) | Plan results [next to the merge button](#plan-results-next-to-the-merge-button). |
    | Webhooks | Read and write | Only for `just create-webhook`. Leave it out if you create the webhook by hand. |
 
    Clear **Active** under Webhook. openci-tf uses a
