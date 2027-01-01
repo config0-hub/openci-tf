@@ -98,6 +98,7 @@ from src.services.render.comments import (
     _delete_transient_status_comment,
     _legacy_suffix_for_managed_comment,
     _managed_comment_marker as _comments_managed_comment_marker,
+    _folders_answered_since,
     _retire_answered_skip_notices,
     _run_list_key,
     _skip_notice_key,
@@ -1499,7 +1500,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             _with_command_context(event, body, run_id=run_id, comments_removed=True, include_account=False)
         )
     elif pipeline_mutation and config_stop:
-        # No step ran, so the pipeline comment, its stored results and the preview stay as they are.
+        # No step ran, so the stored results of the pipeline and the preview stay as they are.
         _post_run_failure(
             client,
             event,
@@ -1610,11 +1611,17 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             "all",
             report_all=_summary_uses_report_all(action),
         )
+    answered = [str(item["folder"]) for item in outcomes if not is_config_failure(item) and item.get("status") != "in_progress"]
     if skipped_run:
+        busy_folders = [str(item["folder"]) for item in render_items if item.get("status") == "in_progress"]
+        answered += _folders_answered_since(
+            client, repo, pr, action, {folder: _folder_comment_key(action, folder) for folder in busy_folders},
+            commit_hash, run_id=run_id,
+            command_comment_id=webhook.get("comment_id") if type(webhook.get("comment_id")) is int else None,
+        )
         _delete_generated_comment(client, repo, pr, action, _run_list_key(run_id))
-    finished = [str(item["folder"]) for item in outcomes if not is_config_failure(item) and item.get("status") != "in_progress"]
-    if finished and action not in MUTATION_ACTIONS:
-        _retire_answered_skip_notices(client, repo, pr, action, finished, commit_hash)
+    if answered and action not in MUTATION_ACTIONS:
+        _retire_answered_skip_notices(client, repo, pr, action, answered, commit_hash)
     if action in MUTATION_ACTIONS:
         # A run that started before an upgrade can have progress comments in the older layout.
         _delete_pending_comments(client, repo, pr, run_id)

@@ -8,18 +8,21 @@ import re
 from functools import partial
 from typing import Any, Callable
 
+import requests
+
 from src.domain.formatters.artifacts import (
     PENDING_MARK,
-    RUN_DETAILS_OPEN,
+    answer_skipped_folders,
     bound_comment,
     command_commit,
     metadata_section,
+    only_answered_skips,
     prominent_command_header,
     run_details,
     split_run_details,
     status_comment_marker_prefix,
 )
-from src.domain.formatters.outcome_text import actors_line
+from src.domain.formatters.outcome_text import actors_line, inline_code
 from src.domain.github.comment_object_id import (
     body_has_legacy_opaque_tag,
     body_has_status_comment_marker_prefix,
@@ -353,41 +356,90 @@ def _delete_skip_notices(client: GitHubClient, repo: str, pr: int, action: str, 
         delete_acknowledged_command_comment(client, repo, comment_id)
 
 
-_ENTRY = re.compile(r"^- (?P<icon>\S+) \[?`(?P<folder>[^`]+)`", re.MULTILINE)
+def _folders_answered_since(
+    client: GitHubClient,
+    repo: str,
+    pr: int,
+    action: str,
+    folders: dict[str, str],
+    commit_hash: str,
+    *,
+    run_id: str,
+    command_comment_id: int | None,
+) -> list[str]:
+    """Return the skipped folders whose result another run posted while this run was going.
 
+    ``folders`` maps each folder to the key of its comment. Only a finished result of the same action and
+    commit counts, and only one that is newer than the command of this run, or than its progress list when
+    it has no command. GitHub numbers comments in the order they are posted. Without either, nothing counts.
+    """
+    if not callable(getattr(client, "token_login", None)):
+        return []
+    commit = command_commit(commit_hash)
+    progress = _managed_comment_marker(repo, pr, action, _run_list_key(run_id))
+    whole_run = _managed_comment_marker(repo, pr, action, "all")
+    results = {folder: _managed_comment_marker(repo, pr, action, key) for folder, key in folders.items()}
 
-def _only_says_skipped(body: str, commit_hash: str, folders: list[str]) -> bool:
-    """Say whether a list holds nothing but skips of these folders on this commit."""
-    entries = _ENTRY.findall(body)
-    return (
-        bool(entries)
-        and len(entries) == len(re.findall(r"^- ", body.split(RUN_DETAILS_OPEN, 1)[0], re.MULTILINE))
-        and all(icon == "⏭️" and folder in folders for icon, folder in entries)
-        and "[!" not in body
-        and command_commit(commit_hash) in body
-    )
+    def is_result(body: str) -> bool:
+        return commit in body and not body.lstrip().startswith((PENDING_MARK, f"## {PENDING_MARK}"))
+
+    def answers(folder: str, body: str) -> bool:
+        if _has_marker(results[folder], body):
+            return True
+        # The preview of a pipeline is one comment for all its folders, with a line for each.
+        line = rf"^- Step \d+/\d+ · \S+ {re.escape(inline_code(folder))}: (?!no result recorded$)"
+        return _has_marker(whole_run, body) and re.search(line, body, re.MULTILINE) is not None
+
+    rules = [
+        (marker, lambda body, marker=marker: _has_marker(marker, body))
+        for marker in (progress, whole_run, *results.values())
+    ]
+    found = find_bot_comments(client, repo, pr, *rules)
+    started = command_comment_id or next((item["id"] for item in found if _has_marker(progress, item["body"])), None)
+    if started is None:
+        return []
+    newer = [item["body"] for item in found if item["id"] > started and is_result(item["body"])]
+    return [folder for folder in folders if any(answers(folder, body) for body in newer)]
 
 
 def _retire_answered_skip_notices(
     client: GitHubClient, repo: str, pr: int, action: str, folders: list[str], commit_hash: str
 ) -> None:
-    """Delete the notices that these folders were skipped, now that this run posted their results.
+    """Remove what runs said about skipping these folders, now that the results of the folders are posted.
 
-    Another run wrote the notices while this run held the folders. A notice about another commit stays,
-    because that commit has no result yet. The shared list stays as long as it says anything else.
+    The run that posts a result calls this, and so does a run that skipped the folder and ends later. Each
+    posts first and looks after that, so one of the two always sees the other. A notice about another
+    commit stays, because that commit has no result yet. A list that says more than the skips stays too.
     """
     notices = [_managed_comment_marker(repo, pr, action, _skip_notice_key(folder)) for folder in folders]
     shared = _managed_comment_marker(repo, pr, action, SKIPPED_LIST)
     commit = command_commit(commit_hash)
 
     def is_answered(marker: str, body: str) -> bool:
-        if not _has_marker(marker, body):
-            return False
-        return _only_says_skipped(body, commit_hash, folders) if marker == shared else commit in body
+        return commit in body and _has_marker(marker, body)
 
+    if not callable(getattr(client, "token_login", None)):
+        return
     rules = [(marker, partial(is_answered, marker)) for marker in (*notices, shared)]
-    for comment_id in _bot_authored_comment_ids(client, repo, pr, *rules):
-        delete_acknowledged_command_comment(client, repo, comment_id)
+    for comment in find_bot_comments(client, repo, pr, *rules):
+        body = comment["body"]
+        if _has_marker(shared, body):
+            settled = answer_skipped_folders(body, folders)
+            if settled == body:
+                continue
+            if not only_answered_skips(settled):
+                _update_if_there(client, repo, comment["id"], settled)
+                continue
+        delete_acknowledged_command_comment(client, repo, comment["id"])
+
+
+def _update_if_there(client: GitHubClient, repo: str, comment_id: int, body: str) -> None:
+    """Edit a comment that another run may delete at the same time."""
+    try:
+        client.update_comment(repo, comment_id, body)
+    except requests.HTTPError as error:
+        if error.response is None or error.response.status_code != 404:
+            raise
 
 
 def _has_marker(marker: str, body: str) -> bool:
