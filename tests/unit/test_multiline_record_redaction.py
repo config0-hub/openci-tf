@@ -10,7 +10,8 @@ import pytest
 
 from src.core.terminal_evidence import redact_output_text
 from src.domain.engine.plan_details import redact_plan_text
-from src.domain.formatters.artifacts import checkpoint_plan, stored_checkpoint_row
+from src.domain.formatters.artifacts import _plan_block, checkpoint_plan, stored_checkpoint_row
+from src.services.api.handler import _plan_view
 
 _PLANS = Path(__file__).parents[1] / "fixtures" / "plan_text"
 # {s} is the password and {p} is the port. Both change from the old to the new side of the plan.
@@ -117,6 +118,93 @@ def test_a_bracket_on_one_side_of_a_change_does_not_end_the_record_of_the_other_
 ])
 def test_a_record_that_no_rule_reads_stays_hidden_with_the_one_before_it(text):
     assert "739215" not in redact_output_text(text) and "739215" not in redact_plan_text(text)
+
+
+# A line break inside a note is text. One between two fields ends a line of the record.
+_NOTES = ["Default value: 5\nRotate monthly", "Rotate monthly\nDefault value: 5", "Default value: 5\n# Rotate monthly", "a\r\nb value = 3",
+          "Rotate\nvalue: 5", "set value: 1\tnow", "Warning:\nrotate", "x\n  # value: 1", "}, {\n", "- name: x\n  value: 7", "C:\\new\\temp"]
+_LAYOUTS = {
+    "one line": "[{%s,%s,%s},{%s}]",
+    "lines": "[\n  {\n    %s,\n    %s,\n    %s\n  },\n  {\n    %s\n  }\n]",
+    "carriage returns": "[{%s,\r\n  %s,\r\n  %s},{\r\n  %s}]",
+    "tabs": "[\n\t{\n\t\t%s,\n\t\t%s,\n\t\t%s\n\t},\n\t{\n\t\t%s\n\t}\n]",
+}
+
+
+def _json_record(layout, colon, order, note, secret, port):
+    fields = {"n": ("name", "DB_PASS"), "d": ("description", note), "v": ("value", secret)}
+    written = [f"{json.dumps(name)}{colon}{json.dumps(value)}" for name, value in map(fields.get, order)]
+    text = _LAYOUTS[layout] % (*written, f'"name"{colon}"PORT","value"{colon}{json.dumps(port)}')
+    assert json.loads(text)[0]["value"] == secret
+    return text
+
+
+def _shown_plans(attribute):
+    """Return what the console, its list of changes, the pull request and the stored run show of a plan."""
+    before, after = (_PLANS / "terraform-mixed.txt").read_text().split("      ~ input  = <<-EOT\n", 1)
+    plan = f"{before}{attribute}\n{after.split('        EOT\n', 1)[1]}"
+    view, stored = json.loads(_plan_view(plan, 1, "synthetic")["body"]), checkpoint_plan(plan)
+    assert view["changes"]
+    texts = (view["text"], _plan_block(plan, title="Plan", full_plan=""), str(stored), str(stored_checkpoint_row(stored)))
+    return texts, str(view["changes"])
+
+
+@pytest.mark.parametrize("kind", [int, str])
+@pytest.mark.parametrize("order", ["ndv", "vdn", "nvd", "dvn"])
+@pytest.mark.parametrize("note", _NOTES)
+@pytest.mark.parametrize("colon", [":", ": ", ":\n\t", "\t:\r\n\t"])
+@pytest.mark.parametrize("layout", _LAYOUTS)
+def test_a_note_with_a_line_break_does_not_end_its_json_record(layout, colon, note, order, kind):
+    text = _json_record(layout, colon, order, note, kind(739216), 8081)
+    for shown in (text, json.dumps(text), json.dumps(json.dumps(text)), json.dumps({"env": text})):
+        shown = redact_output_text(shown)
+        assert "73921" not in shown and "8081" in shown
+    shown = json.loads(redact_output_text(json.dumps(text)))
+    assert shown.count("\n") == text.count("\n")
+    if layout == "one line":
+        records = json.loads(shown)
+        assert [record["value"] for record in records] == ["***", 8081] and records[0]["name"] == "DB_PASS"
+
+
+@pytest.mark.parametrize("kind", [int, str])
+@pytest.mark.parametrize("order", ["ndv", "vdn"])
+@pytest.mark.parametrize("colon", [":", ":\n\t"])
+@pytest.mark.parametrize("note", _NOTES[:6])
+def test_every_view_of_a_plan_hides_the_old_and_the_new_password_beside_a_note(note, colon, order, kind):
+    old, new = (
+        json.dumps(_json_record("one line", colon, order, note, kind(secret), port)) for secret, port in ((739215, 8080), (739216, 8081))
+    )
+    for attribute in (
+        f"      ~ input  = {old} -> {new}",
+        f"      ~ input  = jsonencode(\n          ~ {{\n              ~ env = {old} -> {new}\n            }}\n        )",
+    ):
+        texts, changes = _shown_plans(attribute)
+        assert "73921" not in changes
+        for shown in texts:
+            assert "73921" not in shown and "8080" in shown and "8081" in shown
+
+
+@pytest.mark.parametrize("text", [
+    "- name:\n    DB_PASS\n  value: 739215\n- name: PORT\n  value: 8081", "- name: DB_PASS\n  value:\n    739215\n- name: PORT\n  value: 8081",
+])
+def test_yaml_with_carriage_returns_or_inside_a_json_string_hides_the_password(text):
+    windows = text.replace("\n", "\r\n")
+    for shown in (windows, json.dumps(json.dumps({"env": text})), json.dumps(json.dumps({"env": windows}))):
+        shown = redact_output_text(shown)
+        assert "739215" not in shown and "8081" in shown
+    assert redact_output_text(windows).count("\r\n") == windows.count("\r\n")
+
+
+def test_a_note_in_a_string_over_two_lines_does_not_keep_the_password():
+    text = '[{"name":"DB_PASS","note":"set value: 1\n   # word","value":"739215"}]'
+    assert "739215" not in redact_output_text(f"env = {json.dumps(text)}")
+
+
+@pytest.mark.parametrize("piece", ['\\"', '\\"a\\\\n', '\\n\\"value\\":\\n\\t', '{\\"name\\": \\"DB_PASS\\",\\n\\"value\\": \\"x\\\\ny\\"},', '\\"\\\\\\"\\\\\\\\n'])
+def test_many_strings_inside_a_string_take_linear_time(piece):
+    started = time.process_time()
+    redact_output_text(f'env = "{piece * (100_000 // len(piece))}"')
+    assert time.process_time() - started < 10
 
 
 @pytest.mark.parametrize("piece", ["},{", "[{", '[{"name":\n', '"value":\n', '{"name": "DB_PASS",\n"value": 1},', "['x\n", '["x\n', ': "\\\n',

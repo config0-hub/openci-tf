@@ -209,6 +209,8 @@ _STRING_RES: Final = tuple(
         *(rf"(?<!\\)\\{{{depth}}}\"(?:[^\"\\\n]|(?!\\{{{depth}}}\")\\+[^\\\n])*\\{{{depth}}}\"" for depth in (1, 3)),
     )
 )
+# The strings with one kind of quote.
+_STRINGS_BY_QUOTE: Final = dict(zip(('"', "'", '\\"', '\\\\\\"'), _STRING_RES[1:], strict=True))
 _BLANK_LINES_RE = re.compile(r"(?:[ \t\r]*\n)+")
 _YAML_ITEM_RE = re.compile(r"- (?:\\*[\"'])?\Z")
 # A failure message joins its lines, so only a value that is already hidden still keeps two records apart.
@@ -331,6 +333,14 @@ _MESSAGE_RE = re.compile(r"(?:│ )?(?:Error: |  on \S.* line \d{1,7}(?:, in .+)
 # One string with line breaks written as \n.
 _ESCAPED_LINES_RE = re.compile(r"(?<!\\)\"((?:[^\"\\\n]|\\.)*)(\"|\\?$)", re.MULTILINE)
 _ESCAPED_BREAK_RE = re.compile(r"(?<!\\)((?:\\+r)?\\+n)")
+# Each string inside another one doubles the backslashes. For the backslashes of a line break or a tab in one string:
+# how that string writes them, and the strings inside it. The next number of backslashes belongs to those.
+_ESCAPED_SPACE_RES: Final = {depth: re.compile(rf"(?<!\\)\\{{{depth}}}([nrt])") for depth in (1, 2, 4)}
+_INNER_STRING_RES: Final = {
+    depth: re.compile(
+        rf"(?<!\\)(?P<quote>\\{{{2 * depth - 1}}}\")(?P<text>(?:[^\"\\\n]|(?!(?P=quote))\\++[^\\\n])*+)(?P=quote)"
+    ) for depth in (1, 2)
+}
 # The line of a plan that opens a string of several lines. Its text ends where the name of the attribute starts.
 _PLAN_HEREDOC_RE = re.compile(
     r"(?P<lead> *(?:(?:-/\+|\+/-|<=|[-+~]) +)?)(?:[^ ].*)?<<[-~]?EOT(?: +# (?:forces replacement|whitespace changes))?\r?"
@@ -505,12 +515,41 @@ def _is_element(match: re.Match[str]) -> bool:
 
 
 def _hide_escaped_blocks(match: re.Match[str]) -> str:
-    parts = _ESCAPED_BREAK_RE.split(match[1])
-    if len(parts) == 1:
-        return match[0]
-    # Every line keeps its place, so each one gets back the line break it was written with.
-    parts[::2] = _redact_record_values(_redact_yaml_records(_redact_blocks("\n".join(parts[::2])))).split("\n")
-    return f'"{"".join(parts)}{match[2]}'
+    return f'"{_redact_string(match[1])}{match[2]}'
+
+
+def _redact_string(text: str, depth: int = 1) -> str:
+    """Hide the secrets in the text of one string, where line breaks and tabs are written as \\n and \\t.
+
+    A string inside this one is a text of its own. So a line break in a note does not end a line of its record.
+    """
+    inner = _INNER_STRING_RES.get(depth)
+    if inner:
+        text = inner.sub(lambda match: f"{match['quote']}{_redact_string(match['text'], 2 * depth)}{match['quote']}", text)
+    parts = _split_lines_of_string(text, depth)
+    if len(parts) > 1:
+        # Every line keeps its place, so each one gets back the line break it was written with.
+        parts[::2] = _redact_yaml_records(_redact_blocks("\n".join(parts[::2]))).split("\n")
+        text = "".join(parts)
+    # YAML is never indented with tabs, so a tab is a space that says nothing about the place of a field.
+    spaced = _ESCAPED_SPACE_RES[depth].sub(lambda match: " " * depth + {"n": "\n", "r": " ", "t": "\v"}[match[1]], text)
+    return text if spaced == text else _redact_record_values(text, spaced)
+
+
+def _split_lines_of_string(text: str, depth: int) -> list[str]:
+    """Return the lines of this string, and between them the line breaks as they are written."""
+    inner = _INNER_STRING_RES.get(depth)
+    strings = [match.span() for match in inner.finditer(text)] if inner else []
+    parts, copied, at = [], 0, 0
+    for line_break in _ESCAPED_BREAK_RE.finditer(text):
+        while at < len(strings) and strings[at][1] <= line_break.start():
+            at += 1
+        is_inside = at < len(strings) and strings[at][0] < line_break.start()
+        # More backslashes than this string writes: the line break belongs to the string inside it.
+        if not is_inside or not line_break[0].endswith("\\" * (depth + 1) + "n"):
+            parts += [text[copied:line_break.start()], line_break[0]]
+            copied = line_break.end()
+    return [*parts, text[copied:]]
 
 
 @dataclass(frozen=True)
@@ -943,7 +982,9 @@ class _YamlRecord:
 
 def _redact_yaml_records(text: str) -> str:
     """Hide the value beside "name: DB_PASS" in YAML, where neither needs quotes."""
-    lines = text.split("\n")
+    # A carriage return before the line break is no part of a name or a value.
+    ends = ["\r" if line.endswith("\r") else "" for line in text.split("\n")]
+    lines = [line.removesuffix("\r") for line in text.split("\n")]
     leads = []
     for line in lines:
         lead = _YAML_LEAD_RE.match(line)
@@ -953,7 +994,7 @@ def _redact_yaml_records(text: str) -> str:
     if len({len(lead["gutter"]) for lead in leads if lead["gutter"]}) > 1:
         # Line numbers that are not aligned move the code by one column from 9 to 10.
         _hide_yaml_values(lines, leads, [lead.end() - len(lead["gutter"] or "") for lead in leads])
-    return "\n".join(lines)
+    return "\n".join(line + end for line, end in zip(lines, ends, strict=True))
 
 
 def _hide_yaml_values(lines: list[str], leads: list[re.Match[str]], columns: list[int]) -> None:
@@ -1066,7 +1107,8 @@ def _hide_yaml_values(lines: list[str], leads: list[re.Match[str]], columns: lis
             value = value.removesuffix(comma)
             if _bare(value) not in (*_HARMLESS_LITERALS, "~") and not _YAML_BLOCK_RE.fullmatch(value):
                 quote = re.match(r"\\*[\"']", value)
-                mark = quote[0] if quote else '"' if comma or (rest and is_json) else ""
+                # Inside a string the quotes of the keys have backslashes, and so have these.
+                mark = quote[0] if quote else f'{is_json[0][:-1]}"' if is_json and (comma or rest) else ""
                 lines[index] = f"{lines[index][:start]}{mark}{_REDACTED}{mark}{comma}{rest}"
         # Only a numbered record has line numbers. Elsewhere a number is part of the value.
         numbered = all(leads[index]["gutter"] for index, _ in record.values)
@@ -1193,6 +1235,8 @@ class _YamlLayout:
             return bool(old.source and new.source)
         for place in range(first + 1, last + 1):
             near = self._keys[place]
+            if near.source != old.source:
+                continue  # a line of a string between the two fields
             if near.items and (near.items.opened > first or near.items.marked <= last):
                 continue
             if near.ends_before(old.line) and near.ends_before(new.line):
@@ -1318,21 +1362,32 @@ def _without_comments(text: str, *, mark_strings: bool = False) -> str:
     return _STRING_OR_COMMENT_RE.sub(blank, text) if mark_strings or "#" in text or "\n" in text else text
 
 
-def _redact_record_values(text: str) -> str:
-    if not any(names_a_secret(_bare(literal[0])) for reading in {text, _without_comments(text)}
+def _redact_record_values(text: str, spaced: str | None = None) -> str:
+    """Hide the values with a secret name beside them.
+
+    The spaced text has the same places, with spaces and line breaks where the text has \\t and \\n. Both are read.
+    """
+    written = {text, text if spaced is None else spaced}
+    readings = written | {_without_comments(reading) for reading in written}
+    if not any(names_a_secret(_bare(literal[0])) for reading in readings
                for match in _RECORD_FIELD_RE.finditer(reading)
                if match[1].lower() != "value" for literal in _literals_at(text, _value_start(reading, match))):
         return text
-    layout = _YamlLayout(text)
+    layout = _YamlLayout(text if spaced is None else spaced)
     # A note such as "Default value: 3" looks like a field. So the text is read with and without its strings and comments.
-    readings = {text, _without_comments(text)}
     readings |= {_without_strings(reading, strings) for reading in readings for strings in _STRING_RES}
     hidden = sorted({place for reading in readings for place in _secret_values(text, reading, layout)})
+    # Words in a note are text of that string. Quotes of their own would end it for every rule after this one.
+    notes = {
+        mark: [_without_strings(reading, _STRINGS_BY_QUOTE[mark]) for reading in written]
+        for mark in {mark for _, _, mark in hidden} & _STRINGS_BY_QUOTE.keys()
+    }
     parts, copied = [], 0
     for start, end, mark in hidden:
         # A value inside a value that is already hidden is gone.
         if start >= copied:
-            parts += [text[copied:start], _hide_literal(text[start:end], mark)]
+            is_in_note = any(reading[start] == " " for reading in notes.get(mark, ()))
+            parts += [text[copied:start], _hide_literal(text[start:end], "" if is_in_note else mark)]
             copied = end
     return "".join([*parts, text[copied:]])
 
