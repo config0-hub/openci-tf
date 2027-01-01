@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from src.domain.formatters.commit_status import stopped_commit_status
 from src.platform.aws import run_registry
 from src.services.render import handler as render
 from tests.helpers.asl_reachability import render_read_outer_definition
@@ -95,6 +96,37 @@ def test_a_pipeline_preview_reports_each_folder_without_a_comment_of_its_own(
 
     assert _states(github) == {f"{context}: infra/a": "success", f"{context}: infra/b": "failure"}
     assert not any("target_url" in status for status in github.statuses)
+
+
+@pytest.mark.parametrize("start", ["automatic", "tf plan pipeline main", "tf plan --destroy pipeline main"])
+def test_a_folder_named_like_the_status_of_another_one_cannot_hide_its_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, github: FakeGitHubApp, definition: dict[str, Any], start: str
+) -> None:
+    action = "plan_destroy" if "--destroy" in start else "plan"
+    failed = "infra/A"
+    found = stopped_commit_status(failed, action=action)
+    assert found is not None
+    similar = [found.context.partition(": ")[2].lower(), "infra/a [0a7cde5b]"]
+    flow = PullRequestFlow(monkeypatch, tmp_path, github, github.credential, [failed, *similar])
+    flow.read_run.failed_plans = {failed}
+    monkeypatch.setattr(render, "_verified_manifest", lambda *_, **__: {"artifacts": []})
+    monkeypatch.setattr(render, "_unexpired_checksums", lambda *_: {})
+    if start == "automatic":
+        flow.settings_row["auto_plan"] = True
+        github.changed_files = [{"filename": f"{folder}/main.tf", "status": "modified"} for folder in (failed, *similar)]
+        flow.read_run.changed_files = github.changed_files
+        flow.pull_request("opened")
+    else:
+        pipeline = flow.read_run.clone / ".openci_tf" / "pipelines" / "main.yaml"
+        pipeline.parent.mkdir(parents=True)
+        steps = "".join(f'  - folder: "{folder}"\n' for folder in (failed, *similar))
+        pipeline.write_text(f"steps:\n{steps}", encoding="utf-8")
+        assert flow.comment(start)[0] == 200
+    flow.run_execution(definition)
+
+    shown = {status["context"].lower(): status["state"] for status in github.statuses}
+    assert len(shown) == 3 and shown[found.context.lower()] == "failure"
+    assert sorted(shown.values()) == ["failure", "success", "success"]
 
 
 @pytest.mark.parametrize("start", ["list", "pipeline", "automatic"])

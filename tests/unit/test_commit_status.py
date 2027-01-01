@@ -11,7 +11,7 @@ import pytest
 import requests
 from botocore.exceptions import ClientError
 
-from src.core.registry_schema import MAX_FOLDER_PATH_UTF8_BYTES
+from src.core.registry_schema import MAX_FOLDER_PATH_UTF8_BYTES, normalize_folder_path
 from src.domain.formatters.commit_status import (
     MAX_DESCRIPTION_CHARS,
     CommitStatus,
@@ -151,17 +151,54 @@ def test_contexts_are_stable_and_separate() -> None:
     assert contexts == {"openci-tf/plan: infra/a", "openci-tf/plan: infra/b", "openci-tf/destroy-plan: infra/a"}
 
 
-def test_folders_that_differ_only_in_case_never_share_a_status() -> None:
-    names = [_result(folder=folder).context for folder in ("infra/a", "infra/A", "Infra/a")]
-
-    assert names[0] == "openci-tf/plan: infra/a"
-    assert names[1].startswith("openci-tf/plan: infra/A [")
-    assert names[1] == _result(MIXED, folder="infra/A").context
-    assert len({name.casefold() for name in names}) == 3
+_PREFIXES = {"plan": "openci-tf/plan: ", "plan_destroy": "openci-tf/destroy-plan: "}
 
 
-def test_the_longest_folder_and_file_fit_github() -> None:
-    folder = "F" * MAX_FOLDER_PATH_UTF8_BYTES
+@pytest.mark.parametrize("action", ["plan", "plan_destroy"])
+@pytest.mark.parametrize(
+    "folder", ["infra/a", "infra/data-1_b.c", "infra/my folder", "infra/a [blue]", "infra/[a]", "infra/a+b@c~(d)"]
+)
+def test_an_ordinary_folder_keeps_its_plain_name(action: str, folder: str) -> None:
+    assert _result(action=action, folder=folder).context == f"{_PREFIXES[action]}{folder}"
+
+
+@pytest.mark.parametrize("action", ["plan", "plan_destroy"])
+def test_two_folders_never_share_a_status_name(action: str) -> None:
+    """GitHub compares without regard to case. A folder can be named like the status of another one."""
+
+    def name(folder: str) -> str:
+        return _result(action=action, folder=folder).context.removeprefix(_PREFIXES[action])
+
+    folders = [
+        "infra/a", "infra/A", "Infra/a", "infra/a b", "infra/a  b", "infra/a\u00a0b", "infra/A B", "infra/[A]", "infra/[a]",
+        "infra/\u00e9", "infra/\u00c9", "infra/e", "infra/\u0131", "infra/i", "infra/I", "infra/k", "infra/\u212a",
+        "infra/stra\u00dfe", "infra/strasse", "infra/a\u200b", "infra/a [0a7cde5b]",
+        # These two share the first eight characters of their digest.
+        "iNFra/PRoduCTioN-NEtwork-europe-west", "infRa/prODUctION-NEtwork-europe-west",
+        "X" * MAX_FOLDER_PATH_UTF8_BYTES, "x" * MAX_FOLDER_PATH_UTF8_BYTES, "\u00e9" * (MAX_FOLDER_PATH_UTF8_BYTES // 2),
+    ]
+    # Folders that are named like the status of a folder above, and like the status of such a folder.
+    for _ in range(2):
+        folders += [found for folder in folders if len((found := name(folder)).encode()) <= MAX_FOLDER_PATH_UTF8_BYTES]
+        folders += [folder.lower() for folder in folders]
+    folders = list(dict.fromkeys(folders))
+
+    names = [name(folder) for folder in folders]
+    for fold in (str.casefold, str.lower, str.upper):
+        assert len({fold(found) for found in names}) == len(folders)
+    assert all(found.startswith(normalize_folder_path(folder)) for found, folder in zip(names, folders, strict=True))
+    assert all(len(_PREFIXES[action] + found) <= 255 and found.isprintable() is folder.isprintable()
+               for found, folder in zip(names, folders, strict=True))
+    assert names == [name(folder) for folder in folders]
+
+
+def test_one_folder_in_two_unicode_forms_has_one_status() -> None:
+    assert _result(folder="infra/e\u0301").context == _result(folder="infra/\u00e9").context
+
+
+@pytest.mark.parametrize("longest", ["F" * MAX_FOLDER_PATH_UTF8_BYTES, "\u00e9" * (MAX_FOLDER_PATH_UTF8_BYTES // 2)])
+def test_the_longest_folder_and_file_fit_github(longest: str) -> None:
+    folder = longest
     details = {"error_count": 3, "file": "g" * MAX_DESCRIPTION_CHARS, "line": 7}
     status = _result(folder=folder, action="plan_destroy", succeeded=False, failure_details=details)
 
@@ -215,6 +252,26 @@ def test_mixed_folders_report_apart_and_never_pending(github: FakeGitHub) -> Non
         "openci-tf/plan: infra/a": "success", "openci-tf/plan: infra/b": "failure", "openci-tf/plan: infra/c": "error",
     }
     assert "target_url" not in github.statuses[-1]
+
+
+@pytest.mark.parametrize("action", ["plan", "plan_destroy"])
+@pytest.mark.parametrize("separate", [False, True], ids=["one-run", "two-runs"])
+@pytest.mark.parametrize("denied_first", [False, True])
+def test_a_pass_never_hides_the_denial_of_a_folder_with_a_similar_name(
+    github: FakeGitHub, action: str, separate: bool, denied_first: bool
+) -> None:
+    denied = "infra/A"
+    names = _result(action=action, folder=denied).context.removeprefix(_PREFIXES[action])
+    passed = ["infra/a", names.lower(), "infra/a [0a7cde5b]"]
+    runs = [_publisher(action=action, run_id=run) for run in (("first", "second") if separate else ("run",))]
+    posts = [lambda: _publish(runs[0], denied, checks=_DENIED)]
+    posts.append(lambda: all([_publish(runs[-1], folder) for folder in passed]))
+
+    assert all(post() for post in (posts if denied_first else reversed(posts)))
+
+    shown = {status["context"].lower(): status["state"] for status in github.statuses}
+    assert len(shown) == 4 and sorted(shown.values()) == ["failure", "success", "success", "success"]
+    assert shown[f"{_PREFIXES[action]}{names}".lower()] == "failure"
 
 
 def test_the_app_posts_with_a_token_for_statuses_only(monkeypatch: pytest.MonkeyPatch) -> None:

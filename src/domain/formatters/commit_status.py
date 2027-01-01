@@ -8,6 +8,7 @@ of an error. They never hold a resource name, a value or the text of an error.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -22,6 +23,12 @@ MAX_DESCRIPTION_CHARS = 140
 # A branch rule names the whole context, so these texts must never change.
 _CONTEXTS = {"plan": "openci-tf/plan", "plan_destroy": "openci-tf/destroy-plan"}
 _NAMES = {"plan": "Plan", "plan_destroy": "Destroy plan"}
+# Lowercase printable ASCII with single spaces. GitHub can read any other path as the same name as another one.
+_PLAIN_PATH = re.compile(r"[!-@\[-~]+(?: [!-@\[-~]+)*")
+# A path that already ends like a code gets one of its own, so no plain name looks like a coded one.
+_CODE_ENDING = re.compile(r" \[[0-9a-f]+\]$")
+# A folder name is easy to vary in case, so a short code could be matched on purpose.
+_CODE_CHARS = 16
 # The folder did not run. Another run can hold it, and then that run reports it.
 _NOT_RUN = frozenset({"in_progress", "skipped", "not_applicable"})
 # The poller writes this text when it stops waiting. The command itself may still run.
@@ -38,12 +45,14 @@ class CommitStatus:
 def _context(action: str, folder: str) -> str:
     """Name the status of one folder. It depends on the folder alone, so every plan replaces the last.
 
-    GitHub ignores case here. Without the suffix a pass of ``infra/a`` could hide a failure of
-    ``infra/A``. A path has at most 192 bytes, so the name always fits GitHub's 255 characters.
+    GitHub ignores case here. Without the code a pass of ``infra/a`` could hide a failure of
+    ``infra/A``. Two names are equal only when the paths are, because a plain name never ends like a
+    code. A path has at most 192 bytes, so the name always fits GitHub's 255 characters.
     """
     path = normalize_folder_path(folder)
-    suffix = "" if path == path.casefold() else f" [{folder_opaque_key(path)[:8]}]"
-    return f"{_CONTEXTS[action]}: {path}{suffix}"
+    plain = _PLAIN_PATH.fullmatch(path) and not _CODE_ENDING.search(path)
+    code = "" if plain else f" [{folder_opaque_key(path)[:_CODE_CHARS]}]"
+    return f"{_CONTEXTS[action]}: {path}{code}"
 
 
 def _status(action: str, folder: object, state: str, words: str) -> CommitStatus:
