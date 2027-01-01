@@ -151,12 +151,21 @@ def test_contexts_are_stable_and_separate() -> None:
     assert contexts == {"openci-tf/plan: infra/a", "openci-tf/plan: infra/b", "openci-tf/destroy-plan: infra/a"}
 
 
+def test_folders_that_differ_only_in_case_never_share_a_status() -> None:
+    names = [_result(folder=folder).context for folder in ("infra/a", "infra/A", "Infra/a")]
+
+    assert names[0] == "openci-tf/plan: infra/a"
+    assert names[1].startswith("openci-tf/plan: infra/A [")
+    assert names[1] == _result(MIXED, folder="infra/A").context
+    assert len({name.casefold() for name in names}) == 3
+
+
 def test_the_longest_folder_and_file_fit_github() -> None:
-    folder = "f" * MAX_FOLDER_PATH_UTF8_BYTES
+    folder = "F" * MAX_FOLDER_PATH_UTF8_BYTES
     details = {"error_count": 3, "file": "g" * MAX_DESCRIPTION_CHARS, "line": 7}
     status = _result(folder=folder, action="plan_destroy", succeeded=False, failure_details=details)
 
-    assert len(status.context) <= 255 and status.context.endswith(folder)
+    assert len(status.context) <= 255 and folder in status.context
     assert status.description == "Destroy plan failed: see the comment"
 
 

@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from src.core.registry_schema import normalize_folder_path
+from src.core.registry_schema import folder_opaque_key, normalize_folder_path
 from src.domain.engine.checks import blocks_mutation
 from src.domain.formatters.outcome_text import plan_facts
 from src.domain.run.outcome import is_config_failure
@@ -35,10 +35,19 @@ class CommitStatus:
     description: str
 
 
+def _context(action: str, folder: str) -> str:
+    """Name the status of one folder. It depends on the folder alone, so every plan replaces the last.
+
+    GitHub ignores case here. Without the suffix a pass of ``infra/a`` could hide a failure of
+    ``infra/A``. A path has at most 192 bytes, so the name always fits GitHub's 255 characters.
+    """
+    path = normalize_folder_path(folder)
+    suffix = "" if path == path.casefold() else f" [{folder_opaque_key(path)[:8]}]"
+    return f"{_CONTEXTS[action]}: {path}{suffix}"
+
+
 def _status(action: str, folder: object, state: str, words: str) -> CommitStatus:
-    # A folder path has at most 192 bytes, so a context always fits GitHub's 255 characters.
-    context = f"{_CONTEXTS[action]}: {normalize_folder_path(str(folder))}"
-    return CommitStatus(state, context, f"{_NAMES[action]} {words}")
+    return CommitStatus(state, _context(action, str(folder)), f"{_NAMES[action]} {words}")
 
 
 def _fits(action: str, words: str) -> bool:

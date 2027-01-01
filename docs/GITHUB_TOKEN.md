@@ -100,8 +100,8 @@ A branch protection rule or ruleset can require a status by its exact name, for 
   each pull request plans it.
 - Do not require a `destroy-plan` status. Most pull requests never ask for one.
 - Test that statuses appear before you require one. Without the permission, the rule would block every merge.
-- GitHub ignores upper and lower case in status names. Two folders whose paths differ only in case share
-  one status, so do not rely on it for them.
+- Copy the exact name from the merge box. GitHub ignores upper and lower case in status names, so a folder
+  path with a capital letter has a short fixed code behind it, as in `openci-tf/plan: infra/Network [1a2b3c4d]`.
 
 ## Credential boundaries
 
