@@ -309,6 +309,17 @@ def test_an_unreadable_credential_does_not_fail_the_run(github: FakeGitHub, capl
     assert "ClientError" in caplog.text and "private path" not in caplog.text
 
 
+@pytest.mark.parametrize("credential", ["{broken", '{"app_id": "private"}'])
+def test_an_unusable_stored_credential_does_not_fail_the_run(
+    monkeypatch: pytest.MonkeyPatch, github: FakeGitHub, caplog: pytest.LogCaptureFixture, credential: str
+) -> None:
+    assert not _publish(_publisher(_stored(monkeypatch, credential)))
+    assert not _publish(_publisher(lambda: ssm.get_commit_status_token("/private/path")))
+
+    assert github.calls == []
+    assert len(caplog.records) == 2 and "private" not in caplog.text and "broken" not in caplog.text
+
+
 @pytest.mark.parametrize("commit_hash", ["", "main", HEAD_SHA[:7]])
 def test_only_a_full_commit_gets_a_status(github: FakeGitHub, commit_hash: str) -> None:
     with pytest.raises(ValueError, match="full 40-character git SHA"):

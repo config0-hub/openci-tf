@@ -16,7 +16,6 @@ from botocore.exceptions import BotoCoreError, ClientError  # type: ignore[impor
 
 from src.core.logging import get_logger
 from src.domain.formatters.commit_status import CommitStatus, folder_commit_status, stopped_commit_status
-from src.platform.github.app_auth import GitHubAppCredentialError
 from src.platform.github.client import GitHubCallError, create_commit_status
 
 logger = get_logger(__name__)
@@ -62,7 +61,8 @@ class CommitStatusPublisher:
         except GitHubCallError as error:
             # The run has just used this credential, so 422 means that the App lacks the permission.
             return self._stop(_reason(error, refused=(403, 404, 422)), error.status_code)
-        except (GitHubAppCredentialError, BotoCoreError, ClientError) as error:
+        except (ValueError, BotoCoreError, ClientError) as error:
+            # A stored path or GitHub App credential that cannot be used raises ValueError.
             return self._stop(type(error).__name__)
         try:
             create_commit_status(
