@@ -29,6 +29,10 @@ _INTENT_CONFIRM_LINE = re.compile(
     r"^To proceed within 10 min: `tf (?P<action>apply|destroy) confirm (?P<token>\S+)`$"
 )
 _TERMINAL_MUTATION_HEADING = re.compile(r"^## (?P<action>Apply|Destroy) (succeeded|failed)\b")
+# The prompt shows its command in a code block to copy. This line names it for the cleanup.
+_INTENT_MARKER = re.compile(r"^openci-tf:intent action:(?P<action>apply|destroy) token:(?P<token>\S+)$")
+_MUTATION_RUN_MARKER = re.compile(r"^openci-tf:mutation-run run:(?P<run_id>\S+) state:(?P<state>progress|result)$")
+_HTML_COMMENT_LINE = re.compile(r"^<!--\s*(?P<text>.*?)\s*-->$")
 _CODE_FENCE_START = re.compile(r"^\s*(?P<fence>`{3,}).*$")
 _STATUS_COMMENT_PREFIX = "#openci-tf:::status_comment\t"
 _MARKER = re.compile(
@@ -38,6 +42,18 @@ _MARKER = re.compile(
     r"(?P<type>plan|drift|report|report-all|apply|destroy):"
     r"(?P<folder>.+?)\s*$"
 )
+
+
+def hidden_line(text: str) -> str:
+    """Return the identity text of a comment as a line that GitHub does not show."""
+    return f"<!-- {text} -->"
+
+
+def _identity_text(line: str) -> str:
+    """Return the text of a hidden identity line. Comments of older releases show the same text."""
+    stripped = line.strip()
+    match = _HTML_COMMENT_LINE.match(stripped)
+    return match["text"] if match else stripped
 
 
 @dataclass(frozen=True)
@@ -93,7 +109,7 @@ def format_comment_object_marker(
 
 
 def parse_comment_object_marker(line: str) -> dict[str, str] | None:
-    match = _MARKER.match(line.strip())
+    match = _MARKER.match(_identity_text(line))
     if match is None:
         return None
     comment_type = match.group("type")
@@ -142,7 +158,7 @@ def _non_empty_lines_outside_code_fences(body: str) -> list[str]:
 
 
 def parse_commands_run_marker(line: str) -> dict[str, str] | None:
-    match = _COMMANDS_RUN_MARKER.match(line.strip())
+    match = _COMMANDS_RUN_MARKER.match(_identity_text(line))
     if match is None:
         return None
     return {"repo_name": match.group("repo"), "pr_number": match.group("pr")}
@@ -161,9 +177,32 @@ def body_has_commands_run_audit_marker(body: str) -> bool:
     return find_commands_run_marker(body) is not None
 
 
+def format_intent_marker(action: str, token: str) -> str:
+    return hidden_line(f"openci-tf:intent action:{action} token:{token}")
+
+
+def format_mutation_run_marker(run_id: str, *, finished: bool) -> str:
+    """Name the one comment of an apply or destroy run, and say whether it holds the result."""
+    return hidden_line(f"{mutation_run_marker_text(run_id)}{'result' if finished else 'progress'}")
+
+
+def mutation_run_marker_text(run_id: str) -> str:
+    return f"openci-tf:mutation-run run:{run_id} state:"
+
+
+def find_mutation_run_marker(body: str) -> dict[str, str] | None:
+    """Return the run and the state of the comment of one apply or destroy run."""
+    trailing = _last_non_empty_line(body)
+    match = _MUTATION_RUN_MARKER.match(_identity_text(trailing)) if trailing else None
+    return match.groupdict() if match else None
+
+
 def find_confirm_intent_marker(body: str) -> dict[str, str] | None:
+    """Return the action and token of a confirmation prompt, in this format or the older visible one."""
     heading_action: str | None = None
     for line in _non_empty_lines_outside_code_fences(body):
+        if hidden := _INTENT_MARKER.match(_identity_text(line)):
+            return {"action": hidden["action"], "token": hidden["token"]}
         heading = _INTENT_HEADING.match(line)
         if heading is not None:
             heading_action = heading.group("action")
@@ -210,7 +249,12 @@ def body_has_trailing_managed_marker(body: str, marker: str) -> bool:
 
 
 def body_has_trailing_hidden_marker(body: str, marker: str) -> bool:
-    return not body_has_commands_run_audit_marker(body) and _last_non_empty_line(body) == marker
+    trailing = _last_non_empty_line(body)
+    return (
+        not body_has_commands_run_audit_marker(body)
+        and trailing is not None
+        and _identity_text(trailing) == _identity_text(marker)
+    )
 
 
 def body_has_legacy_opaque_tag(body: str, tag: str) -> bool:
@@ -222,7 +266,7 @@ def body_has_status_comment_marker_prefix(body: str, marker_prefix: str) -> bool
     return (
         not body_has_commands_run_audit_marker(body)
         and trailing is not None
-        and trailing.startswith(marker_prefix)
+        and _identity_text(trailing).startswith(marker_prefix)
         and marker_prefix.startswith(_STATUS_COMMENT_PREFIX)
     )
 
@@ -245,6 +289,8 @@ def classify_comment_body(body: str) -> CommentBodyClassification | None:
             comment_type=managed["comment_type"],
             folder=managed["folder"],
         )
+    if (run := find_mutation_run_marker(body)) is not None:
+        return CommentBodyClassification("terminal" if run["state"] == "result" else "progress")
     intent = find_confirm_intent_marker(body)
     if intent is not None:
         return CommentBodyClassification("intent", comment_type=intent["action"])

@@ -12,6 +12,7 @@ import pytest
 import requests
 from botocore.exceptions import ClientError
 
+from src.domain.github.comment_object_id import format_intent_marker
 from src.domain.intent.models import FolderPlanPin, IntentRecord
 from src.services.intent import confirm, create
 from src.services.intent.handler import confirm_handler, create_handler
@@ -539,7 +540,8 @@ def test_one_token_read_per_confirm(
         intent_comment_id=4343,
     )
     put_intent(record)
-    github.comments[4343] = github._comment(4343, "openci-bot", "## tf apply")
+    prompt = f"## Confirm this apply\n{format_intent_marker('apply', record.token)}"
+    github.comments[4343] = github._comment(4343, "openci-bot", prompt)
     rules_tokens: list[str] = []
 
     def resolve_rules(_url: str, *, token: str, **_kwargs: Any) -> tuple[None, None]:
@@ -554,8 +556,10 @@ def test_one_token_read_per_confirm(
     assert result["intent_failures"] == ["Pinned plan is no longer valid. Run a fresh plan."]
     assert rules_tokens == ["clone-token"]
     assert clone_tokens == ["clone-token"]
+    # The prompt itself says why, so no second comment and no usable command stay behind.
     [answer] = github.comments.values()
-    assert "Pinned plan is no longer valid" in answer["body"]
+    assert answer["id"] == 4343 and "Pinned plan is no longer valid" in answer["body"]
+    assert record.token not in answer["body"]
     assert aws.token_paths == [_TOKEN_PATH]
     assert len(github.sessions) == 1
 
@@ -611,10 +615,10 @@ def test_github_error_is_reported_as_a_github_error(
     # The command stays refused: its comment is gone, and the audit row says so.
     audit, refusal = github.comments.values()
     assert "not supported" in audit["body"]
-    assert refusal["body"].endswith(
+    assert refusal["body"].startswith(
         "## tf apply refused\n\n"
         "- openci-tf could not read this pull request from GitHub. "
-        "Post the command again to retry."
+        "Post the command again to retry.\n\n**Requested command:** `tf apply confirm <redacted>`"
     )
     for text in ("closed", "merged", "secret-host", "0a1b2c3d"):
         assert text not in refusal["body"]
@@ -641,6 +645,6 @@ def test_closed_pr_keeps_its_message(
     assert rejection["body"] == (
         "openci-tf ignored the command because this pull request is closed or merged. "
         "Commands must be posted on an open pull request.\n\n"
-        "Ignored command ([comment 4242](https://github.com/org/repo/pull/7#issuecomment-4242)): "
+        "Ignored command ([your comment](https://github.com/org/repo/pull/7#issuecomment-4242)): "
         "`tf apply infra/a`"
     )

@@ -559,7 +559,6 @@ def handler(event: dict, _context: object) -> dict:
     result.update(
         _notify_after_acceptance(
             event=event,
-            config=config,
             lane_mode=lane_mode,
             result=result,
         )

@@ -11,6 +11,7 @@ import pytest
 from src.domain.formatters.artifacts import mutation_terminal_comment, summary
 from src.platform.github.client import comment_url
 from src.services.render import handler as render
+from tests.helpers.comment_client import CommentClient
 
 
 def _mutation_terminal_body(
@@ -98,7 +99,9 @@ def test_clean_summary_is_one_line_and_one_disclosure():
     )
 
 
-def _stub_render_mutation_dependencies(monkeypatch):
+def _stub_render_mutation_dependencies(monkeypatch) -> CommentClient:
+    client = CommentClient()
+    monkeypatch.setattr(render, "GitHubClient", lambda _: client)
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
     monkeypatch.setattr(render, "get_github_token", lambda _: "token")
@@ -115,18 +118,11 @@ def _stub_render_mutation_dependencies(monkeypatch):
     monkeypatch.setattr(render, "_delete_transient_status_comment", lambda *_, **__: [])
     monkeypatch.setattr(render, "_delete_pipeline_plan_preview_placeholder", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(render, "_cleanup_terminal_mutation_comments", lambda *_, **__: [])
+    return client
 
 
-def test_render_mutation_terminal_comment_is_markerless(monkeypatch):
-    _stub_render_mutation_dependencies(monkeypatch)
-    comments: list[str] = []
-
-    def capture(_client, _repo, _pr, body, action, folder, **kwargs):
-        if action == "apply":
-            comments.append(body)
-        return 1
-
-    monkeypatch.setattr(render, "_delete_and_repost", capture)
+def test_render_mutation_terminal_comment_names_only_its_own_run(monkeypatch):
+    comments = _stub_render_mutation_dependencies(monkeypatch).posted
 
     render.handler(
         {
@@ -153,7 +149,9 @@ def test_render_mutation_terminal_comment_is_markerless(monkeypatch):
 
     assert len(comments) == 1
     body = comments[0]
-    assert "#openci-tf:::" not in body
+    # No later run finds and replaces this history by folder.
+    assert "#openci-tf:::" not in body and "comment_object_id" not in body
+    assert body.endswith("\n\n<!-- openci-tf:mutation-run run:1787000000000.abc12345 state:result -->")
     assert body.startswith("## Apply succeeded ✅: `terraform/eu-west-1/02-ec2`")
     assert "**Requested command:** `tf apply`" in body
     _assert_plan_in_collapsed_details(body)
@@ -164,27 +162,19 @@ def test_render_mutation_terminal_comment_is_markerless(monkeypatch):
 @pytest.mark.parametrize(
     ("action", "source_label", "source_run_id"),
     [
-        ("apply", "source plan run id", "1787880280961.7e34ddd6"),
-        ("destroy", "source destroy-plan run id", "1787884548233.c7ac9302"),
+        ("apply", "Source plan run ID", "1787880280961.7e34ddd6"),
+        ("destroy", "Source destroy plan run ID", "1787884548233.c7ac9302"),
     ],
 )
 def test_render_mutation_terminal_comment_includes_source_plan_run_id(
     monkeypatch, action, source_label, source_run_id
 ):
-    _stub_render_mutation_dependencies(monkeypatch)
+    comments = _stub_render_mutation_dependencies(monkeypatch).posted
     monkeypatch.setattr(
         render,
         "_verified_manifest",
         lambda *_args, **_kwargs: {"source_plan_run_id": source_run_id},
     )
-    comments: list[str] = []
-
-    def capture(_client, _repo, _pr, body, captured_action, folder, **kwargs):
-        if captured_action == action and folder == "terraform/eu-west-1/02-ec2":
-            comments.append(body)
-        return 1
-
-    monkeypatch.setattr(render, "_delete_and_repost", capture)
 
     render.handler(
         {
@@ -268,16 +258,7 @@ def _pipeline_render_event(
 def _capture_pipeline_terminal_body(
     monkeypatch, *, step_index: int, step_count: int, action: str = "apply"
 ) -> str:
-    _stub_render_mutation_dependencies(monkeypatch)
-    comments: list[str] = []
-
-    def capture(_client, _repo, _pr, body, action, folder, **kwargs):
-        if folder == "all":
-            comments.append(body)
-        return 1
-
-    monkeypatch.setattr(render, "_delete_and_repost", capture)
-    monkeypatch.setattr("src.services.render.handler._upsert_managed_comment", capture)
+    comments = _stub_render_mutation_dependencies(monkeypatch).posted
     render.handler(
         _pipeline_render_event(action=action, step_index=step_index, step_count=step_count),
         None,
@@ -404,7 +385,7 @@ def test_mutation_summary_escapes_markdown_and_omits_account_columns():
 
 
 def _stub_multi_folder_destroy_render(monkeypatch):
-    _stub_render_mutation_dependencies(monkeypatch)
+    client = _stub_render_mutation_dependencies(monkeypatch)
     monkeypatch.setattr(
         render,
         "_verified_manifest",
@@ -423,23 +404,12 @@ def _stub_multi_folder_destroy_render(monkeypatch):
         "_update_run_registry",
         lambda *args, **kwargs: registry_calls.append((args, kwargs)),
     )
-    return cleanup_calls, registry_calls
+    return client, cleanup_calls, registry_calls
 
 
-def test_render_multi_folder_destroy_posts_summary_and_succeeds(monkeypatch):
-    """Reproduce multi-folder destroy: folder comments, summary, cleanup, succeeded."""
-    cleanup_calls, registry_calls = _stub_multi_folder_destroy_render(monkeypatch)
-    posted: dict[str, str] = {}
-    comment_ids = {_FOLDER_A: 201, _FOLDER_B: 202}
-
-    def capture(_client, _repo, _pr, body, action, folder, **kwargs):
-        if folder == "all":
-            posted["summary"] = body
-            return 999
-        posted[f"folder:{folder}"] = body
-        return comment_ids[folder]
-
-    monkeypatch.setattr(render, "_delete_and_repost", capture)
+def test_render_multi_folder_destroy_posts_one_comment_and_succeeds(monkeypatch):
+    """Reproduce multi-folder destroy: one comment with every folder, cleanup, succeeded."""
+    client, cleanup_calls, registry_calls = _stub_multi_folder_destroy_render(monkeypatch)
 
     result = render.handler(
         {
@@ -470,17 +440,15 @@ def test_render_multi_folder_destroy_posts_summary_and_succeeds(monkeypatch):
 
     assert result["execution_failed"] is False
     assert result["rendered"] is True
-    assert f"folder:{_FOLDER_A}" in posted
-    assert f"folder:{_FOLDER_B}" in posted
-    summary_body = posted["summary"]
+    [summary_body] = client.posted
     assert summary_body.startswith("## Destroy of 2 folders: 2 succeeded")
-    assert f"- ✅ [`{_FOLDER_A}`]({comment_url(_REPO, _PR, 201)}): " in summary_body
-    assert f"- ✅ [`{_FOLDER_B}`]({comment_url(_REPO, _PR, 202)}): " in summary_body
-    assert summary_body.rstrip().endswith("</details>")
+    for folder in (_FOLDER_A, _FOLDER_B):
+        assert f"- ✅ `{folder}`: " in summary_body
+        assert f"<summary>✅ <code>{folder}</code></summary>" in summary_body
+        assert f"**Folder `{folder}`**" in summary_body
     assert "deadbee" not in summary_body
     assert "confirm <redacted>" in summary_body
     assert summary_body.count("<summary>Run details and files</summary>") == 1
-    assert "CodeBuild" not in summary_body
     assert cleanup_calls
     assert registry_calls
 

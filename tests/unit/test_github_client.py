@@ -13,10 +13,6 @@ import requests
 from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.response import HTTPResponse
 
-from src.domain.formatters.artifacts import (
-    status_comment_marker,
-    status_comment_marker_prefix,
-)
 from src.domain.formatters.command_audit import (
     append_audit_row,
     format_commands_run_marker,
@@ -38,7 +34,6 @@ from src.platform.github.command_comment_cleanup import (
     delete_stale_confirm_token_comments,
 )
 from src.services.render import comments as render_comments
-from src.services.run_folder import publish_mutation_progress
 from src.services.webhook import handler as webhook
 
 
@@ -197,7 +192,8 @@ _PLAN_MARKER = format_comment_object_marker("org/repo", 7, "plan", "infra/a")
 _LEGACY_SUFFIX = legacy_folder_suffix("infra/a")
 _LEGACY_TAG = f"#{legacy_opaque_tag('org/repo', 7, _LEGACY_SUFFIX)}"
 _HELP_PREFIX = webhook._TRANSIENT_HELP_MARKER_PREFIX
-_STATUS_MARKER = status_comment_marker("run-1", now=1)
+# An older release ended its progress comments with this line.
+_STATUS_MARKER = "#openci-tf:::status_comment\trun-1\t3601"
 
 
 def _delete_managed(client: GitHubClient) -> None:
@@ -277,18 +273,6 @@ def test_comment_with_both_markers_is_deleted_once():
             ],
             [3],
             id="status",
-        ),
-        pytest.param(
-            lambda client: publish_mutation_progress._replace_bot_progress_comment(
-                client, "org/repo", 7, "new progress", status_comment_marker_prefix("run-1")
-            ),
-            [
-                _comment(1, f"quoted\n\n{_STATUS_MARKER}", login="alice"),
-                _comment(2, f"{_STATUS_MARKER}\n\nthe marker is not the last line"),
-                _comment(3, f"in progress\n\n{_STATUS_MARKER}"),
-            ],
-            [2, 3],
-            id="progress-is-a-plain-substring",
         ),
         pytest.param(
             lambda client: delete_stale_confirm_token_comments(

@@ -67,7 +67,8 @@ def _stop(action: str, failed_step: str = "RunFolders", run_id: str = _RUN, **fi
 @pytest.mark.parametrize("action", ["plan", "plan_destroy", "drift", "report", "apply", "destroy"])
 def test_a_stopped_run_leaves_no_pending_comment(github: FakeGitHub, action: str) -> None:
     _start(action)
-    assert len(github.bodies("pat-owner")) == 3
+    # An apply or destroy has one comment for the whole run.
+    assert len(github.bodies("pat-owner")) == (1 if action in {"apply", "destroy"} else 3)
 
     _stop(action)
 
@@ -113,7 +114,7 @@ def test_results_replace_the_pending_comments(github: FakeGitHub) -> None:
     for body, slot in zip(bodies, ("infra/a", "infra/b", "all")):
         assert "**Command:** `tf plan infra/a,infra/b` · **Commit:** `aaaaaaa`\nRequested by alice." in body
         # The next run finds and replaces the comment by its last line.
-        assert body.endswith(f"comment_object_id: {REPO}:::pr-{PR_NUMBER}::plan:{slot}")
+        assert body.endswith(f"<!-- comment_object_id: {REPO}:::pr-{PR_NUMBER}::plan:{slot} -->")
 
 
 def _registry(monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]], run: dict[str, Any] | None = None) -> None:
@@ -483,7 +484,7 @@ def _step_event(action: str, run_id: str, step: int, folder: str, **fields: Any)
 
 
 def _apply_step(step: int, folder: str, action: str = "apply") -> None:
-    render.handler(_step_event(action, _RUN, step, folder, outcomes=[_done(folder)], skipped=[]), None)
+    render.handler(_step_event(action, f"178600000000{step}.abc12345", step, folder, outcomes=[_done(folder)], skipped=[]), None)
 
 
 @pytest.mark.parametrize("action", ["apply", "destroy"])
@@ -496,14 +497,17 @@ def test_a_config_stop_on_a_pipeline_step_changes_no_step_result(
     _apply_step(1, "infra/a", action)
     if redo:
         _apply_step(2, "infra/b", action)
-    before, [listed] = copy.deepcopy(saved), github.bodies("pat-owner")
+    before, listed = copy.deepcopy(saved), github.bodies("pat-owner")
     outcome = {"folder": "config", "status": "infrastructure_error", "error": "configuration resolution failed"}
     result = render.handler(_step_event(action, _OTHER_RUN, 2, "infra/b", outcomes=[outcome], skipped=[]), None)
 
     assert result["execution_failed"] is True
     assert saved == before
     bodies = github.bodies("pat-owner")
-    assert len(bodies) == 2 and bodies[0] == listed
+    # Each finished step keeps its own comment, and the stopped step gets one more.
+    assert len(listed) == (2 if redo else 1)
+    assert bodies[:-1] == listed
+    bodies = [*listed[-1:], bodies[-1]]
     assert bodies[1].startswith(f"## {action.title()} not started ❌: pipeline `core` step 2\n")
     assert reason in bodies[1] and "this run changed nothing" in bodies[1]
     assert f"`tf {action} pipeline core step 2`" in bodies[1]
@@ -533,12 +537,13 @@ def test_a_stopped_step_is_not_hidden_by_earlier_confirmed_results(
     _rows_by_run(monkeypatch, {_OTHER_RUN: [_failed_row(folders[failed_step])]})
     for step in (1,) if failed_step == 2 else (1, 2, 3):
         _apply_step(step, folders[step])
-    before, [listed] = copy.deepcopy(saved), github.bodies("pat-owner")
+    before, finished = copy.deepcopy(saved), github.bodies("pat-owner")
     render.handler(_step_event("apply", _OTHER_RUN, failed_step, folders[failed_step],
                                pipeline_failure={"failed_step": "RunFoldersSequential"}), None)
 
     bodies = github.bodies("pat-owner")
-    assert bodies[0] == listed and saved == before and len(bodies) == 2
+    assert bodies[:-1] == finished and saved == before
+    bodies = [listed := finished[-1], bodies[-1]]
     assert "0 failed" not in listed and "complete" not in listed
     assert f"**{1 if failed_step == 2 else 3} confirmed succeeded**" in listed
     assert "A run that stopped has its own comment and is not counted here." in listed
@@ -641,11 +646,12 @@ def test_a_replan_after_a_stopped_repeat_agrees_with_the_failure_comment(
     monkeypatch.setattr(run_registry, "list_folder_records", lambda _run: [_failed_row("infra/c")])
     render.handler(_step_event(action, _OTHER_RUN, 3, "infra/c",
                                pipeline_failure={"failed_step": "RunFoldersSequential"}), None)
-    listed, failure = github.bodies("pat-owner")
+    *listed, failure = github.bodies("pat-owner")
+    assert len(listed) == 3
     _start(preview, _OTHER_RUN, pipeline_plan_focus=True)
     body = _preview(github, preview)
 
-    assert github.bodies("pat-owner") == [listed, failure, body]
+    assert github.bodies("pat-owner") == [*listed, failure, body]
     assert f"`tf {action} pipeline core step 3`" in failure
     assert body.index("If a newer run of any step stopped") < body.index("to start again at step 1")
 
@@ -667,9 +673,9 @@ def test_a_destroy_preview_keeps_the_pipeline_result_and_replaces_an_older_previ
 
     _apply_step(2, "infra/b", "destroy")
     results = [body for body in github.bodies("pat-owner") if body.startswith("## Pipeline destroy `core`")]
-    assert len(results) == 1 and "**2 confirmed succeeded**" in results[0]
-    # The same comment is updated, and the used preview goes.
-    assert github.bodies("pat-owner")[0] == results[0] and preview not in github.bodies("pat-owner")
+    # The new step has every result so far, the earlier step keeps its comment, and the used preview goes.
+    assert len(results) == 2 and results[0] == listed and "**2 confirmed succeeded**" in results[1]
+    assert preview not in github.bodies("pat-owner")
 
 
 # A configuration that did not resolve is reported as "config", which can also be a real folder
@@ -707,11 +713,11 @@ def test_a_folder_named_config_and_a_config_stop_keep_their_own_comments(github:
 def test_a_config_stop_keeps_the_progress_of_a_folder_named_config(github: FakeGitHub, action: str) -> None:
     _start(action, folders=("config",))
     progress = github.bodies("pat-owner")
-    assert len(progress) == 2
+    assert len(progress) == (1 if action in {"apply", "destroy"} else 2)
     _config_stop(action)
 
     bodies = github.bodies("pat-owner")
-    assert bodies[:2] == progress and len(bodies) == 3 and "sample reason" in bodies[2]
+    assert bodies[:-1] == progress and "sample reason" in bodies[-1]
 
     _finish(action, _RUN, ("config",))
     bodies = github.bodies("pat-owner")

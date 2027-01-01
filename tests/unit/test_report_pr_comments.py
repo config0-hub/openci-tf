@@ -15,7 +15,7 @@ from src.domain.formatters.artifacts import (
     folder_comment,
     summary,
 )
-from src.domain.github.comment_object_id import format_comment_object_marker
+from src.domain.github.comment_object_id import format_comment_object_marker, hidden_line
 from src.platform.github.client import GitHubClient
 from src.services.render import handler as render_handler
 
@@ -620,5 +620,5 @@ def test_report_delete_and_repost_preserves_report_and_report_all_markers():
     )
 
     assert client.deleted == [first_folder_id, first_summary_id]
-    assert client.store[second_folder_id].endswith(folder_marker)
-    assert client.store[second_summary_id].endswith(summary_marker)
+    assert client.store[second_folder_id].endswith(hidden_line(folder_marker))
+    assert client.store[second_summary_id].endswith(hidden_line(summary_marker))

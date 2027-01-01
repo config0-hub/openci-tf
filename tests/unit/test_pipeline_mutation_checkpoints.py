@@ -18,6 +18,7 @@ from src.platform.github.client import GitHubClient
 from src.services.intent.confirm import confirm_intent
 from src.services.intent.create import create_intent
 from src.services.render.handler import _pipeline_mutation_footer
+from tests.helpers.comment_client import CommentClient
 
 
 @pytest.fixture(autouse=True)
@@ -480,10 +481,13 @@ def _pipeline_mutation_render_event(
     }
 
 
-def _stub_pipeline_mutation_render(monkeypatch):
+def _stub_pipeline_mutation_render(monkeypatch) -> CommentClient:
     from types import SimpleNamespace
 
     from src.services.render import handler as render_handler
+
+    client = CommentClient()
+    monkeypatch.setattr(render_handler, "GitHubClient", lambda _: client)
 
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
@@ -512,6 +516,7 @@ def _stub_pipeline_mutation_render(monkeypatch):
         "delete_acknowledged_command_comment",
         lambda *_, **__: [],
     )
+    return client
 
 
 def test_pipeline_mutation_aggregate_handler_counts_add_up_over_checkpoints(monkeypatch):
@@ -615,39 +620,25 @@ def test_large_checkpoint_post_keeps_commands_and_metadata(monkeypatch, action, 
     from src.platform.aws.run_registry import pipeline_aggregate
     from src.services.render import handler as render
 
-    _stub_pipeline_mutation_render(monkeypatch)
+    client = _stub_pipeline_mutation_render(monkeypatch)
     state = {}
-    posted = []
     monkeypatch.setattr(pipeline_aggregate, "get_pipeline_aggregate_state", lambda **kw: state)
     monkeypatch.setattr(pipeline_aggregate, "save_pipeline_aggregate_state", lambda **kw: state.update(kw))
 
-    class Client:
-        def create_comment(self, repo, pr, body):
-            assert not posted
-            posted.append(body)
-            return 9001
-
-        def owns_comment(self, repo, comment_id):
-            return comment_id == 9001
-
-        def update_comment(self, repo, comment_id, body):
-            assert comment_id == 9001
-            posted.append(body)
-
-    monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
     artifacts = {}
     monkeypatch.setattr(render, "list_text_prefix", lambda *args: artifacts)
     for step in range(1, 8):
         event = _pipeline_mutation_render_event(step_index=step, step_count=10, folder=f"infra/f{step}")
-        event["action"] = action
+        event.update(action=action, run_id=f"178700000000{step}.abc12345")
         event["requested_comment_body"] = f"tf {action} pipeline data/primary step {step}"
         event["outcomes"][0]["source_plan_run_id"] = "1786000000000.abc12345"
         lines = last_lines if step == 7 else 300
         artifacts["plan-show.out"] = f'      + instance_type = "{value}"\n' * lines
         render.handler(event, None)
 
-    assert len(posted) == 7
-    body = posted[-1]
+    # Each step is its own run, so the results of the earlier steps stay as they were.
+    assert len(client.posted) == len(client.comments) == 7
+    body = client.posted[-1]
     plan = f"`tf plan{flag} pipeline data/primary`"
     request = f"`tf {action} pipeline data/primary step 8`"
     assert f"**Requested command:** `tf {action} pipeline data/primary step 7`" in body
@@ -660,7 +651,7 @@ def test_large_checkpoint_post_keeps_commands_and_metadata(monkeypatch, action, 
     assert body.index(plan) < body.index(request) < body.index("<summary>Run details and files</summary>")
     assert f"- Run ID: `{event['run_id']}`" in body
     assert "- Source plan run ID: `1786000000000.abc12345`" in body
-    assert body.endswith(f"comment_object_id: org/repo:::pr-22::{action}:all")
+    assert body.endswith(f"<!-- openci-tf:mutation-run run:{event['run_id']} state:result -->")
     assert body.count("<details>") == body.count("</details>")
     assert body.count("```") % 2 == 0
     assert len(body) <= 60_000 and len(body.encode()) <= 65_536
@@ -676,11 +667,6 @@ def test_pipeline_mutation_render_deletes_plan_preview_placeholder(monkeypatch):
         deleted_markers.append(marker)
 
     monkeypatch.setattr(render_handler, "_delete_managed_comment", capture_delete)
-    monkeypatch.setattr(
-        render_handler,
-        "_upsert_managed_comment",
-        lambda *_args, **_kwargs: 9001,
-    )
     monkeypatch.setattr(
         "src.platform.aws.run_registry.pipeline_aggregate.get_pipeline_aggregate_state",
         lambda **_kwargs: None,
@@ -699,37 +685,15 @@ def test_pipeline_mutation_render_deletes_plan_preview_placeholder(monkeypatch):
     assert deleted_markers[0].endswith("::plan:all")
 
 
-def test_pipeline_mutation_aggregate_retry_after_state_save_failure_reuses_marker(
+def test_pipeline_mutation_aggregate_retry_after_state_save_failure_reuses_the_comment(
     monkeypatch,
 ):
     from src.platform.aws.run_registry import RunRegistryError
     from src.services.render import handler as render_handler
-    from src.services.render.comments import _managed_comment_marker
 
-    _stub_pipeline_mutation_render(monkeypatch)
+    client = _stub_pipeline_mutation_render(monkeypatch)
     save_attempts = 0
     aggregate_state: dict[str, object] = {}
-    comments_by_marker: dict[str, int] = {}
-    upsert_calls = 0
-
-    def fake_upsert(_client, repo, pr, _body, action, folder, **kwargs):
-        nonlocal upsert_calls
-        upsert_calls += 1
-        assert kwargs.get("emit_marker") is True
-        marker = _managed_comment_marker(
-            repo, pr, action, folder, report_all=kwargs.get("report_all", False)
-        )
-        existing = kwargs.get("existing_comment_id")
-        if isinstance(existing, int) and existing > 0:
-            comments_by_marker[marker] = existing
-            return existing
-        if marker in comments_by_marker:
-            return comments_by_marker[marker]
-        comment_id = 9001
-        comments_by_marker[marker] = comment_id
-        return comment_id
-
-    monkeypatch.setattr(render_handler, "_upsert_managed_comment", fake_upsert)
     monkeypatch.setattr(render_handler, "_delete_pipeline_plan_preview_placeholder", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         "src.platform.aws.run_registry.pipeline_aggregate.get_pipeline_aggregate_state",
@@ -760,10 +724,9 @@ def test_pipeline_mutation_aggregate_retry_after_state_save_failure_reuses_marke
     event = _pipeline_mutation_render_event(step_index=1, step_count=2)
     with pytest.raises(RunRegistryError):
         render_handler.handler(event, None)
-    assert upsert_calls == 1
-    assert len(comments_by_marker) == 1
+    assert len(client.posted) == 1
 
     render_handler.handler(event, None)
-    assert upsert_calls == 2
-    assert len(comments_by_marker) == 1
+    assert len(client.posted) == 1 and len(client.updated) == 1
+    assert len(client.comments) == 1
     assert save_attempts == 2

@@ -8,12 +8,9 @@ import re
 from functools import partial
 from typing import Any, Callable
 
-import requests
-
 from src.domain.formatters.artifacts import (
     PENDING_MARK,
     bound_comment,
-    ensure_trailing_status_comment_marker,
     metadata_section,
     prominent_command_header,
     run_details,
@@ -29,6 +26,7 @@ from src.domain.github.comment_object_id import (
     find_trailing_comment_object_marker,
     folder_value_for_comment,
     format_comment_object_marker,
+    hidden_line,
     legacy_folder_suffix,
     legacy_opaque_tag,
     legacy_summary_suffix,
@@ -94,10 +92,8 @@ def _command_context_from_event(
         return metadata_section(
             action=action,
             requested_comment_body=requested_comment_body,
-            requested_comment_id=requested_comment_id if isinstance(requested_comment_id, int) else None,
             requested_comment_link=requested_link,
             confirmation_comment_body=confirmation_body,
-            confirmation_comment_id=comment_id if isinstance(comment_id, int) else None,
             confirmation_comment_link=comment_link,
             run_id=resolved_run_id,
             commit_hash=commit_hash if isinstance(commit_hash, str) else None,
@@ -113,7 +109,6 @@ def _command_context_from_event(
         all_flag=all_flag,
         affected_flag=affected_flag,
         comment_body=webhook.get("comment_body") if isinstance(webhook.get("comment_body"), str) else None,
-        comment_id=comment_id if isinstance(comment_id, int) else None,
         comment_link=comment_link,
         run_id=resolved_run_id,
         commit_hash=commit_hash if isinstance(commit_hash, str) else None,
@@ -185,10 +180,7 @@ def _with_command_context(
             _, metadata_lines = split_run_details(metadata)
             metadata = run_details(details, metadata_lines)
     parts = [visible, header, metadata or run_details(details)]
-    composed = "\n\n".join(part for part in parts if part)
-    if run_id and status_comment_marker_prefix(run_id) in composed:
-        composed = ensure_trailing_status_comment_marker(composed, run_id)
-    return composed
+    return "\n\n".join(part for part in parts if part)
 
 
 def _bot_authored_comment_ids(
@@ -208,28 +200,16 @@ _READ_FAILURE = "pipeline-failure"
 _MUTATION_COMMAND_LINE = re.compile(r"^\*\*Requested command:\*\* ", re.MULTILINE)
 
 
-def _failure_suffix(action: str, run_id: str) -> str:
-    """Give each stopped apply or destroy its own comment. Only read failures replace each other."""
-    return f"{_READ_FAILURE}-{run_id}" if action in {"apply", "destroy"} else _READ_FAILURE
-
-
-def _delete_and_repost_unmanaged(
-    client: GitHubClient, repo: str, pr: int, body: str, suffix: str
-) -> int:
-    tag = legacy_opaque_tag(repo, pr, suffix)
+def _delete_and_repost_unmanaged(client: GitHubClient, repo: str, pr: int, body: str) -> int:
+    """Post why a read-only run stopped, in place of what an earlier one posted."""
+    tag = legacy_opaque_tag(repo, pr, _READ_FAILURE)
 
     def is_replaced(old: str) -> bool:
-        kept = suffix == _READ_FAILURE and _MUTATION_COMMAND_LINE.search(old)
-        return body_has_legacy_opaque_tag(old, tag) and not kept
+        return body_has_legacy_opaque_tag(old, tag) and not _MUTATION_COMMAND_LINE.search(old)
 
-    for comment_id in _bot_authored_comment_ids(
-        client,
-        repo,
-        pr,
-        (tag, is_replaced),
-    ):
+    for comment_id in _bot_authored_comment_ids(client, repo, pr, (tag, is_replaced)):
         client.delete_comment(repo, comment_id)
-    return client.create_comment(repo, pr, bound_comment(body, suffix=f"\n\n#{tag}"))
+    return client.create_comment(repo, pr, bound_comment(body, suffix=f"\n\n{hidden_line(f'#{tag}')}"))
 
 
 def _managed_comment_marker(
@@ -310,47 +290,8 @@ def _delete_and_repost(
         ),
         preview=action == "plan_destroy",
     )
-    suffix = f"\n\n{marker}" if emit_marker else ""
+    suffix = f"\n\n{hidden_line(marker)}" if emit_marker else ""
     return client.create_comment(repo, pr, bound_comment(body, suffix=suffix))
-
-
-def _upsert_managed_comment(
-    client: GitHubClient,
-    repo: str,
-    pr: int,
-    body: str,
-    action: str,
-    folder: str,
-    *,
-    report_all: bool = False,
-    existing_comment_id: int | None = None,
-    emit_marker: bool = True,
-) -> int:
-    marker = _managed_comment_marker(repo, pr, action, folder, report_all=report_all)
-    suffix = f"\n\n{marker}" if emit_marker else ""
-    bounded = bound_comment(body, suffix=suffix)
-    # The stored id outlives a change of token, and a comment belongs to who wrote it.
-    if (
-        isinstance(existing_comment_id, int)
-        and existing_comment_id > 0
-        and client.owns_comment(repo, existing_comment_id)
-    ):
-        try:
-            client.update_comment(repo, existing_comment_id, bounded)
-            return existing_comment_id
-        except requests.HTTPError as error:
-            if error.response is None or error.response.status_code != 404:
-                raise
-    _delete_managed_comment(
-        client,
-        repo,
-        pr,
-        marker,
-        legacy_suffix=_legacy_suffix_for_managed_comment(
-            action, folder, report_all=report_all
-        ),
-    )
-    return client.create_comment(repo, pr, bounded)
 
 
 def _delete_generated_comment(
@@ -373,6 +314,17 @@ def _delete_generated_comment(
         ),
         preview=action == "plan_destroy",
     )
+
+
+def _delete_shared_aggregate(client: GitHubClient, repo: str, pr: int, action: str, comment_id: int | None) -> None:
+    """Delete the one comment that an older release kept for all steps of a pipeline.
+
+    The comment of the current step has the same rows. A comment of this release names its run and stays.
+    """
+    if comment_id is None or not client.owns_comment(repo, comment_id):
+        return
+    if _has_marker(_managed_comment_marker(repo, pr, action, "all"), client.get_comment_body(repo, comment_id) or ""):
+        delete_acknowledged_command_comment(client, repo, comment_id)
 
 
 # No discovered folder starts with "./", so these never name the comment of a real folder.

@@ -266,7 +266,7 @@ def test_a_folder_named_all_keeps_its_own_plan_comment(
     [body] = _push(flow_with_all, definition, 0, "all")
 
     assert "# plan of all" in body
-    assert body.endswith("comment_object_id: org/repo:::pr-7::plan:./all")
+    assert body.endswith("<!-- comment_object_id: org/repo:::pr-7::plan:./all -->")
 
 
 def test_a_folder_named_all_is_linked_from_the_summary(
@@ -276,7 +276,7 @@ def test_a_folder_named_all_is_linked_from_the_summary(
 
     assert "# plan of all" in plan_all
     assert "# plan of infra/e" in plan_e
-    assert summary.endswith("comment_object_id: org/repo:::pr-7::plan:all")
+    assert summary.endswith("<!-- comment_object_id: org/repo:::pr-7::plan:all -->")
     assert _linked_comments(flow_with_all, summary) == [plan_all, plan_e]
 
 

@@ -130,9 +130,7 @@ def test_metadata_section_omits_removed_after_acknowledgement_text():
     block = metadata_section(
         action="apply",
         requested_comment_body="tf apply infra/a",
-        requested_comment_id=10,
         confirmation_comment_body="tf apply confirm secret-token",
-        confirmation_comment_id=11,
         run_id="run-apply",
         commit_hash=_FULL_SHA,
         comments_removed=True,
@@ -200,5 +198,5 @@ def test_render_placeholder_appends_metadata_with_account(monkeypatch):
     body = comments[0][0]
     assert "<summary>Run details and files</summary>" in body
     assert "### openci-tf command" not in body
-    assert f"- account: `{_ACCOUNT}`" in body
+    assert f"- Account: `{_ACCOUNT}`" in body
     assert body.startswith("⏳ Planning: `infra/a` at `aaaaaaa`")

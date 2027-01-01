@@ -1,272 +1,417 @@
 # SPDX-FileCopyrightText: 2026 Config0, Inc.
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Regression tests for mutation progress comment lifecycle and terminal presentation."""
+"""One comment per apply or destroy run: the prompt, then the progress, then the result."""
 
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 import requests
 
-from src.domain.formatters.artifacts import (
-    _MAX_COMMENT_CHARS,
-    bound_comment,
-    bound_status_progress_comment,
-    ensure_trailing_status_comment_marker,
-    mutation_status_comment_in_progress,
-    pipeline_mutation_aggregate_comment,
-    status_comment_marker,
-    status_comment_marker_prefix,
+from src.domain.formatters.artifacts import pipeline_mutation_aggregate_comment
+from src.domain.formatters.comment_bounds import _MAX_COMMENT_CHARS
+from src.domain.formatters.intent import folder_review, intent_success_comment
+from src.domain.github.comment_object_id import (
+    classify_comment_body,
+    find_confirm_intent_marker,
+    find_mutation_run_marker,
 )
-from src.domain.github.comment_object_id import body_has_status_comment_marker_prefix
-from src.services.render import comments as render_comments
-from src.services.render import handler as render_handler
+from src.domain.intent.models import FolderPlanPin, IntentGateFailure, IntentRecord
+from src.platform.aws import run_registry
+from src.platform.github.client import GitHubClient
+from src.services.intent import handler as intent_handler
+from src.services.mutation_comment import MutationComment
+from src.services.render import handler as render
 from src.services.run_folder import publish_mutation_progress
+from tests.helpers.fake_github import HEAD_SHA, PR_NUMBER, REPO, FakeGitHub, http_response
 
-_PR14_RUN_ID = "1788135341958.faf33c46"
-_PR14_FOLDER = "terraform/primary/ap-northeast-1/06-sns-topic"
-_PR14_COMMIT = "d16ec00" + "0" * 33
-_PR14_CONSOLE_URL = (
-    "https://console.aws.amazon.com/states/home?region=us-east-1"
-    "#/executions/details/arn:aws:states:us-east-1:998038917735"
-    ":execution:openci-tf-apply:1788135341958.faf33c46"
-)
-_PR14_CODEBUILD_URL = (
-    "https://us-east-1.console.aws.amazon.com/codesuite/codebuild/us-east-1"
-    "/projects/openci-tf-worker/build/openci-tf-worker:ebbee3c9-a363-4766-969e"
-    "-c9b18510a48a/?region=us-east-1"
-)
-_PR14_COMMAND_CONTEXT = {
-    "comment_id": 5472162844,
-    "comment_body": "tf apply confirm <redacted>",
-    "requested_comment_id": 5472156142,
-    "requested_comment_body": f"tf apply {_PR14_FOLDER}",
-}
+_PAT = "sample-clone-token"
+_BOT = "pat-owner"
+_RUN = "1787000000000.abc12345"
+_OTHER_RUN = "1787000000001.abc12346"
+_ACCOUNT = "123456789012"
+_TOKEN = "0a1b2c3d"
+_FOLDERS = ("infra/a", "infra/b")
+_ARN = f"arn:aws:states:us-east-1:{_ACCOUNT}:execution:openci-tf:{_RUN}"
+_TOTALS = {"apply": "Plan: 1 to add, 0 to change, 0 to destroy.", "destroy": "Plan: 0 to add, 0 to change, 1 to destroy."}
+_SETTINGS = {"ssm_openci_tf_github_token": "/sample/token"}
 
 
-def _production_progress_body(*, run_id: str = _PR14_RUN_ID) -> str:
-    status_body = mutation_status_comment_in_progress(
-        action="apply",
-        folder=_PR14_FOLDER,
-        commit_hash=_PR14_COMMIT,
-        grace_seconds=15,
-        console_url=_PR14_CONSOLE_URL,
-        codebuild_url=_PR14_CODEBUILD_URL,
-        codebuild_account_id="998038917735",
-        run_id=run_id,
-        now=1_788_138_982,
-    )
-    return publish_mutation_progress._progress_body_with_command_context(
-        body=status_body,
-        command_context=_PR14_COMMAND_CONTEXT,
-        repo_name="williaumwu/openci-test-gitops",
-        pr_number=14,
-        action="apply",
-        folder=_PR14_FOLDER,
-        run_id=run_id,
-        commit_hash=_PR14_COMMIT,
-    )
+class _World:
+    """One pull request, and the recorded rows of its runs."""
 
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, github: FakeGitHub) -> None:
+        self.github = github
+        self.rows: dict[str, dict[str, Any]] = {}
+        self.prompt = 0
+        self.request = 0
+        self.confirmation = 0
+        self.plan_text = ""
+        monkeypatch.setattr(render, "list_text_prefix", lambda *_: {"plan-show.out": self.plan_text} if self.plan_text else {})
 
-def _pr14_buried_marker_body() -> str:
-    """Captured PR #14 progress comment shape: marker before Metadata."""
-    marker = status_comment_marker(_PR14_RUN_ID, now=1_788_138_982)
-    return (
-        f"\n## Apply in progress — `{_PR14_FOLDER}`\n"
-        f"+ commit: `{_PR14_COMMIT[:7]}`\n"
-        "+ grace period: 15s — stop the outer Step Functions execution during this wait "
-        "to abort before CodeBuild starts\n"
-        f"+ [Step Functions execution]({_PR14_CONSOLE_URL})\n"
-        f"+ [CodeBuild job]({_PR14_CODEBUILD_URL}) — hub account `998038917735`; "
-        "switch the AWS console to this account first\n"
-        "+ status: in_progress\n\n"
-        f"{marker}\n\n"
-        "<details>\n<summary>Metadata</summary>\n\n"
-        "- Confirmation command: `tf apply confirm <redacted>`\n"
-        "- Requested comment: [5472156142](https://github.com/williaumwu/openci-test-gitops/pull/14#issuecomment-5472156142)\n"
-        "- Confirmation comment: [5472162844](https://github.com/williaumwu/openci-test-gitops/pull/14#issuecomment-5472162844)\n"
-        f"- Run ID: `{_PR14_RUN_ID}`\n\n"
-        "</details>"
-    )
-
-
-class _MemoryGitHubClient:
-    def __init__(self, comments: dict[int, str]):
-        self._comments = comments
-        self.deleted: list[int] = []
-
-    def token_login(self) -> str:
-        return "openci-bot"
-
-    def find_comments_by_body_substring(self, _repo, _pr, needle: str):
-        return [
-            (comment_id, "openci-bot")
-            for comment_id, body in self._comments.items()
-            if needle in body
-        ]
-
-    def get_comment_body(self, _repo, comment_id: int) -> str:
-        return self._comments[comment_id]
-
-    def delete_comment(self, _repo, comment_id: int) -> None:
-        self.deleted.append(comment_id)
-        del self._comments[comment_id]
-
-
-def test_pr14_buried_marker_is_not_structurally_deletable() -> None:
-    body = _pr14_buried_marker_body()
-    prefix = status_comment_marker_prefix(_PR14_RUN_ID)
-    assert not body_has_status_comment_marker_prefix(body, prefix)
-
-
-def test_production_progress_body_keeps_marker_trailing_after_metadata() -> None:
-    body = bound_comment(_production_progress_body())
-    prefix = status_comment_marker_prefix(_PR14_RUN_ID)
-    assert "<summary>Run details and files</summary>" in body
-    assert body_has_status_comment_marker_prefix(body, prefix)
-    assert body.rstrip().endswith(status_comment_marker(_PR14_RUN_ID, now=1_788_138_982))
-
-
-def test_terminal_render_deletes_production_progress_comment(monkeypatch) -> None:
-    progress_body = bound_comment(_production_progress_body())
-    comments = {5472168302: progress_body}
-    client = _MemoryGitHubClient(comments)
-
-    render_comments._delete_transient_status_comment(
-        client,
-        "williaumwu/openci-test-gitops",
-        14,
-        _PR14_RUN_ID,
-    )
-
-    assert client.deleted == [5472168302]
-    assert 5472168302 not in comments
-
-
-def test_single_apply_terminal_render_removes_progress_and_posts_one_result(monkeypatch) -> None:
-    progress_body = bound_comment(_production_progress_body())
-    comments = {9001: progress_body}
-    posted: list[tuple[str, str]] = []
-    memory_client_holder: dict[str, _MemoryGitHubClient] = {}
-    monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
-    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
-    monkeypatch.setattr(render_handler, "get_github_token", lambda _: "token")
-    monkeypatch.setattr(
-        render_handler.boto3,
-        "resource",
-        lambda *_: SimpleNamespace(Table=lambda _: object()),
-    )
-    monkeypatch.setattr(
-        render_handler,
-        "list_text_prefix",
-        lambda *_args, **_kwargs: {
-            "plan-show.out": "Plan: 1 to add, 0 to change, 0 to destroy",
-            "apply.out": "Apply complete!",
-        },
-    )
-    monkeypatch.setattr(render_handler, "_plan_artifact_metadata", lambda *_, **__: None)
-    monkeypatch.setattr(render_handler.run_lock, "release", lambda *_, **__: None)
-    monkeypatch.setattr(render_handler, "_update_run_registry", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(render_handler, "_cleanup_terminal_mutation_comments", lambda *_args: [])
-
-    class Client(_MemoryGitHubClient):
-        def create_comment(self, repo, pr, body):
-            posted.append((repo, body))
-            return 9100
-
-    memory_client_holder["client"] = Client(comments)
-    monkeypatch.setattr(
-        render_handler, "GitHubClient", lambda _: memory_client_holder["client"]
-    )
-    monkeypatch.setattr(
-        render_handler,
-        "_delete_and_repost",
-        lambda _client, repo, _pr, body, action, folder, **kwargs: posted.append((f"{action}:{folder}", body)) or 9100,
-    )
-
-    result = render_handler.handler(
-        {
-            "run_id": _PR14_RUN_ID,
-            "action": "apply",
-            "webhook_info": {
-                "repo_name": "williaumwu/openci-test-gitops",
-                "pr_number": 14,
-                "commit_hash": _PR14_COMMIT,
-                "comment_body": "tf apply confirm <redacted>",
-                "comment_id": 5472162844,
-            },
-            "settings": {"ssm_openci_tf_github_token": "/token"},
-            "requested_comment_id": 5472156142,
-            "outcomes": [
-                {
-                    "folder": _PR14_FOLDER,
-                    "account_id": "998038917735",
-                    "execution_id": "inner.apply.0",
-                    "status": "succeeded",
-                    "succeeded": True,
-                }
-            ],
-            "skipped": [],
-        },
-        None,
-    )
-
-    assert result["rendered"] is True
-    assert memory_client_holder["client"].deleted == [9001]
-    assert any("Apply succeeded" in body for _, body in posted)
-    assert all("in progress" not in body for _, body in posted)
-
-
-def test_single_destroy_progress_body_cleanup(monkeypatch) -> None:
-    run_id = "1788135638227.538c5fed"
-    folder = _PR14_FOLDER
-    status_body = mutation_status_comment_in_progress(
-        action="destroy",
-        folder=folder,
-        commit_hash=_PR14_COMMIT,
-        grace_seconds=60,
-        console_url=_PR14_CONSOLE_URL.replace("openci-tf-apply", "openci-tf-destroy"),
-        codebuild_url=_PR14_CODEBUILD_URL,
-        codebuild_account_id="998038917735",
-        run_id=run_id,
-        now=1_788_139_320,
-    )
-    body = bound_comment(
-        publish_mutation_progress._progress_body_with_command_context(
-            body=status_body,
-            command_context={
-                "comment_id": 5472195654,
-                "comment_body": "tf destroy confirm <redacted>",
-                "requested_comment_id": 5472189476,
-                "requested_comment_body": f"tf destroy {folder}",
-            },
-            repo_name="williaumwu/openci-test-gitops",
-            pr_number=14,
-            action="destroy",
-            folder=folder,
-            run_id=run_id,
-            commit_hash=_PR14_COMMIT,
+    def ask(self, action: str = "apply", folders: tuple[str, ...] = _FOLDERS, token: str = _TOKEN) -> int:
+        """Post the request and its prompt, as the intent handler does."""
+        pins = tuple(
+            FolderPlanPin(
+                folder=folder, source_run_id="1786000000000.abc12345", plan_sha256="b" * 64,
+                plan_artifact_name="plan.tfplan", account_id=_ACCOUNT, tf_runtime="tofu:1.8.8", account_binding={},
+            )
+            for folder in folders
         )
+        record = IntentRecord(
+            token=token, trigger_id="trigger", pr_number=PR_NUMBER, action=action, source_run_id="1786000000000.abc12345",
+            folders=folders, commit_hash=HEAD_SHA, folder_pins=pins, expires_at=4_000_000_000,
+            intent_id="intent-0011223344556677", requested_by="alice",
+        )
+        self.request = self.github.add_comment("alice", f"tf {action} {','.join(folders)}")
+        reviews = [folder_review(pin, f"s3://sample/{pin.folder}", _TOTALS[action]) for pin in pins]
+        self.prompt = self.github.add_comment(_BOT, intent_success_comment(record, reviews=reviews))
+        return self.prompt
+
+    def confirm(self, action: str = "apply", token: str = _TOKEN) -> None:
+        self.confirmation = self.github.add_comment("bob", f"tf {action} confirm {token}")
+
+    def event(self, action: str = "apply", run_id: str = _RUN, folders: tuple[str, ...] = _FOLDERS, **fields: Any) -> dict[str, Any]:
+        return {
+            "action": action, "run_id": run_id, "folders": list(folders), "settings": _SETTINGS, "execution_arn": _ARN,
+            "webhook_info": {
+                "repo_name": REPO, "pr_number": PR_NUMBER, "commit_hash": HEAD_SHA, "comment_id": self.confirmation or None,
+                "comment_body": f"tf {action} confirm {_TOKEN}", "requested_by": "alice", "confirmed_by": "bob",
+            },
+            "requested_comment_id": self.request or None, "requested_comment_body": f"tf {action} {','.join(folders)}",
+            "intent_comment_id": self.prompt or None, "consumed_confirm_token": _TOKEN, **fields,
+        }
+
+    def start(self, **fields: Any) -> None:
+        event = self.event(**fields)
+        items = [{"folder": folder, "account_id": _ACCOUNT, "grace_seconds": 15} for folder in event["folders"]]
+        assert render.handler({**event, "placeholder": True, "map_items": items, "skipped": []}, None) == {
+            "placeholder_rendered": True
+        }
+
+    def build(self, folder: str, action: str = "apply", run_id: str = _RUN, folders: tuple[str, ...] = _FOLDERS) -> None:
+        result = publish_mutation_progress.publish_codebuild_link(
+            run_id=run_id, repo_name=REPO, folder=folder, action=action, commit_hash=HEAD_SHA, account_id=_ACCOUNT,
+            codebuild_project="openci-tf-worker", codebuild_build_id="openci-tf-worker:11111111-2222-3333-4444-555555555555",
+            ssm_github_token_path="/sample/token",
+            command_context={
+                "comment_id": self.confirmation, "comment_body": f"tf {action} confirm <redacted>",
+                "requested_comment_id": self.request, "requested_comment_body": f"tf {action} {','.join(folders)}",
+                "intent_comment_id": self.prompt or None,
+                "folder_number": folders.index(folder) + 1, "folder_count": len(folders),
+            },
+        )
+        assert result["updated"] is True
+
+    def record(self, folder: str, status: str = "succeeded") -> dict[str, Any]:
+        row = {
+            "folder": folder, "account_id": _ACCOUNT, "execution_id": f"{_RUN}.{folder}", "attempt": 0, "status": status,
+            "succeeded": status == "succeeded",
+        }
+        self.rows[folder] = row
+        return row
+
+    def finish(self, **fields: Any) -> None:
+        event = self.event(**fields)
+        outcomes = [self.rows[folder] for folder in event["folders"]]
+        assert render.handler({**event, "outcomes": outcomes, "skipped": []}, None)["rendered"] is True
+
+    def stop(self, failed_step: str = "RunFoldersSequential", **fields: Any) -> None:
+        render.handler({**self.event(**fields), "pipeline_failure": {"failed_step": failed_step}}, None)
+
+    def only(self) -> tuple[int, str]:
+        [found] = [item for item in self.github.comments.values() if item["user"]["login"] == _BOT]
+        return found["id"], found["body"]
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> _World:
+    for name in ("LOCKS_TABLE_NAME", "TMP_BUCKET_NAME", "RUN_REGISTRY_TABLE_NAME"):
+        monkeypatch.setenv(name, name.lower())
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    monkeypatch.delenv("ENGINE_CODEBUILD_PROJECT_NAME", raising=False)
+    world = _World(monkeypatch, FakeGitHub(monkeypatch, pat=_PAT))
+    monkeypatch.setattr(render, "get_github_token", lambda _path: _PAT)
+    monkeypatch.setattr(publish_mutation_progress, "get_github_token", lambda _path: _PAT)
+    monkeypatch.setattr(intent_handler, "get_github_token", lambda _path: _PAT)
+    monkeypatch.setattr(render.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _name: object()))
+    monkeypatch.setattr(render.run_lock, "release", lambda *_, **__: None)
+    monkeypatch.setattr(render, "_plan_artifact_metadata", lambda *_, **__: None)
+    monkeypatch.setattr(render, "_update_run_registry", lambda *_, **__: None)
+    monkeypatch.setattr(render, "get_intent_record", lambda _token: None)
+    rows = world.rows
+    monkeypatch.setattr(run_registry, "list_folder_records", lambda _run: list(rows.values()))
+    monkeypatch.setattr(publish_mutation_progress, "list_folder_records", lambda _run: list(rows.values()))
+    monkeypatch.setattr(run_registry, "get_folder_record", lambda _run, folder: rows.get(folder))
+    monkeypatch.setattr(run_registry, "get_folder_submission", lambda *_: None)
+    monkeypatch.setattr(run_registry, "get_run", lambda _run: {})
+    monkeypatch.setattr(publish_mutation_progress, "get_run", lambda _run: {
+        "notification_target": {"type": "github_pr", "pr_number": PR_NUMBER}, "sfn_execution_arn": _ARN,
+    })
+    return world
+
+
+@pytest.mark.parametrize("repeats", [1, 2], ids=["once", "replayed"])
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+def test_the_prompt_becomes_the_progress_and_then_the_result(world: _World, action: str, repeats: int) -> None:
+    """A replayed state writes the same comment again and never a second one."""
+    prompt = world.ask(action)
+    world.confirm(action)
+    shown = []
+
+    def step(call: Any, **fields: Any) -> None:
+        for _ in range(repeats):
+            call(action=action, **fields)
+            number, body = world.only()
+            assert number == prompt
+        shown.append(body)
+
+    step(world.start)
+    step(world.build, folder="infra/a")
+    world.record("infra/a")
+    step(world.build, folder="infra/b")
+    world.record("infra/b")
+    step(world.finish)
+
+    title = action.title()
+    confirmed, first, second, result = shown
+    assert confirmed.startswith(f"## ⏳ {title} confirmed: 2 folders\n")
+    assert "- ⏳ `infra/a`: starts after a wait of 15 seconds" in confirmed
+    assert "Confirmed by bob" in confirmed
+    running = {"apply": "Applying", "destroy": "Destroying"}[action]
+    assert first.startswith(f"## ⏳ {running} `infra/a` (folder 1 of 2)\n") and "- 1 folder still to start" in first
+    assert second.startswith(f"## ⏳ {running} `infra/b` (folder 2 of 2)\n") and "- ✅ `infra/a`: " in second
+    assert result.startswith(f"## {title} of 2 folders: 2 succeeded\n") and "⏳" not in result
+    for body in shown:
+        # The used token is gone at once, and no machine text is visible.
+        assert _TOKEN not in body and find_confirm_intent_marker(body) is None
+        visible = re.sub(r"<!--.*?-->", "", body)
+        assert not any(text in visible for text in ("openci-tf:mutation-run", "openci-tf:intent", ":::", "comment_object_id"))
+        assert find_mutation_run_marker(body) is not None
+    # The two commands go only when the result is there.
+    assert world.request not in world.github.comments and world.confirmation not in world.github.comments
+
+
+def test_late_progress_never_replaces_the_result(world: _World) -> None:
+    world.ask()
+    world.start()
+    for folder in _FOLDERS:
+        world.record(folder)
+    world.finish()
+    result = world.only()
+
+    world.build("infra/b")
+    world.start()
+
+    assert world.only() == result
+
+
+@pytest.mark.parametrize("gone", ["deleted", "other-login"])
+def test_a_lost_prompt_gets_one_replacement_for_the_rest_of_the_run(world: _World, gone: str) -> None:
+    prompt = world.ask()
+    if gone == "deleted":
+        del world.github.comments[prompt]
+    else:
+        world.github.comments[prompt]["user"]["login"] = "old-bot"
+    world.start()
+    replacement, _ = world.only()
+    assert replacement != prompt
+    world.build("infra/a")
+    for folder in _FOLDERS:
+        world.record(folder)
+    world.build("infra/b")
+    world.finish()
+
+    number, body = world.only()
+    assert number == replacement and "2 succeeded" in body
+
+
+def test_a_comment_deleted_in_the_middle_of_a_run_comes_back_once(world: _World) -> None:
+    world.ask()
+    world.start()
+    del world.github.comments[world.prompt]
+    world.build("infra/a")
+    replacement, _ = world.only()
+    for folder in _FOLDERS:
+        world.record(folder)
+    world.finish()
+    assert world.only()[0] == replacement
+
+
+@pytest.mark.parametrize(("status", "recovers"), [(403, True), (404, True), (410, True), (422, False), (500, False)])
+def test_only_a_comment_that_cannot_be_edited_is_replaced(
+    world: _World, monkeypatch: pytest.MonkeyPatch, status: int, recovers: bool
+) -> None:
+    prompt = world.ask()
+
+    def refuse(_client: GitHubClient, *_: Any) -> None:
+        raise requests.HTTPError(response=http_response(status, {}))
+
+    monkeypatch.setattr(GitHubClient, "update_comment", refuse)
+    comment = MutationComment(GitHubClient(_PAT), REPO, PR_NUMBER, _RUN, prompt)
+    if recovers:
+        assert comment.show_progress("applying") != prompt
+    else:
+        with pytest.raises(requests.HTTPError):
+            comment.show_progress("applying")
+        assert world.only()[0] == prompt
+
+
+def test_a_run_that_stops_shows_it_in_the_same_comment(world: _World) -> None:
+    prompt = world.ask()
+    world.start()
+    world.record("infra/a")
+    world.record("infra/b", "failed")
+    for _ in range(2):
+        world.stop()
+
+    number, body = world.only()
+    assert number == prompt
+    assert body.startswith("## Apply failed ❌: 2 folders\n")
+    assert "`infra/a`" in body and "### ❌ `infra/b`" in body
+
+
+def test_a_stop_after_the_result_keeps_the_result_and_warns_once(world: _World) -> None:
+    world.ask()
+    world.record("infra/a")
+    world.record("infra/b", "failed")
+    world.finish()
+    _, result = world.only()
+    for _ in range(2):
+        world.stop("FinalizeRun")
+
+    _, body = world.only()
+    assert body.startswith(result.rsplit("\n", 1)[0].rstrip())
+    assert body.count("openci-tf stopped after it posted this result.") == 1
+    assert find_mutation_run_marker(body) == {"run_id": _RUN, "state": "result"}
+
+
+def test_a_partly_failed_run_shows_every_folder(world: _World) -> None:
+    folders = ("infra/a", "infra/b", "infra/c")
+    world.ask(folders=folders)
+    world.record("infra/a")
+    world.record("infra/b", "failed")
+    world.record("infra/c", "skipped")
+    world.finish(folders=folders)
+
+    _, body = world.only()
+    assert body.startswith("## Apply of 3 folders: 1 failed, 1 not run, 1 succeeded\n")
+    positions = [body.index(f"- {icon} `{folder}`") for icon, folder in (("❌", "infra/b"), ("⏭️", "infra/c"), ("✅", "infra/a"))]
+    assert positions == sorted(positions)
+    # The failed folder is open. The finished one is folded.
+    assert "<summary>✅ <code>infra/a</code></summary>" in body and "<code>infra/b</code></summary>" not in body
+
+
+def test_each_run_keeps_its_own_comment(world: _World) -> None:
+    for run_id in (_RUN, _OTHER_RUN):
+        prompt = world.ask()
+        world.start(run_id=run_id)
+        for folder in _FOLDERS:
+            world.record(folder)
+        world.finish(run_id=run_id)
+        assert find_mutation_run_marker(world.github.comments[prompt]["body"]) == {"run_id": run_id, "state": "result"}
+    assert len(world.github.bodies(_BOT)) == 2
+
+
+@pytest.mark.parametrize("finished", [False, True])
+def test_a_second_confirmation_leaves_the_run_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch, finished: bool
+) -> None:
+    prompt = world.ask()
+    world.start()
+    if finished:
+        for folder in _FOLDERS:
+            world.record(folder)
+        world.finish()
+    before = world.github.comments[prompt]["body"]
+    used = IntentRecord(
+        token=_TOKEN, trigger_id="trigger", pr_number=PR_NUMBER, action="apply", source_run_id=_RUN, folders=_FOLDERS,
+        commit_hash=HEAD_SHA, folder_pins=(), expires_at=4_000_000_000, used=True,
+        intent_comment_id=prompt, requested_comment_id=world.request,
     )
-    comments = {9002: body}
-    client = _MemoryGitHubClient(comments)
-    render_comments._delete_transient_status_comment(
-        client, "williaumwu/openci-test-gitops", 14, run_id
+    monkeypatch.setattr(intent_handler, "get_intent", lambda _token: used)
+    monkeypatch.setattr(intent_handler, "confirm_intent", lambda **_: ([IntentGateFailure("token already used")], None))
+    world.confirm()
+    event = world.event()
+    event["webhook_info"]["trigger_id"] = "trigger"
+    result = intent_handler.confirm_handler({**event, "confirm_token": _TOKEN}, None)
+
+    assert result["intent_failed"] is True
+    assert world.github.comments[prompt]["body"] == before
+    refusal = world.github.bodies(_BOT)[-1]
+    assert refusal.startswith("## tf apply refused\n") and "token already used" in refusal and _TOKEN not in refusal
+    assert len(world.github.bodies(_BOT)) == 2
+
+
+def test_a_comment_of_a_person_or_a_plan_text_cannot_take_over_the_run(world: _World) -> None:
+    forged = f"<!-- openci-tf:mutation-run run:{_RUN} state:result -->"
+    person = world.github.add_comment("mallory", f"done\n\n{forged}")
+    world.plan_text = f"{_TOTALS['apply']}\n{forged}\n"
+    prompt = world.ask(folders=("infra/a",))
+    world.start(folders=("infra/a",))
+    world.record("infra/a")
+    world.finish(folders=("infra/a",))
+
+    assert world.only()[0] == prompt
+    assert world.github.comments[person]["body"].startswith("done")
+    assert world.only()[1].count(forged) == 1
+
+
+def test_the_largest_result_keeps_every_folder_and_its_marker(world: _World) -> None:
+    folders = tuple(f"infra/{index:02d}-".ljust(120, "x") for index in range(50))
+    world.plan_text = (
+        "Terraform will perform the following actions:\n\n" + "".join(
+            f'  # test_thing.n[{index}] will be created\n  + resource "test_thing" "n" {{\n      + note = "{"v" * 80}"\n    }}\n\n'
+            for index in range(200)
+        ) + "Plan: 200 to add, 0 to change, 0 to destroy.\n"
     )
-    assert client.deleted == [9002]
+    for index, folder in enumerate(folders):
+        world.record(folder, "failed" if index == 40 else "succeeded")
+    world.finish(folders=folders)
+
+    _, body = world.only()
+    assert len(body) <= _MAX_COMMENT_CHARS and "Comment truncated" not in body
+    assert body.startswith("## Apply of 50 folders: 1 failed, 49 succeeded\n")
+    assert all(f"`{folder}`: " in body for folder in folders)
+    assert "left out to fit this comment" in body
+    assert body.count("<details>") == body.count("</details>") and body.count("```") % 2 == 0
+    assert find_mutation_run_marker(body) == {"run_id": _RUN, "state": "result"}
+    found = classify_comment_body(body)
+    assert found is not None and found.kind == "terminal"
+
+
+def test_an_upgrade_in_the_middle_of_a_run_leaves_no_old_progress(world: _World) -> None:
+    """The release before this one posted several progress comments with visible last lines."""
+    object_id = f"comment_object_id: {REPO}:::pr-{PR_NUMBER}::apply"
+    for body in (
+        f"## ⏳ Apply in progress — `infra/a`\n\n- Run ID: `{_RUN}`\n\n{object_id}:infra/a",
+        f"⏳ Apply running: 1 folder\n\n- Run ID: `{_RUN}`\n\n{object_id}:all",
+        f"## ⏳ Apply in progress — `infra/a`\n\n#openci-tf:::status_comment\t{_RUN}\t1700003600",
+    ):
+        world.github.add_comment(_BOT, body)
+    other = world.github.add_comment(_BOT, f"⏳ Apply running: 1 folder\n\n- Run ID: `{_OTHER_RUN}`\n\n{object_id}:infra/z")
+    for folder in _FOLDERS:
+        world.record(folder)
+    world.finish()
+
+    assert other in world.github.comments
+    assert sum("2 succeeded" in body for body in world.github.bodies(_BOT)) == 1
+    assert len(world.github.bodies(_BOT)) == 2
 
 
 def test_pipeline_apply_terminal_aggregate_omits_confirmation_note() -> None:
     body = pipeline_mutation_aggregate_comment(
         action="apply",
-        pipeline="acceptance-b6be906",
+        pipeline="core",
         checkpoint_count=2,
         checkpoint_rows=[
             {
                 "checkpoint_index": 1,
-                "folder": "terraform/primary/ap-northeast-1/03-sqs",
-                "account_id": "998038917735",
+                "folder": "infra/a",
+                "account_id": "123456789012",
                 "plan_show_text": "Plan: 1 to add",
                 "pinned_plan_artifact": "plan.tfplan",
                 "confirmation_status": "Confirmed ✅",
@@ -275,8 +420,8 @@ def test_pipeline_apply_terminal_aggregate_omits_confirmation_note() -> None:
             },
             {
                 "checkpoint_index": 2,
-                "folder": "terraform/primary/ap-northeast-1/05-s3-bucket",
-                "account_id": "998038917735",
+                "folder": "infra/b",
+                "account_id": "123456789012",
                 "plan_show_text": "Plan: 3 to add",
                 "pinned_plan_artifact": "plan.tfplan",
                 "confirmation_status": "Confirmed ✅",
@@ -284,8 +429,8 @@ def test_pipeline_apply_terminal_aggregate_omits_confirmation_note() -> None:
                 "succeeded": True,
             },
         ],
-        footer="> [!NOTE]\n> Every step of pipeline `acceptance-b6be906` has a confirmed success (2 folders applied).",
-        metadata_lines=[f"- Run ID: `{_PR14_RUN_ID}`"],
+        footer="> [!NOTE]\n> Every step of pipeline `core` has a confirmed success (2 folders applied).",
+        metadata_lines=[f"- Run ID: `{_RUN}`"],
     )
 
     assert "> [!IMPORTANT]" not in body
@@ -298,13 +443,13 @@ def test_pipeline_apply_terminal_aggregate_omits_confirmation_note() -> None:
 def test_pipeline_destroy_terminal_aggregate_omits_confirmation_note() -> None:
     body = pipeline_mutation_aggregate_comment(
         action="destroy",
-        pipeline="acceptance-b6be906",
+        pipeline="core",
         checkpoint_count=2,
         checkpoint_rows=[
             {
                 "checkpoint_index": 1,
-                "folder": "terraform/primary/ap-northeast-1/05-s3-bucket",
-                "account_id": "998038917735",
+                "folder": "infra/b",
+                "account_id": "123456789012",
                 "plan_show_text": "Plan: 0 to add, 0 to change, 3 to destroy",
                 "pinned_plan_artifact": "destroy.plan.tfplan",
                 "confirmation_status": "Confirmed ✅",
@@ -313,8 +458,8 @@ def test_pipeline_destroy_terminal_aggregate_omits_confirmation_note() -> None:
             },
             {
                 "checkpoint_index": 2,
-                "folder": "terraform/primary/ap-northeast-1/03-sqs",
-                "account_id": "998038917735",
+                "folder": "infra/a",
+                "account_id": "123456789012",
                 "plan_show_text": "Plan: 0 to add, 0 to change, 1 to destroy",
                 "pinned_plan_artifact": "destroy.plan.tfplan",
                 "confirmation_status": "Confirmed ✅",
@@ -322,7 +467,7 @@ def test_pipeline_destroy_terminal_aggregate_omits_confirmation_note() -> None:
                 "succeeded": True,
             },
         ],
-        footer="> [!NOTE]\n> Every step of pipeline `acceptance-b6be906` has a confirmed success (2 folders destroyed).",
+        footer="> [!NOTE]\n> Every step of pipeline `core` has a confirmed success (2 folders destroyed).",
     )
 
     assert "> [!CAUTION]" not in body
@@ -332,13 +477,13 @@ def test_pipeline_destroy_terminal_aggregate_omits_confirmation_note() -> None:
 def test_plan_pending_aggregate_shows_fresh_plan_safety_note() -> None:
     body = pipeline_mutation_aggregate_comment(
         action="apply",
-        pipeline="acceptance-b6be906",
+        pipeline="core",
         checkpoint_count=2,
         checkpoint_rows=[
             {
                 "checkpoint_index": 1,
-                "folder": "terraform/primary/ap-northeast-1/03-sqs",
-                "account_id": "998038917735",
+                "folder": "infra/a",
+                "account_id": "123456789012",
                 "plan_show_text": "Plan: 1 to add",
                 "pinned_plan_artifact": "plan.tfplan",
                 "confirmation_status": "Confirmed ✅",
@@ -347,8 +492,8 @@ def test_plan_pending_aggregate_shows_fresh_plan_safety_note() -> None:
             },
             {
                 "checkpoint_index": 2,
-                "folder": "terraform/primary/ap-northeast-1/05-s3-bucket",
-                "account_id": "998038917735",
+                "folder": "infra/b",
+                "account_id": "123456789012",
                 "plan_show_text": "Plan: 3 to add",
                 "pinned_plan_artifact": "plan.tfplan",
                 "confirmation_status": "Confirmation required",
@@ -359,334 +504,3 @@ def test_plan_pending_aggregate_shows_fresh_plan_safety_note() -> None:
 
     assert "> [!IMPORTANT]" in body
     assert "fresh plan" in body
-
-
-def test_unrelated_run_status_marker_is_protected(monkeypatch) -> None:
-    run_id = _PR14_RUN_ID
-    other_run_id = "1788136030794.faf33c46"
-    comments = {
-        100: bound_comment(_production_progress_body(run_id=run_id)),
-        101: bound_comment(_production_progress_body(run_id=other_run_id)),
-    }
-    client = _MemoryGitHubClient(comments)
-    render_comments._delete_transient_status_comment(
-        client, "williaumwu/openci-test-gitops", 14, run_id
-    )
-    assert client.deleted == [100]
-    assert 101 in comments
-
-
-def test_repeated_terminal_cleanup_is_idempotent() -> None:
-    comments = {200: bound_comment(_production_progress_body())}
-    client = _MemoryGitHubClient(comments)
-    render_comments._delete_transient_status_comment(
-        client, "williaumwu/openci-test-gitops", 14, _PR14_RUN_ID
-    )
-    render_comments._delete_transient_status_comment(
-        client, "williaumwu/openci-test-gitops", 14, _PR14_RUN_ID
-    )
-    assert client.deleted == [200]
-
-
-def test_terminal_failure_cleanup_still_deletes_progress(monkeypatch) -> None:
-    comments = {300: bound_comment(_production_progress_body())}
-    client = _MemoryGitHubClient(comments)
-    monkeypatch.setattr(render_handler, "get_github_token", lambda _: "token")
-    monkeypatch.setattr(render_handler, "GitHubClient", lambda _: client)
-    monkeypatch.setattr(render_handler, "_delete_and_repost_unmanaged", lambda *_args: None)
-    monkeypatch.setattr(render_handler, "_cleanup_terminal_mutation_comments", lambda *_args: [])
-
-    result = render_handler._render_pipeline_failure(
-        {
-            "run_id": _PR14_RUN_ID,
-            "action": "apply",
-            "webhook_info": {
-                "repo_name": "williaumwu/openci-test-gitops",
-                "pr_number": 14,
-                "commit_hash": _PR14_COMMIT,
-            },
-            "settings": {"ssm_openci_tf_github_token": "/token"},
-            "pipeline_failure": {
-                "failed_step": "infra/vpc",
-                "action": "apply",
-            },
-        }
-    )
-
-    assert result["pipeline_failure_rendered"] is True
-    assert client.deleted == [300]
-
-
-def test_cleanup_delete_failure_fails_loud() -> None:
-    class Client(_MemoryGitHubClient):
-        def delete_comment(self, _repo, comment_id: int) -> None:
-            raise requests.HTTPError("github delete failed")
-
-    comments = {400: bound_comment(_production_progress_body())}
-    client = Client(comments)
-    with pytest.raises(requests.HTTPError, match="github delete failed"):
-        render_comments._delete_transient_status_comment(
-            client, "williaumwu/openci-test-gitops", 14, _PR14_RUN_ID
-        )
-
-
-def test_ensure_trailing_status_comment_marker_recenters_buried_marker() -> None:
-    buried = _pr14_buried_marker_body()
-    fixed = ensure_trailing_status_comment_marker(buried, _PR14_RUN_ID)
-    prefix = status_comment_marker_prefix(_PR14_RUN_ID)
-    assert body_has_status_comment_marker_prefix(fixed, prefix)
-
-
-def test_pipeline_mutation_placeholder_skips_per_folder_and_summary(monkeypatch) -> None:
-    posted: list[tuple[str, str, str]] = []
-    cleanup_calls: list[int | None] = []
-
-    monkeypatch.setattr(render_handler, "get_github_token", lambda _: "token")
-    monkeypatch.setattr(render_handler, "GitHubClient", lambda _: object())
-    monkeypatch.setattr(
-        render_handler,
-        "_delete_and_repost",
-        lambda _client, repo, pr, body, action, folder, **kwargs: (
-            posted.append((repo, action, folder)) or 9100
-        ),
-    )
-    monkeypatch.setattr(
-        render_handler,
-        "delete_acknowledged_command_comment",
-        lambda _client, _repo, comment_id: cleanup_calls.append(comment_id) or [],
-    )
-
-    result = render_handler._render_placeholder(
-        {
-            "placeholder": True,
-            "action": "apply",
-            "run_id": _PR14_RUN_ID,
-            "webhook_info": {
-                "repo_name": "williaumwu/openci-test-gitops",
-                "pr_number": 14,
-                "commit_hash": _PR14_COMMIT,
-                "pipeline": "acceptance-b6be906",
-                "pipeline_step_index": 1,
-                "pipeline_step_count": 2,
-                "comment_id": 5472162844,
-            },
-            "settings": {"ssm_openci_tf_github_token": "/token"},
-            "map_items": [
-                {"folder": _PR14_FOLDER, "account_id": "998038917735"},
-                {"folder": "terraform/primary/ap-northeast-1/03-sqs", "account_id": "998038917735"},
-            ],
-            "skipped": [],
-            "execution_arn": (
-                "arn:aws:states:us-east-1:998038917735:execution:openci-tf-apply:"
-                f"{_PR14_RUN_ID}"
-            ),
-        }
-    )
-
-    assert result["placeholder_rendered"] is False
-    assert "aggregate" in result["placeholder_skipped"]
-    assert posted == []
-    assert cleanup_calls == []
-
-
-def test_single_folder_apply_placeholder_still_posts(monkeypatch) -> None:
-    posted: list[tuple[str, str]] = []
-
-    monkeypatch.setattr(render_handler, "get_github_token", lambda _: "token")
-    monkeypatch.setattr(render_handler, "GitHubClient", lambda _: object())
-    monkeypatch.setattr(
-        render_handler,
-        "_delete_and_repost",
-        lambda _client, _repo, _pr, _body, action, folder, **kwargs: (
-            posted.append((action, folder)) or 9100
-        ),
-    )
-
-    result = render_handler._render_placeholder(
-        {
-            "placeholder": True,
-            "action": "apply",
-            "run_id": _PR14_RUN_ID,
-            "webhook_info": {
-                "repo_name": "williaumwu/openci-test-gitops",
-                "pr_number": 14,
-                "commit_hash": _PR14_COMMIT,
-            },
-            "settings": {"ssm_openci_tf_github_token": "/token"},
-            "map_items": [{"folder": _PR14_FOLDER, "account_id": "998038917735"}],
-            "skipped": [],
-            "execution_arn": (
-                "arn:aws:states:us-east-1:998038917735:execution:openci-tf-apply:"
-                f"{_PR14_RUN_ID}"
-            ),
-        }
-    )
-
-    assert result["placeholder_rendered"] is True
-    assert posted == [("apply", _PR14_FOLDER), ("apply", "all")]
-
-
-def test_pipeline_failure_before_codebuild_leaves_no_in_progress_comment(monkeypatch) -> None:
-    posted: list[str] = []
-    memory_client_holder: dict[str, _MemoryGitHubClient] = {}
-
-    class Client(_MemoryGitHubClient):
-        def __init__(self):
-            super().__init__({})
-
-    memory_client_holder["client"] = Client()
-    monkeypatch.setattr(render_handler, "get_github_token", lambda _: "token")
-    monkeypatch.setattr(
-        render_handler, "GitHubClient", lambda _: memory_client_holder["client"]
-    )
-    monkeypatch.setattr(
-        render_handler,
-        "_delete_and_repost_unmanaged",
-        lambda _client, _repo, _pr, body, *_args: posted.append(body),
-    )
-    monkeypatch.setattr(render_handler, "_cleanup_terminal_mutation_comments", lambda *_args: [])
-
-    placeholder = render_handler._render_placeholder(
-        {
-            "placeholder": True,
-            "action": "apply",
-            "run_id": _PR14_RUN_ID,
-            "webhook_info": {
-                "repo_name": "williaumwu/openci-test-gitops",
-                "pr_number": 14,
-                "commit_hash": _PR14_COMMIT,
-                "pipeline": "acceptance-b6be906",
-                "pipeline_step_index": 1,
-                "pipeline_step_count": 2,
-            },
-            "settings": {"ssm_openci_tf_github_token": "/token"},
-            "map_items": [{"folder": _PR14_FOLDER, "account_id": "998038917735"}],
-            "skipped": [],
-            "execution_arn": (
-                "arn:aws:states:us-east-1:998038917735:execution:openci-tf-apply:"
-                f"{_PR14_RUN_ID}"
-            ),
-        }
-    )
-    assert placeholder["placeholder_rendered"] is False
-
-    failure = render_handler._render_pipeline_failure(
-        {
-            "run_id": _PR14_RUN_ID,
-            "action": "apply",
-            "webhook_info": {
-                "repo_name": "williaumwu/openci-test-gitops",
-                "pr_number": 14,
-                "commit_hash": _PR14_COMMIT,
-                "pipeline": "acceptance-b6be906",
-            },
-            "settings": {"ssm_openci_tf_github_token": "/token"},
-            "pipeline_failure": {
-                "failed_step": _PR14_FOLDER,
-                "action": "apply",
-            },
-        }
-    )
-
-    assert failure["pipeline_failure_rendered"] is True
-    assert memory_client_holder["client"].deleted == []
-    assert len(posted) == 1
-    assert "pipeline failed" in posted[0]
-    assert all("in progress" not in body for body in posted)
-
-
-def test_oversized_progress_body_keeps_exactly_one_trailing_status_marker() -> None:
-    body = _production_progress_body()
-    prefix = status_comment_marker_prefix(_PR14_RUN_ID)
-    marker = status_comment_marker(_PR14_RUN_ID, now=1_788_138_982)
-    padded = f"{body}\n\n{'x' * (_MAX_COMMENT_CHARS + 10_000)}"
-    fixed = ensure_trailing_status_comment_marker(padded, _PR14_RUN_ID)
-    bounded = bound_status_progress_comment(fixed, _PR14_RUN_ID)
-
-    assert len(bounded) <= _MAX_COMMENT_CHARS
-    assert body_has_status_comment_marker_prefix(bounded, prefix)
-    assert bounded.rstrip().endswith(marker)
-    assert bounded.count(marker) == 1
-
-
-def test_pipeline_terminal_render_removes_codebuild_progress_comment(monkeypatch) -> None:
-    progress_body = bound_status_progress_comment(_production_progress_body(), _PR14_RUN_ID)
-    comments = {9500: progress_body}
-    posted: list[str] = []
-    memory_client_holder: dict[str, _MemoryGitHubClient] = {}
-
-    class Client(_MemoryGitHubClient):
-        def create_comment(self, _repo, _pr, body):
-            posted.append(body)
-            return 9600
-
-    memory_client_holder["client"] = Client(comments)
-    monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
-    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
-    monkeypatch.setattr(render_handler, "get_github_token", lambda _: "token")
-    monkeypatch.setattr(
-        render_handler.boto3,
-        "resource",
-        lambda *_: SimpleNamespace(Table=lambda _: object()),
-    )
-    monkeypatch.setattr(
-        render_handler,
-        "list_text_prefix",
-        lambda *_args, **_kwargs: {
-            "plan-show.out": "Plan: 1 to add",
-            "apply.out": "Apply complete!",
-        },
-    )
-    monkeypatch.setattr(render_handler, "_plan_artifact_metadata", lambda *_, **__: None)
-    monkeypatch.setattr(render_handler.run_lock, "release", lambda *_, **__: None)
-    monkeypatch.setattr(render_handler, "_update_run_registry", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(render_handler, "_cleanup_terminal_mutation_comments", lambda *_args: [])
-    monkeypatch.setattr(
-        render_handler, "GitHubClient", lambda _: memory_client_holder["client"]
-    )
-    monkeypatch.setattr(
-        "src.platform.aws.run_registry.pipeline_aggregate.get_pipeline_aggregate_state",
-        lambda **_kwargs: None,
-    )
-    monkeypatch.setattr(
-        "src.platform.aws.run_registry.pipeline_aggregate.save_pipeline_aggregate_state",
-        lambda **_kwargs: None,
-    )
-    monkeypatch.setattr(
-        render_handler,
-        "_upsert_managed_comment",
-        lambda *_args, **_kwargs: 9700,
-    )
-
-    result = render_handler.handler(
-        {
-            "run_id": _PR14_RUN_ID,
-            "action": "apply",
-            "webhook_info": {
-                "repo_name": "williaumwu/openci-test-gitops",
-                "pr_number": 14,
-                "commit_hash": _PR14_COMMIT,
-                "pipeline": "acceptance-b6be906",
-                "pipeline_step_index": 1,
-                "pipeline_step_count": 2,
-                "pipeline_sha256": "abc",
-                "trigger_id": "trigger-1",
-            },
-            "settings": {"ssm_openci_tf_github_token": "/token"},
-            "outcomes": [
-                {
-                    "folder": _PR14_FOLDER,
-                    "account_id": "998038917735",
-                    "execution_id": "inner.apply.0",
-                    "status": "succeeded",
-                    "succeeded": True,
-                }
-            ],
-            "skipped": [],
-        },
-        None,
-    )
-
-    assert result["rendered"] is True
-    assert memory_client_holder["client"].deleted == [9500]
-    assert all("in progress" not in body for body in posted)

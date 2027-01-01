@@ -21,6 +21,7 @@ from src.domain.formatters.artifacts import (
 )
 from src.platform.aws import s3
 from src.services.render import handler as render
+from tests.helpers.comment_client import CommentClient
 from tests.helpers.stored_run import FakeS3, StoredRun
 
 _FOLDER = "infra/a"
@@ -77,10 +78,7 @@ def _render_event(action: str, output: dict[str, Any], **webhook: Any) -> dict[s
 
 def _posted_comments(monkeypatch) -> list[str]:
     """Let a render run without AWS or GitHub. Returns the list its comments go to."""
-    posted: list[str] = []
-    github = SimpleNamespace(
-        create_comment=lambda _repo, _pr, body: posted.append(body) or len(posted)
-    )
+    github = CommentClient()
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
     monkeypatch.delenv("RUN_REGISTRY_TABLE_NAME", raising=False)
@@ -89,7 +87,7 @@ def _posted_comments(monkeypatch) -> list[str]:
     monkeypatch.setattr(render, "GitHubClient", lambda _: github)
     monkeypatch.setattr(render.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _: object()))
     monkeypatch.setattr(render.run_lock, "release", lambda *_, **__: None)
-    return posted
+    return github.posted
 
 
 @pytest.mark.parametrize(

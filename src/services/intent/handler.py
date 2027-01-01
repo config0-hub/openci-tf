@@ -18,11 +18,11 @@ from src.core.logging import get_logger
 from src.domain.formatters.artifacts import (
     bound_comment,
     closed_pr_rejection_comment,
-    command_context_block,
     plan_destroy_count,
+    prominent_command_header,
 )
 from src.domain.formatters.command_text import normalized_command_context_line
-from src.domain.formatters.intent import intent_failure_comment, intent_plan_summary, intent_success_comment
+from src.domain.formatters.intent import folder_review, intent_failure_comment, intent_success_comment
 from src.domain.formatters.unmerged_apply import UnmergedApplyFinding, unmerged_apply_warning
 from src.domain.github.comment_object_id import body_is_confirm_intent_comment
 from src.domain.intent.models import (
@@ -40,7 +40,6 @@ from src.platform.github.command_comment_cleanup import (
     delete_acknowledged_command_comment,
     delete_acknowledged_command_comments,
     delete_stale_confirm_token_comments,
-    own_comment_id,
 )
 from src.services.intent.confirm import confirm_intent
 from src.services.intent.create import IntentCreationError, create_intent
@@ -50,6 +49,7 @@ from src.services.intent.registry import (
     intent_from_dict,
     store_intent_comment_metadata,
 )
+from src.services.mutation_comment import refuse_in_prompt
 from src.services.unmerged_apply import UnmergedApplyLookup
 
 logger = get_logger(__name__)
@@ -114,38 +114,26 @@ def _post_comment(pull_request: _PullRequest, body: str) -> int:
     )
 
 
-def _with_intent_command_context(
-    webhook_info: dict[str, Any],
-    action: str,
-    body: str,
-    *,
-    comment_removed: bool = True,
-    live_comment_suffix: str | None = None,
-) -> str:
-    repo = webhook_info.get("repo_name")
-    pr_number = webhook_info.get("pr_number")
-    comment_id = webhook_info.get("comment_id")
-    comment_link = None
-    if (
-        isinstance(repo, str)
-        and isinstance(pr_number, int)
-        and isinstance(comment_id, int)
-    ):
-        comment_link = comment_url(repo, pr_number, comment_id)
-    context = command_context_block(
+def _refusal(webhook: dict[str, Any], action: str, failures: list[IntentGateFailure]) -> str:
+    """Say why the command was refused, and which command it was."""
+    command, commit_hash = webhook.get("comment_body"), webhook.get("commit_hash")
+    header = prominent_command_header(
         action=action,
-        comment_body=webhook_info.get("comment_body")
-        if isinstance(webhook_info.get("comment_body"), str)
-        else None,
-        comment_id=comment_id if isinstance(comment_id, int) else None,
-        comment_link=comment_link,
-        commit_hash=webhook_info.get("commit_hash")
-        if isinstance(webhook_info.get("commit_hash"), str)
-        else None,
-        comment_removed=comment_removed,
-        triggering_comment_live_suffix=live_comment_suffix,
+        comment_body=command if isinstance(command, str) else None,
+        commit_hash=commit_hash if isinstance(commit_hash, str) else None,
     )
-    return f"{context}\n\n---\n\n{body}"
+    return f"{intent_failure_comment(action, failures)}\n\n{header}"
+
+
+def _request_line(webhook: dict[str, Any]) -> str:
+    """Show the request in the details of the prompt, with a link to its comment."""
+    command, comment_id = webhook.get("comment_body"), webhook.get("comment_id")
+    if not isinstance(command, str):
+        return ""
+    line = f"- Requested command: `{normalized_command_context_line(command)}`"
+    if isinstance(comment_id, int):
+        line += f" ([comment]({comment_url(webhook['repo_name'], webhook['pr_number'], comment_id)}))"
+    return line
 
 
 def _delete_triggering_comment_after_replacement(
@@ -246,7 +234,6 @@ def _closed_pr_intent_failure(
                 pull_request.repo, pull_request.number, comment_id
             )
         body = closed_pr_rejection_comment(
-            comment_id=comment_id if isinstance(comment_id, int) else None,
             comment_link=comment_link,
             comment_body=webhook.get("comment_body")
             if isinstance(webhook.get("comment_body"), str)
@@ -259,9 +246,7 @@ def _closed_pr_intent_failure(
             "openci-tf could not read this pull request from GitHub. "
             "Post the command again to retry."
         )
-        body = _with_intent_command_context(
-            webhook, action, intent_failure_comment(action, [unreadable])
-        )
+        body = _refusal(webhook, action, [unreadable])
     try:
         audit_marked = _mark_delivery_audit_not_supported(pull_request, webhook)
     except _AUDIT_STATUS_ERRORS as error:
@@ -337,6 +322,39 @@ def _record_requester(event: dict[str, Any], login: str) -> None:
         logger.warning("requester not recorded: %s", type(error).__name__, extra={"run_id": run_id})
 
 
+def _post_confirm_refusal(
+    pull_request: _PullRequest,
+    webhook: dict[str, Any],
+    action: str,
+    token: str,
+    trigger_id: str,
+    failures: list[IntentGateFailure],
+) -> None:
+    """Show the refusal in the prompt itself. A prompt that a run already uses gets a separate comment."""
+    body = _refusal(webhook, action, failures)
+    confirmation = webhook.get("comment_id") if isinstance(webhook.get("comment_id"), int) else None
+    if _intent_is_not_ready(failures):
+        _post_comment(pull_request, body)
+        _delete_comments_after_replacement(pull_request, [confirmation])
+        return
+    record = get_intent(token)
+    if record is not None and (
+        record.used
+        or not intent_record_matches_current_request(
+            record, trigger_id=trigger_id, pr_number=pull_request.number, action=action
+        )
+    ):
+        _post_comment(pull_request, body)
+        _delete_comments_after_replacement(pull_request, [confirmation])
+        return
+    prompt_id = record.intent_comment_id if record else None
+    if not refuse_in_prompt(pull_request.client, pull_request.repo, prompt_id, token, body):
+        _post_comment(pull_request, body)
+    request_id = record.requested_comment_id if record else None
+    _delete_comments_after_replacement(pull_request, [confirmation, request_id])
+    _delete_stale_confirm_token_comments_after_replacement(pull_request, token)
+
+
 def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     action = str(event.get("action") or "")
     folders = event.get("folders") or []
@@ -402,9 +420,7 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         )
     except IntentCreationError as error:
         failures = [IntentGateFailure(str(error))]
-        body = _with_intent_command_context(
-            webhook, action, intent_failure_comment(action, failures)
-        )
+        body = _refusal(webhook, action, failures)
         if _post_comment(pull_request, body) is not None:
             _delete_triggering_comment_after_replacement(
                 pull_request,
@@ -422,9 +438,7 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             if failure is not None
             else [IntentGateFailure("intent gate failed")]
         )
-        body = _with_intent_command_context(
-            webhook, action, intent_failure_comment(action, failures)
-        )
+        body = _refusal(webhook, action, failures)
         if _post_comment(pull_request, body) is not None:
             _delete_triggering_comment_after_replacement(
                 pull_request,
@@ -437,7 +451,7 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             "intent_failures": [item.message for item in failures],
         }
     intent = intent_from_dict(record)
-    summaries = []
+    reviews = []
     findings = []
     lookup = UnmergedApplyLookup(
         trigger_id=trigger_id,
@@ -454,19 +468,13 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         except (BotoCoreError, ClientError, RuntimeError):
             output = ""
         state_location = record["state_locations"][pin.folder]
-        summaries.append(intent_plan_summary(pin, state_location, output))
+        reviews.append(folder_review(pin, state_location, output))
         earlier = lookup.for_state(state_location)
         if earlier is not None:
             findings.append(UnmergedApplyFinding(pin.folder, earlier, plan_destroy_count(output)))
     body = intent_success_comment(
-        intent, plan_summaries=summaries, warning=unmerged_apply_warning(repo_name, findings, action)
-    )
-    body = _with_intent_command_context(
-        {**webhook, "commit_hash": record["commit_hash"]},
-        action,
-        body,
-        comment_removed=False,
-        live_comment_suffix="cleanup deferred to terminal comment",
+        intent, reviews=reviews, warning=unmerged_apply_warning(repo_name, findings, action),
+        request=_request_line(webhook),
     )
     try:
         intent_comment_id = _post_comment(pull_request, body)
@@ -538,51 +546,8 @@ def confirm_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         github=pull_request.github,
     )
     if failures or confirmed is None:
-        body = _with_intent_command_context(
-            webhook,
-            action,
-            intent_failure_comment(
-                action, failures or [IntentGateFailure("confirmation failed")]
-            ),
-        )
-        confirmation_comment_id = (
-            webhook.get("comment_id")
-            if isinstance(webhook.get("comment_id"), int)
-            else None
-        )
-        if _post_comment(pull_request, body) is not None:
-            related_ids: list[int | None] = [confirmation_comment_id]
-            if not _intent_is_not_ready(failures):
-                record = get_intent(token)
-                record_matches_current_request = (
-                    record is not None
-                    and intent_record_matches_current_request(
-                        record,
-                        trigger_id=trigger_id,
-                        pr_number=pr_number,
-                        action=action,
-                    )
-                )
-                if record_matches_current_request and record is not None:
-                    related_ids.extend(
-                        [
-                            own_comment_id(pull_request.client, repo_name, record.intent_comment_id),
-                            record.requested_comment_id,
-                        ]
-                    )
-                _delete_comments_after_replacement(pull_request, related_ids)
-                if record is None or record_matches_current_request:
-                    _delete_stale_confirm_token_comments_after_replacement(
-                        pull_request,
-                        token,
-                        exclude_comment_ids={
-                            comment_id
-                            for comment_id in related_ids
-                            if isinstance(comment_id, int)
-                        },
-                    )
-            else:
-                _delete_comments_after_replacement(pull_request, related_ids)
+        failures = failures or [IntentGateFailure("confirmation failed")]
+        _post_confirm_refusal(pull_request, webhook, action, token, trigger_id, failures)
         return {
             **event,
             "confirm_token": None,
@@ -590,8 +555,8 @@ def confirm_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             "intent_failures": [item.message for item in failures],
         }
     _record_confirmed_pipeline_metadata(event, confirmed)
-    # The request, intent, and confirmation comments stay until the terminal
-    # apply/destroy comment exists; the render handler deletes them then.
+    # The request and confirmation comments stay until the result exists; the render handler
+    # deletes them then. The prompt becomes the progress and the result of this run.
     webhook_updates: dict[str, Any] = {"commit_hash": commit_hash}
     if isinstance(confirmed.get("pipeline"), str):
         webhook_updates["pipeline"] = confirmed["pipeline"]

@@ -27,13 +27,6 @@ def delete_acknowledged_command_comment(
         raise
 
 
-def own_comment_id(client: GitHubClient, repo: str, comment_id: object) -> int | None:
-    """Return a stored bot comment id only while the current token's owner wrote it."""
-    if isinstance(comment_id, int) and client.owns_comment(repo, comment_id):
-        return comment_id
-    return None
-
-
 def delete_acknowledged_command_comments(
     client: GitHubClient,
     repo: str,

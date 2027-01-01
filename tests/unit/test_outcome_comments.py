@@ -86,7 +86,7 @@ def test_plan_separates_deletion_from_replacement_and_keeps_the_native_totals(to
         "The plan prints this as 3 to add, 2 to change, 3 to destroy. A replacement counts as one add and one destroy."
         in visible
     )
-    assert '- `terraform_data.each["b@x.com"]`: reason `because key ["b@x.com"] is not in for_each map`' in visible
+    assert '- `terraform_data.each["b@x.com"]`: because `key ["b@x.com"] is not in for_each map`' in visible
     assert "- `terraform_data.cbd`: created first, then the old one is deleted" in visible
     assert "- `terraform_data.rep`: deleted first, then created again" in visible
 

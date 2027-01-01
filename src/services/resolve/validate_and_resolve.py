@@ -488,7 +488,11 @@ def _resolve(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             item["source_plan_run_id"] = source_plan_run_id
             grace_seconds = config.resolved_grace_seconds(action)
             item["grace_seconds"] = grace_seconds
-            item["command_context"] = _mutation_command_context(event)
+            item["command_context"] = {
+                **_mutation_command_context(event),
+                "folder_number": len(candidates) + 1,
+                "folder_count": len(folders),
+            }
         folder_windows.append((budget, grace_seconds))
         validate_folder_config_outer_size(raw)
         candidates.append(item)

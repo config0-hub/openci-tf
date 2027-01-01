@@ -21,6 +21,7 @@ from src.services import unmerged_apply
 from src.services.orchestration import finalize_run
 from src.services.render import handler as render
 from src.services.resolve import validate_and_resolve as resolve
+from tests.helpers.comment_client import CommentClient
 
 RUN_ID = "1787660208876.7e34ddd6"
 ACCOUNT = "123456789012"
@@ -92,6 +93,8 @@ class ReadRun:
         self.rows: dict[str, dict[str, Any]] = {}
         self.run: dict[str, Any] = {"status": "running"}
         self.comments: dict[str, str] = {}
+        # An apply or destroy writes its one comment here.
+        self.github = CommentClient()
         self._action = ""
         self._wire(monkeypatch)
 
@@ -128,13 +131,13 @@ class ReadRun:
             },
             render: {
                 "get_github_token": lambda *_: "token",
-                "GitHubClient": lambda *_: object(),
+                "GitHubClient": lambda *_: self.github,
                 "_artifact_list_prefix": lambda **scope: scope["folder"],
                 "list_text_prefix": self._artifacts,
                 "_plan_artifact_metadata": lambda *_, **__: None,
                 "_delete_and_repost": self._comment,
-                "_delete_and_repost_unmanaged": lambda _c, _r, _p, body, kind: self._comment(
-                    None, None, None, body, kind, ""
+                "_delete_and_repost_unmanaged": lambda _c, _r, _p, body: self._comment(
+                    None, None, None, body, "pipeline-failure", ""
                 ),
                 "_delete_generated_comment": lambda *_, **__: None,
                 "_delete_transient_status_comment": lambda *_: [],

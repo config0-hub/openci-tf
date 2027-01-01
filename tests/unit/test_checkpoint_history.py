@@ -12,7 +12,7 @@ from src.domain.formatters.artifacts import checkpoint_plan, stored_checkpoint_r
 from src.domain.formatters.plan_diff import plan_diff
 from src.domain.run.limits import MAX_FOLDER_PATH_LENGTH, MAX_FOLDERS_PER_REQUEST
 from src.services.render import handler as render
-from tests.helpers.fake_github import FakeGitHub
+from tests.helpers.fake_github import PR_NUMBER, REPO, FakeGitHub
 from tests.unit.test_outcome_lifecycle import _apply_step, _registry, github, saved  # noqa: F401
 
 _HIDDEN = "sample-hidden"
@@ -76,15 +76,18 @@ def test_a_later_step_hides_secrets_in_the_comment_and_in_the_saved_rows(
     github: FakeGitHub, saved: dict[str, Any], monkeypatch: pytest.MonkeyPatch, old: Any  # noqa: F811
 ) -> None:
     _registry(monkeypatch, [])
-    comment_id = github.add_comment("pat-owner", f"older comment with {_HIDDEN}-one")
+    # An older release kept one comment for all steps, and this line named it.
+    marker = f"comment_object_id: {REPO}:::pr-{PR_NUMBER}::apply:all"
+    comment_id = github.add_comment("pat-owner", f"older comment with {_HIDDEN}-one\n\n{marker}")
     row = old()
     saved.update(comment_id=comment_id, checkpoint_rows=[row])
     _apply_step(2, "infra/b")
     _apply_step(3, "infra/c")
 
-    [body] = github.bodies("pat-owner")
-    assert _HIDDEN not in body and _HIDDEN not in json.dumps(saved["checkpoint_rows"])
-    assert saved["comment_id"] == comment_id and "**3 confirmed succeeded**" in body
+    second, body = github.bodies("pat-owner")
+    assert comment_id not in github.comments and "**2 confirmed succeeded**" in second
+    assert _HIDDEN not in second + body and _HIDDEN not in json.dumps(saved["checkpoint_rows"])
+    assert "**3 confirmed succeeded**" in body
     # The rest of the evidence keeps its text and its colors.
     assert "```diff\n" + "\n".join(_SHOWN) + "\n```" in body
     stored = saved["checkpoint_rows"][0]

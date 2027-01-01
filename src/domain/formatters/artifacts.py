@@ -7,7 +7,6 @@ from __future__ import annotations
 import html
 import json
 import re
-import time
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from typing import Any
@@ -32,7 +31,6 @@ from src.domain.formatters.comment_bounds import (  # noqa: F401  (re-exported)
     _TRUNCATION_NOTE,
     bound_comment,
 )
-from src.domain.github.comment_object_id import body_has_status_comment_marker_prefix
 from src.domain.run.outcome import is_config_failure
 from src.domain.formatters.command_text import (
     normalized_command_context_line,
@@ -62,10 +60,8 @@ _MAX_CONFIGURATION_ERROR_CHARS = 465
 _ACCOUNT_ID = re.compile(r"^\d{12}$")
 _COMMENT_OBJECT_ID_LINE = re.compile(r"\bcomment_object_id\s*:", re.IGNORECASE)
 _HIDDEN_AUDIT_ROW_ID = re.compile(r"<!--\s*[dl]:[^\s>]+\s*-->")
-_HIDDEN_DELIVERY_ID_LINE = re.compile(
-    r"^\s*<!--\s*openci-tf:[^>]*\bdelivery:[^>]+-->\s*$"
-)
-_LEGACY_COMMENT_ID_LINE = re.compile(r"^\s*#openci-tf:::(?:tag::|status_comment\b).*$")
+_HIDDEN_ID_LINE = re.compile(r"<!--\s*#?openci-tf:")
+_LEGACY_COMMENT_ID_LINE = re.compile(r"^\s*(?:<!--\s*)?#?openci-tf:::(?:tag::|status_comment\b).*$")
 _IDENTITY_LINE_PLACEHOLDER = "[identity-line-removed]"
 
 
@@ -81,7 +77,7 @@ def _is_comment_identity_line(line: str) -> bool:
     return (
         _COMMENT_OBJECT_ID_LINE.search(line) is not None
         or _HIDDEN_AUDIT_ROW_ID.search(line) is not None
-        or _HIDDEN_DELIVERY_ID_LINE.match(line) is not None
+        or _HIDDEN_ID_LINE.search(line) is not None
         or _LEGACY_COMMENT_ID_LINE.match(line) is not None
     )
 
@@ -117,11 +113,12 @@ def _require_account_id(outcome: dict[str, Any], folder: str) -> str:
 def _running_label(action: str) -> str:
     return {
         "plan": "Planning",
-        "drift": "Drift check running",
-        "report": "Report running",
-        "apply": "Apply running",
-        "destroy": "Destroy running",
-    }.get(action, f"{action.title()} running")
+        "plan_destroy": "Planning a destroy",
+        "drift": "Checking for drift",
+        "report": "Preparing a report",
+        "apply": "Applying",
+        "destroy": "Destroying",
+    }[action]
 
 
 def _wrap_collapsed(summary_line: str, body: str) -> str:
@@ -195,23 +192,6 @@ def _describe_command_line(
     return normalized_command_context_line(" ".join(parts))
 
 
-def _triggering_comment_line(
-    comment_id: int | None,
-    *,
-    comment_link: str | None = None,
-    removed: bool = False,
-    live_suffix: str | None = None,
-) -> str | None:
-    if comment_id is None:
-        return None
-    if removed or not comment_link:
-        return (
-            f"- triggering comment id: `{comment_id}` (removed after acknowledgement)"
-        )
-    suffix = f" ({live_suffix})" if live_suffix else ""
-    return f"- triggering comment: [{comment_id}]({comment_link}){suffix}"
-
-
 # No comment started the run, so there is no command to show or repeat.
 _AUTO_PLAN_TRIGGER = "Automatic plan of changed folders"
 
@@ -281,60 +261,9 @@ def prominent_command_header(
     return f"{line}\n{actors}" if actors else line
 
 
-def command_context_block(
-    *,
-    action: str,
-    folders: list[str] | None = None,
-    all_flag: bool = False,
-    affected_flag: bool = False,
-    comment_body: str | None = None,
-    comment_id: int | None = None,
-    comment_link: str | None = None,
-    run_id: str | None = None,
-    commit_hash: str | None = None,
-    comment_removed: bool = False,
-    triggering_comment_live_suffix: str | None = None,
-    pipeline: str | None = None,
-    pipeline_step: int | None = None,
-) -> str:
-    """Concise command-scoped header for bot PR comments."""
-    command_line = _describe_command_line(
-        action,
-        folders=folders,
-        all_flag=all_flag,
-        affected_flag=affected_flag,
-        comment_body=comment_body,
-        pipeline=pipeline,
-        pipeline_step=pipeline_step,
-    )
-    lines = ["### openci-tf command", "", f"- command: `{command_line}`"]
-    trigger_line = _triggering_comment_line(
-        comment_id,
-        comment_link=comment_link,
-        removed=comment_removed,
-        live_suffix=triggering_comment_live_suffix,
-    )
-    if trigger_line:
-        lines.append(trigger_line)
-    if run_id:
-        lines.append(f"- run id: `{run_id}`")
-    if commit_hash:
-        lines.append(f"- commit: `{_short_hash(commit_hash)}`")
-    return "\n".join(lines)
-
-
-def _metadata_comment_line(
-    comment_id: int | None,
-    *,
-    label: str,
-    comment_link: str | None = None,
-    comments_removed: bool = False,
-) -> str | None:
-    if comment_id is None:
-        return None
-    if comments_removed or not comment_link:
-        return f"- {label} ID: `{comment_id}`"
-    return f"- {label}: [{comment_id}]({comment_link})"
+def _comment_link_line(label: str, link: str | None, *, removed: bool) -> str | None:
+    """Link a source comment. One that is removed leaves nothing to open."""
+    return None if removed or not link else f"- [{label}]({link})"
 
 
 def metadata_section(
@@ -344,7 +273,6 @@ def metadata_section(
     all_flag: bool = False,
     affected_flag: bool = False,
     comment_body: str | None = None,
-    comment_id: int | None = None,
     comment_link: str | None = None,
     run_id: str | None = None,
     commit_hash: str | None = None,
@@ -352,10 +280,8 @@ def metadata_section(
     pipeline: str | None = None,
     pipeline_step: int | None = None,
     requested_comment_body: str | None = None,
-    requested_comment_id: int | None = None,
     requested_comment_link: str | None = None,
     confirmation_comment_body: str | None = None,
-    confirmation_comment_id: int | None = None,
     confirmation_comment_link: str | None = None,
     account_id: str | None = None,
     source_plan_run_id: str | None = None,
@@ -366,6 +292,7 @@ def metadata_section(
     if action == "report":
         return ""
     lines: list[str] = []
+    sources: tuple[tuple[str, str | None], ...] = (("Command comment", comment_link),)
     if action in {"apply", "destroy"}:
         confirmation_line = (
             normalized_command_context_line(confirmation_comment_body)
@@ -373,42 +300,17 @@ def metadata_section(
             else f"tf {action} confirm <redacted>"
         )
         lines.append(f"- Confirmation command: `{confirmation_line}`")
-        requested_line = _metadata_comment_line(
-            requested_comment_id,
-            label="Requested comment",
-            comment_link=requested_comment_link,
-            comments_removed=comments_removed,
-        )
-        if requested_line:
-            lines.append(requested_line)
-        confirmation_line_item = _metadata_comment_line(
-            confirmation_comment_id,
-            label="Confirmation comment",
-            comment_link=confirmation_comment_link,
-            comments_removed=comments_removed,
-        )
-        if confirmation_line_item:
-            lines.append(confirmation_line_item)
-    else:
-        trigger_line = _metadata_comment_line(
-            comment_id,
-            label="Triggering comment",
-            comment_link=comment_link,
-            comments_removed=comments_removed,
-        )
-        if trigger_line:
-            lines.append(trigger_line)
+        sources = (("Requested comment", requested_comment_link), ("Confirmation comment", confirmation_comment_link))
+    for label, link in sources:
+        if line := _comment_link_line(label, link, removed=comments_removed):
+            lines.append(line)
     if run_id:
         lines.append(f"- Run ID: `{run_id}`")
     if include_source_plan_run_id and source_plan_run_id:
-        source_label = (
-            "source destroy-plan run id"
-            if action == "destroy"
-            else "source plan run id"
-        )
+        source_label = "Source destroy plan run ID" if action == "destroy" else "Source plan run ID"
         lines.append(f"- {source_label}: `{source_plan_run_id}`")
     if include_account and account_id:
-        lines.append(f"- account: `{account_id}`")
+        lines.append(f"- Account: `{account_id}`")
     if not lines:
         return ""
     return run_details("\n".join(lines))
@@ -556,6 +458,9 @@ _MUTATION_GROUPS = (
 )
 
 
+_MUTATION_ICONS = {state: icon for state, icon, _, _ in _MUTATION_GROUPS}
+
+
 def _mutation_entry(outcome: dict[str, Any], state: str) -> str:
     """Say what one folder recorded. Without recorded totals the entry gives none."""
     result = outcome.get("apply_result")
@@ -593,16 +498,11 @@ def _mutation_summary(
 def invalid_command_rejection_comment(
     *,
     parse_error: str,
-    comment_id: int | None = None,
     comment_link: str | None = None,
     comment_body: str | None = None,
 ) -> str:
     """Bot comment when a PR command fails grammar validation."""
-    trigger = (
-        f"[comment {comment_id}]({comment_link})"
-        if comment_id is not None and comment_link
-        else (f"comment `{comment_id}`" if comment_id is not None else "your comment")
-    )
+    trigger = f"[your comment]({comment_link})" if comment_link else "your comment"
     detail = ""
     if comment_body and comment_body.strip():
         redacted = normalized_command_context_line(comment_body)
@@ -612,16 +512,11 @@ def invalid_command_rejection_comment(
 
 def closed_pr_rejection_comment(
     *,
-    comment_id: int | None = None,
     comment_link: str | None = None,
     comment_body: str | None = None,
 ) -> str:
     """Bot comment when a command is ignored because the PR is closed or merged."""
-    trigger = (
-        f"[comment {comment_id}]({comment_link})"
-        if comment_id is not None and comment_link
-        else (f"comment `{comment_id}`" if comment_id is not None else "your comment")
-    )
+    trigger = f"[your comment]({comment_link})" if comment_link else "your comment"
     detail = ""
     if comment_body and comment_body.strip():
         redacted = normalized_command_context_line(comment_body)
@@ -1364,98 +1259,60 @@ def _report_summary(
     return "\n".join(lines)
 
 
-def status_comment_marker(run_id: str, *, now: int | None = None) -> str:
-    """Run-specific hidden marker for transient in-progress CI status comments."""
-    expire_epoch = str((now if now is not None else int(time.time())) + 3600)
-    return f"#openci-tf:::status_comment\t{run_id}\t{expire_epoch}"
-
-
 def status_comment_marker_prefix(run_id: str) -> str:
     """Prefix that uniquely identifies one run's transient status comment."""
     return f"#openci-tf:::status_comment\t{run_id}\t"
 
 
-def ensure_trailing_status_comment_marker(body: str, run_id: str) -> str:
-    """Keep this run's transient status marker as the final non-empty line."""
-    prefix = status_comment_marker_prefix(run_id)
-    marker: str | None = None
-    kept: list[str] = []
-    for line in body.splitlines():
-        stripped = line.strip()
-        if stripped.startswith(prefix):
-            marker = stripped
-            continue
-        kept.append(line)
-    if marker is None:
-        return body
-    while kept and not kept[-1].strip():
-        kept.pop()
-    kept.extend(["", marker])
-    return "\n".join(kept)
+def _progress_note(console_url: str | None) -> str:
+    execution = f"[Step Functions execution]({console_url})" if console_url else "Step Functions execution"
+    return (
+        "openci-tf replaces this text with the result of the run. To stop the run before a folder starts, stop the "
+        f"{execution} during the wait of that folder. openci-tf cannot update this comment after that."
+    )
 
 
-def bound_status_progress_comment(
-    body: str, run_id: str, *, max_chars: int = _MAX_COMMENT_CHARS
-) -> str:
-    """Bound a mutation progress body while preserving the run status marker as a suffix."""
-    prefix = status_comment_marker_prefix(run_id)
-    if not body_has_status_comment_marker_prefix(body, prefix):
-        raise ValueError(
-            f"mutation progress body missing trailing status marker for run {run_id}"
-        )
-    marker: str | None = None
-    kept: list[str] = []
-    for line in body.splitlines():
-        stripped = line.strip()
-        if stripped.startswith(prefix):
-            if marker is not None:
-                raise ValueError(
-                    "mutation progress body must contain exactly one status marker "
-                    f"for run {run_id}"
-                )
-            marker = stripped
-            continue
-        kept.append(line)
-    if marker is None:
-        raise ValueError(
-            f"mutation progress body missing status marker for run {run_id}"
-        )
-    while kept and not kept[-1].strip():
-        kept.pop()
-    visible = "\n".join(kept)
-    return bound_comment(visible, max_chars=max_chars, suffix=f"\n\n{marker}")
+def _wait_words(seconds: int) -> str:
+    return f"starts after a wait of {seconds} second{'' if seconds == 1 else 's'}" if seconds else "starts next"
 
 
-def mutation_status_comment_in_progress(
+def mutation_confirmed_comment(*, action: str, waits: list[tuple[str, int]], console_url: str | None) -> str:
+    """Show an accepted confirmation. ``waits`` has each folder in run order, with its wait in seconds."""
+    only = inline_code(waits[0][0]) if len(waits) == 1 else _folder_count(len(waits))
+    lines = [f"## {PENDING_MARK} {_ACTION_NAMES[action]} confirmed: {only}", ""]
+    lines += [f"- {PENDING_MARK} {inline_code(folder)}: {_wait_words(seconds)}" for folder, seconds in waits]
+    if len(waits) > 1:
+        lines += ["", "The folders run one after the other. A failure stops the folders after it."]
+    return "\n".join([*lines, "", _progress_note(console_url)])
+
+
+def mutation_progress_comment(
     *,
     action: str,
     folder: str,
-    commit_hash: str,
-    grace_seconds: int,
-    console_url: str,
-    run_id: str,
-    codebuild_url: str | None = None,
+    account_id: str,
+    number: int,
+    count: int,
+    finished: list[dict[str, Any]],
+    console_url: str | None,
+    codebuild_url: str | None,
     codebuild_account_id: str | None = None,
-    now: int | None = None,
 ) -> str:
-    """In-progress comment for apply/destroy with grace period and execution links."""
-    verb = action.title()
-    lines = [
-        f"## {PENDING_MARK} {verb} in progress — {inline_code(folder)}",
-        "",
-        f"- commit: `{commit_hash[:7] if commit_hash else 'unknown'}`",
-        f"- grace period: {grace_seconds}s — stop the outer Step Functions execution during this wait to abort before CodeBuild starts",
-        f"- [Step Functions execution]({console_url})",
-    ]
-    if codebuild_url:
-        account_note = (
-            f" — hub account `{codebuild_account_id}`; switch the AWS console to this account first"
-            if codebuild_account_id
-            else ""
-        )
-        lines.append(f"- [CodeBuild job]({codebuild_url}){account_note}")
-    lines.extend(["- status: in_progress", "", status_comment_marker(run_id, now=now)])
-    return "\n".join(lines)
+    """Show the running folder, and what the folders before it recorded."""
+    position = f" (folder {number} of {count})" if count > 1 else ""
+    lines = [f"## {PENDING_MARK} {_running_label(action)} {inline_code(folder)}{position}", ""]
+    for row in finished:
+        state = _row_state(row)
+        lines.append(f"- {_MUTATION_ICONS[state]} {inline_code(row.get('folder', 'unknown'))}: {_mutation_entry(row, state)}")
+    account = f" in account {inline_code(account_id)}" if account_id else ""
+    lines.append(f"- {PENDING_MARK} {inline_code(folder)}{account}: sent to CodeBuild, no result yet")
+    if waiting := count - number:
+        lines.append(f"- {_folder_count(waiting)} still to start")
+    lines += ["", "openci-tf replaces this text with the result of the run."]
+    links = _execution_lines(
+        console_url=console_url, codebuild_url=codebuild_url, codebuild_account_id=codebuild_account_id
+    )
+    return "\n\n".join(["\n".join(lines), run_details(links)]).rstrip()
 
 
 def _result_block(outcome: dict[str, Any], state: str) -> list[str]:
@@ -1625,7 +1482,7 @@ def _pinned_plan_block(text: str, *, full_plan: bool) -> str:
     if not view.text:
         return ""
     full = "The full plan is in the run files." if full_plan else ""
-    return _wrap_collapsed("Show the approved plan", _plan_fence(view, full_plan=full))
+    return _wrap_collapsed(_PLAN_TITLE, _plan_fence(view, full_plan=full))
 
 
 _NO_FOLDER_STARTED = frozenset(
@@ -1724,6 +1581,46 @@ def _stopped_links_block(links: dict[str, str]) -> str:
             break
         shown.append(text)
     return run_details(*shown)
+
+
+_PLAN_TITLE = "Show the approved plan"
+_PLAN_LEFT_OUT = "The approved plan is left out to fit this comment. Open the run files to read it."
+
+
+def mutation_result_comment(overview: str, folders: list[tuple[dict[str, Any], str]], *, max_chars: int) -> str:
+    """Join the folder results of one run. The list of all results comes first and is never cut.
+
+    ``folders`` has each outcome with its own result text. Failures come before successes. When the room
+    ends, a folder first loses its plan text and then its section, and the comment says so.
+    """
+    order = {state: rank for rank, (state, *_) in enumerate(_MUTATION_GROUPS)}
+    parts, links, left_out = [overview], {}, 0
+    texts = []
+    for outcome, body in sorted(folders, key=lambda item: order[mutation_state(item[0])]):
+        visible, details = split_run_details(body)
+        folder = str(outcome.get("folder") or "unknown")
+        if details:
+            links[folder] = f"**Folder {inline_code(folder)}**\n\n{details}"
+        texts.append((outcome, folder, visible))
+    linked = _stopped_links_block(links)
+    room = max_chars - len(overview) - len(linked) - 200
+    for outcome, folder, visible in texts:
+        plain = visible.split(f"<details>\n<summary>{_PLAN_TITLE}</summary>", 1)[0].rstrip()
+        for text in dict.fromkeys((visible, f"{plain}\n\n{_PLAN_LEFT_OUT}")):
+            section = (
+                _wrap_collapsed(f"{_MUTATION_ICONS['succeeded']} {inline_code(folder)}", text)
+                if mutation_state(outcome) == "succeeded"
+                else text
+            )
+            if len(section) + 2 <= room:
+                parts.append(section)
+                room -= len(section) + 2
+                break
+        else:
+            left_out += 1
+    if left_out:
+        parts.append(f"The details of {_folder_count(left_out)} are left out to fit this comment. The list above has every result.")
+    return "\n\n".join(part for part in [*parts, linked] if part)
 
 
 def _failed_folder_lines(folder: str, row: dict[str, Any] | None, action: str, *, submitted: bool) -> list[str]:

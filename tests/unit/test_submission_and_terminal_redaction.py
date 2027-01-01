@@ -11,7 +11,6 @@ from pathlib import Path
 import pytest
 from botocore.exceptions import ClientError
 
-from src.core.models import FolderConfig
 from src.core.terminal_evidence import (
     MAX_TERMINAL_EVIDENCE_FIELDS,
     MAX_TERMINAL_EVIDENCE_ITEMS,
@@ -216,7 +215,6 @@ def test_engine_acceptance_survives_progress_comment_failure(monkeypatch) -> Non
     result.update(
         prepare_and_submit._notify_after_acceptance(
             event=event,
-            config=FolderConfig(account_alias="target"),
             lane_mode="apply",
             result=result,
         )
