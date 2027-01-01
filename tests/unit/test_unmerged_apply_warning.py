@@ -802,6 +802,31 @@ def test_secrets_in_a_title_are_redacted_everywhere(
             assert secret not in text
 
 
+@pytest.mark.parametrize("prefix", ["", "t" * 80 + " "], ids=["short", "at-the-title-limit"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        "https://sample:`{left}{right}`@example.com/x",
+        "https://sample:``{left}`{right}``@example.com/x",
+        "https://`sample`:{left}`{right}@example.com/x",
+        "Authorization: <!-- x -->Bearer {left}{right}",
+        "Authorization: <!--x-->Bearer {left}{right}",
+        "Authorization:<!-- x --><!-- y --> Bearer {left}{right}",
+        "Authorization: <!-- x -->Bearer `{left}`{right}",
+        "Authorization: <!-- x -->Basic {left}{right}",
+        "Authorization: <!-- x --> Basic {left}",
+    ],
+)
+def test_markup_beside_a_label_cannot_hide_a_secret(
+    world: _World, template: str, prefix: str
+) -> None:
+    left, right = "Left" * 3, "Right" * 3
+    title = prefix + template.format(left=left, right=right) + " now"
+    for text in _title_surfaces(world, title):
+        assert "***" in text
+        assert "Left" not in text and "Right" not in text
+
+
 @pytest.mark.parametrize("shown", [1, 4, 12, 39, 40])
 def test_a_secret_cut_by_the_title_limit_leaves_no_fragment(world: _World, shown: int) -> None:
     token = _fake_token()
@@ -820,6 +845,12 @@ def test_a_secret_cut_by_the_title_limit_leaves_no_fragment(world: _World, shown
 def test_an_ordinary_title_is_unchanged(world: _World, title: str) -> None:
     for text in _title_surfaces(world, title):
         assert title in text
+
+
+def test_markup_without_a_secret_keeps_the_title(world: _World) -> None:
+    title = "Add `token`<!-- x --> page to `https://example.com/a`"
+    for text in _title_surfaces(world, title):
+        assert "Add token page to https://example.com/a" in text
 
 
 def test_oversized_comments_keep_warning_token_and_json(world: _World) -> None:

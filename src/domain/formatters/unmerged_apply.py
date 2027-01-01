@@ -71,11 +71,20 @@ def _one_line(text: str) -> str:
     return _cut(_clean(text))
 
 
+def _adds_no_text(line: str, allowed: str) -> bool:
+    """Say whether ``allowed`` holds every letter and digit of ``line``, in the same order."""
+    rest = iter(allowed)
+    return all(character in rest for character in line if character.isalnum())
+
+
 def _title_line(title: str) -> str:
     """Return the title as one line. Redact before the cut, which could leave part of a secret."""
     # Redact before cleaning can split a secret, and again after it joins a label to its value.
     whole_words = _MARKUP_IN_WORD_RE.sub("\u200b", title).replace("`", " ")
-    return _cut(redact_text(_clean(redact_text(whole_words))))
+    line = redact_text(_clean(redact_text(whole_words)))
+    # Markup next to a label can still hide a secret above. Show none of a title that leaks one.
+    allowed = (_clean(redact_text(title)), redact_text(_clean(title)))
+    return _cut(line) if all(_adds_no_text(line, text) for text in allowed) else "***"
 
 
 def _count_lines(findings: list[UnmergedApplyFinding]) -> list[str]:
