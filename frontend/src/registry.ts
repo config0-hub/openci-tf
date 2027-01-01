@@ -126,19 +126,29 @@ export function runTarget(run: RunRecord, folders: FolderRecord[]) {
 
 export const isPlan = (run: RunRecord) => ["plan", "report", "plan_destroy"].includes(run.action);
 
+export const isMutation = (run: RunRecord) => run.action === "apply" || run.action === "destroy";
+// Only a confirmed run records folders, so a folder row settles it.
+export const mutationPhase = (run: RunRecord, folders: FolderRecord[]) => (folders.length ? "confirmation" : run.phase);
+
 export interface PlanTotals extends PlanCounts {
   note?: string;
 }
 export function planTotals(run: RunRecord, folders: FolderRecord[]): PlanTotals | undefined {
-  if (!isPlan(run)) return;
-  const counts = folders.flatMap((folder) => folder.plan_counts ?? []);
+  return isPlan(run) ? addCounts(run, folders, folders.flatMap((folder) => folder.plan_counts ?? [])) : undefined;
+}
+/** Add up what an apply or destroy printed. Undefined means that no folder recorded totals, which is not zero. */
+export function recordedTotals(run: RunRecord, folders: FolderRecord[]): PlanTotals | undefined {
+  return addCounts(run, folders, folders.flatMap((folder) => folder.apply_result?.totals ?? []));
+}
+function addCounts(run: RunRecord, folders: FolderRecord[], counts: PlanCounts[]): PlanTotals | undefined {
   if (!counts.length) return;
+  const expected = Math.max(folders.length, run.folder_count ?? 0);
   const sum = (key: keyof PlanCounts) => counts.reduce((total, count) => total + count[key], 0);
   const note =
     runState(run) === "in-progress"
       ? "So far"
-      : counts.length < folders.length
-        ? `${counts.length} of ${folders.length} folders`
+      : counts.length < expected
+        ? `${counts.length} of ${expected} folders`
         : undefined;
   return { add: sum("add"), change: sum("change"), destroy: sum("destroy"), note };
 }
@@ -198,6 +208,7 @@ export function useRegistry(scope: RunsSearch, enabled: boolean) {
       q.state.data?.pages.some((page) => page.runs.some((r) => runState(r) === "in-progress")) ? 5000 : false,
   });
   const now = serverNow(query.data?.pages[0]);
+  const mutationsListed = query.data?.pages.every((page) => page.mutation_history);
   const runs =
     query.data?.pages
       .flatMap((page) => page.runs)
@@ -223,6 +234,7 @@ export function useRegistry(scope: RunsSearch, enabled: boolean) {
     ...indexRuns(runs, byRun, historyIncomplete),
     query,
     now,
+    mutationsListed,
     pending,
     folderError,
   };

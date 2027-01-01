@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { Link, useSearch } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
-import { planTotals, pullRequest, type PlanTotals, type Row } from "./registry";
+import { isMutation, mutationPhase, planTotals, pullRequest, recordedTotals, type PlanTotals, type Row } from "./registry";
 import { driftResultNote, runState, stateMarks, stateWords, type RunRecord } from "./types";
 
 export function Icon({ name, size = 16 }: { name: string; size?: number }) {
@@ -46,7 +46,8 @@ export function Copy({ value, label }: { value: string; label: string }) {
     </>
   );
 }
-export const verb = (run: RunRecord) => run.action[0].toUpperCase() + run.action.slice(1).replaceAll("_", " ");
+export const verb = (run: RunRecord) =>
+  run.action[0].toUpperCase() + run.action.slice(1).replaceAll("_", " ") + (run.phase === "request" ? " request" : "");
 export function RunIcon({ run }: { run: RunRecord }) {
   const drift = run.action === "drift";
   return (
@@ -109,12 +110,22 @@ const checkWords: Partial<Record<Label, string>> = {
   Skipped: "Check skipped",
   Unknown: "Check status unknown",
 };
+// A finished request only posted a prompt. It must never read as a finished apply or destroy.
+const requestWords: Partial<Record<Label, string>> = {
+  Completed: "Confirmation requested",
+  Failed: "Request stopped",
+  "In progress": "Checking request",
+  Skipped: "Request skipped",
+  Unknown: "Request status unknown",
+};
 export const executionWord = (run: RunRecord, label: Label) =>
-  (run.action === "drift" && checkWords[label]) || label;
+  (run.action === "drift" && checkWords[label]) || (run.phase === "request" && requestWords[label]) || label;
+/** The word beside a separate result. Only a request needs its own. */
+export const listWord = (run: RunRecord, label: Label) => (run.phase === "request" ? executionWord(run, label) : label);
 export const findingWord = (label: Label) =>
   label === "Drifted" ? "Drift found" : label === "Unknown" ? "Drift unknown" : label;
 
-export function PlanChanges({ counts }: { counts: PlanTotals }) {
+export function PlanChanges({ counts, applied }: { counts: PlanTotals; applied?: boolean }) {
   const { add, change, destroy, note } = counts;
   const empty = !note && !add && !change && !destroy;
   return (
@@ -123,7 +134,11 @@ export function PlanChanges({ counts }: { counts: PlanTotals }) {
         "No changes"
       ) : (
         <>
-          <span className="sr">{`${add} to add, ${change} to change, ${destroy} to destroy`}</span>
+          <span className="sr">
+            {applied
+              ? `${add} added, ${change} changed, ${destroy} destroyed`
+              : `${add} to add, ${change} to change, ${destroy} to destroy`}
+          </span>
           {[`+${add}`, `~${change}`, `-${destroy}`].map((text, i) => (
             <span key={i} aria-hidden="true" className={"op " + ([add, change, destroy][i] ? "o" + i : "zero")}>
               {text}
@@ -149,6 +164,13 @@ export function Result({ row, words }: { row: Row; words?: boolean }) {
     ) : (
       status
     );
+  }
+  if (isMutation(row.run)) {
+    const applied = recordedTotals(row.run, row.folders);
+    if (applied) return <PlanChanges counts={applied} applied />;
+    const request = mutationPhase(row.run, row.folders) === "request";
+    const active = runState(row.run) === "in-progress";
+    return <span className="muted">{request ? "No change made" : active ? "No result yet" : "No totals recorded"}</span>;
   }
   const totals = planTotals(row.run, row.folders);
   if (totals) return <PlanChanges counts={totals} />;
@@ -181,7 +203,7 @@ export function RunLink({
         row.target,
         row.result,
         !row.historical && resultAge(row),
-        row.execution,
+        listWord(row.run, row.execution),
         row.run.run_id,
       ]
         .filter(Boolean)

@@ -152,7 +152,7 @@ export async function mockApiResponse(request: Request): Promise<Response> {
     const limit = boundedLimit(url);
     const page = runs.slice(offset, offset + limit);
     const nextCursor = offset + page.length < runs.length ? page.at(-1)?.run_id : undefined;
-    return json({ runs: page, ...(nextCursor ? { cursor: nextCursor } : {}) });
+    return json({ runs: page, mutation_history: true, ...(nextCursor ? { cursor: nextCursor } : {}) });
   }
 
   const foldersMatch = path.match(/^\/runs\/([^/]+)\/folders$/);

@@ -32,11 +32,14 @@ from src.domain.engine.plan_summary import parse_plan_summary, public_address
 from src.domain.engine.run_artifact_layout import RunArtifactLayout
 from src.domain.formatters.unmerged_apply import mask_stored_title
 from src.domain.run.api_authorization import (
+    MUTATION_ACTIONS,
     ApiAuthorizationError,
+    CallerPolicy,
     authorize_admin_read,
     authorize_artifact_read,
     authorize_create_run,
     authorize_list_runs,
+    authorize_mutation_history,
     authorize_read_run,
 )
 from src.domain.run.folder_id import decode_folder_id, encode_folder_id, folder_matches
@@ -71,6 +74,7 @@ from src.services.api.artifact_access import (
     _presign_ttl,
     _s3_parts,
 )
+from src.services.api.mutation_history import mutation_folder, mutation_run
 from src.services.orchestration.start_run import (
     OrchestrationError,
     start_run_from_request,
@@ -145,7 +149,7 @@ def _hide_stored_secrets(record: dict[str, Any]) -> dict[str, Any]:
     for name in ("outcome", "failure", "failure_details"):
         if isinstance(safe.get(name), dict):
             safe[name] = {
-                key: redact_and_bound_terminal_evidence(value) if isinstance(value, str) else value
+                key: redact_and_bound_terminal_evidence(value) if isinstance(value, (str, list, dict)) else value
                 for key, value in safe[name].items()
             }
     earlier = safe.get("unmerged_apply")
@@ -182,7 +186,7 @@ def _run_response_record(record: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(payload.get("pipeline"), str) or not payload.get("pipeline"):
         payload.pop("pipeline", None)
         payload.pop("step_count", None)
-    return payload
+    return mutation_run(payload) if record.get("action") in MUTATION_ACTIONS else payload
 
 
 def _folder_response_rows(
@@ -200,7 +204,7 @@ def _folder_response_rows(
                 # The title, the explanation and the address come from the output too. A title can hold addresses.
                 row["failure_details"] = {
                     key: value for key, value in row["failure_details"].items()
-                    if key not in {"summary", "detail", "address"}
+                    if key in {"stage", "file", "line", "error_count"}
                 }
             outcome = row.get("outcome")
             if isinstance(outcome, dict) and "error" in outcome and not _stopped_before_any_folder(row):
@@ -282,6 +286,14 @@ def _create_run(event: dict[str, Any]) -> dict[str, Any]:
     return _response(202, {"run_id": run_id, "created": created})
 
 
+def _authorize_run_view(event: dict[str, Any], record: dict[str, Any]) -> CallerPolicy:
+    """Check access to the run and folder rows. The manifest and artifact routes never use this check."""
+    trigger_id, action = str(record.get("trigger_id") or ""), str(record.get("action") or "")
+    if action in MUTATION_ACTIONS:
+        return authorize_mutation_history(event, trigger_id=trigger_id)
+    return authorize_read_run(event, trigger_id=trigger_id, action=action)
+
+
 def _get_run(event: dict[str, Any]) -> dict[str, Any]:
     run_id = _path_params(event).get("run_id", "")
     if not _RUN_ID.fullmatch(run_id):
@@ -290,7 +302,7 @@ def _get_run(event: dict[str, Any]) -> dict[str, Any]:
     if not record:
         return _error_response(404, "run not found or expired")
     try:
-        authorize_read_run(event, trigger_id=str(record.get("trigger_id") or ""), action=str(record.get("action") or ""))
+        _authorize_run_view(event, record)
     except ApiAuthorizationError as error:
         return _error_response(403, str(error))
     return _response(200, _run_response_record(record))
@@ -310,7 +322,7 @@ def _list_runs(event: dict[str, Any]) -> dict[str, Any]:
     try:
         items, cursor = list_runs_authorized(
             trigger_ids,
-            actions=policy.actions,
+            actions=policy.actions | MUTATION_ACTIONS if policy.reads_mutation_history else policy.actions,
             repo_filter=params.get("repo"),
             limit=limit,
             cursor=params.get("cursor"),
@@ -318,6 +330,9 @@ def _list_runs(event: dict[str, Any]) -> dict[str, Any]:
     except RunRegistryQueryError as error:
         return _error_response(400, str(error))
     body: dict[str, Any] = {"runs": [_run_response_record(item) for item in items]}
+    if policy.reads_mutation_history:
+        # Without this, a reader could take a list that leaves these runs out for a list that has none.
+        body["mutation_history"] = True
     if cursor:
         body["cursor"] = cursor
     return _response(200, body)
@@ -405,17 +420,16 @@ def _list_folders(event: dict[str, Any]) -> dict[str, Any]:
     if not record:
         return _error_response(404, "run not found or expired")
     try:
-        policy = authorize_read_run(
-            event, trigger_id=str(record.get("trigger_id") or ""), action=str(record.get("action") or "")
-        )
+        policy = _authorize_run_view(event, record)
     except ApiAuthorizationError as error:
         return _error_response(403, str(error))
+    include_text = "text" in policy.artifact_classes
     try:
-        folders = _folder_response_rows(
-            list_folder_records(run_id), include_plan_text="text" in policy.artifact_classes
-        )
+        folders = _folder_response_rows(list_folder_records(run_id), include_plan_text=include_text)
     except ValueError as error:
         return _error_response(500, str(error))
+    if record.get("action") in MUTATION_ACTIONS:
+        folders = [mutation_folder(row, include_addresses=include_text) for row in folders]
     return _response(200, {"folders": folders})
 
 

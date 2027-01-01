@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearch } from "@tanstack/react-router";
-import { pullRequest, useActivity, type Row, type RunsSearch } from "./registry";
-import { Age, Checks, Icon, Result, RunIcon, RunLink, Source, Status, utc, verb } from "./Activity";
+import { isMutation, pullRequest, useActivity, type Row, type RunsSearch } from "./registry";
+import { Age, Checks, Icon, listWord, Result, RunIcon, RunLink, Source, Status, utc, verb } from "./Activity";
 import { needsAttention, openRow, RunMap } from "./RunMap";
 import { retreatCursor } from "./Pagination";
 
@@ -15,6 +15,8 @@ const runFilters: Filter[] = [
   ["failed", "Failed", (row) => row.execution === "Failed"],
   ["busy", "In progress", (row) => row.execution === "In progress"],
 ];
+// Offered only when the API lists these runs, so that zero never stands for "not shown to you".
+const mutationFilter: Filter = ["mutations", "Apply and destroy", ({ run }) => isMutation(run)];
 const driftFilters: Filter[] = [
   ["all", "All targets", () => true],
   ["drifted", "Drifted", (row) => row.result === "Drifted"],
@@ -110,7 +112,7 @@ function tableRow(row: Row, now?: number) {
         <Result row={row} />
       </td>
       <td className="exec">
-        <Status label={row.execution} />
+        <Status label={row.execution}>{listWord(run, row.execution)}</Status>
       </td>
       {checks && (
         <td className="trend">
@@ -140,11 +142,11 @@ function tableRow(row: Row, now?: number) {
 export function RunsIndex() {
   const search = useSearch({ from: "/" });
   const navigate = useNavigate({ from: "/" });
-  const { rows, latest, pending, folderError, unresolved, query, now } = useActivity();
+  const { rows, latest, pending, folderError, unresolved, query, now, mutationsListed } = useActivity();
   const drift = search.view === "drift";
   const map = !drift && search.layout !== "list";
   const [open, setOpen] = useState(false);
-  const groups = drift ? driftFilters : runFilters;
+  const groups = drift ? driftFilters : mutationsListed ? [...runFilters, mutationFilter] : runFilters;
   const [group, label, match] = groups.find(([key]) => key === search.group) ?? groups[0];
   const order = search.order ?? "time-desc";
   const terms = (search.q ?? "").trim().toLowerCase().split(/\s+/);
@@ -362,6 +364,9 @@ export function RunsIndex() {
           </>
         )}
       </div>
+      {!drift && mutationsListed === false && (
+        <p className="muted">Apply and destroy runs are not listed here. Your access does not include their history.</p>
+      )}
       {search.cursor && (
         <Link className="link" to="/" search={{ ...search, ...retreatCursor(search) }}>
           ← Newer runs

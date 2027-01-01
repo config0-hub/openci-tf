@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Config0, Inc.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { finding, folderLocked, isPlan } from "./registry";
+import { finding, folderLocked, isMutation, isPlan, mutationPhase, recordedTotals } from "./registry";
 import { runState, type FieldChange, type FolderRecord, type PlanCounts, type ResourceChange, type RunRecord } from "./types";
 
 // The review order. What a person can lose comes first.
@@ -11,7 +11,6 @@ type ChangeKind = keyof typeof symbols;
 const order = Object.keys(symbols);
 const isKind = (action: string): action is ChangeKind => order.includes(action);
 
-export const isMutation = (run: RunRecord) => run.action === "apply" || run.action === "destroy";
 // An action this console does not know could remove something, so it sorts and filters as if it did.
 export const isDestructive = (action: string) => !isKind(action) || action === "delete" || action === "replace";
 export const changeClass = (action: string) => "op k-" + (isKind(action) ? action : "unknown");
@@ -64,12 +63,14 @@ export function emptyListNote(destructiveOnly: boolean, incomplete: boolean, cou
 
 /** What to show for one side of a field. A sensitive value is never shown, even if one was sent. */
 export function fieldValue(field: FieldChange, side: "before" | "after"): { text: string; literal?: boolean } {
-  if (field.sensitive) return { text: "Sensitive, not shown" };
-  if (side === "after" && field.unknown_after_apply) return { text: "Known after apply" };
-  if (field.multiline) return { text: "Several lines, see Plan text" };
   const value = field[side];
-  if (value !== undefined) return { text: value, literal: true };
-  return { text: field.change === (side === "before" ? "add" : "remove") ? "Not set" : "Not recorded" };
+  const unknown = side === "after" && field.unknown_after_apply;
+  // A new field had no old value, and a removed one has no new value, whatever the other side holds.
+  if (value === undefined && !unknown && field.change === (side === "before" ? "add" : "remove")) return { text: "Not set" };
+  if (field.sensitive) return { text: "Sensitive, not shown" };
+  if (unknown) return { text: "Known after apply" };
+  if (field.multiline) return { text: "Several lines, see Plan text" };
+  return value === undefined ? { text: "Not recorded" } : { text: value, literal: true };
 }
 
 const symbol = /^\s*(-\/\+|\+\/-|<=|[-+~])(?=\s)/;
@@ -85,12 +86,57 @@ export function planLine(line: string): string | undefined {
 }
 
 function appliedTotals(run: RunRecord, folders: FolderRecord[]) {
-  const totals = folders.flatMap((folder) => folder.apply_result?.totals ?? []);
   const headline = `${run.action === "apply" ? "Apply" : "Destroy"} finished`;
-  if (!totals.length || totals.length < Math.max(folders.length, run.folder_count ?? 0))
-    return { headline, detail: "Not every folder recorded totals. See each folder." };
-  const sum = (key: keyof PlanCounts) => totals.reduce((count, item) => count + item[key], 0);
-  return { headline, detail: `Recorded ${sum("add")} added, ${sum("change")} changed, ${sum("destroy")} destroyed.` };
+  const totals = recordedTotals(run, folders);
+  if (!totals || totals.note) return { headline, detail: "Not every folder recorded totals. See each folder." };
+  return { headline, detail: `Recorded ${totals.add} added, ${totals.change} changed, ${totals.destroy} destroyed.` };
+}
+
+function mutationRisk(run: RunRecord, folders: FolderRecord[]): Omit<Risk, "folders"> {
+  const active = runState(run) === "in-progress";
+  const phase = mutationPhase(run, folders);
+  if (phase === "request")
+    return {
+      level: "neutral", headline: "This request changed nothing",
+      detail: `It only asked for a confirmation on the pull request. A confirmed ${run.action} is a run of its own.`,
+    };
+  if (!phase)
+    return {
+      level: "warn", headline: "Result not known",
+      detail: `The record does not show whether this run only asked for the ${run.action} or carried it out. Check the pull request.`,
+    };
+  if (active) return { level: "warn", headline: "Resources may be changing", detail: `The ${run.action} is still running.` };
+  if (!folders.length)
+    return {
+      level: "warn", headline: "No folder result was recorded",
+      detail: "That does not prove that nothing changed. Check the pull request and the target state.",
+    };
+  if (folders.length >= (run.folder_count ?? 0) && folders.every((folder) => folderLocked(run, folder)))
+    return {
+      level: "neutral", headline: "Not started",
+      detail: `Another run held ${folders.length === 1 ? "the folder" : "every folder"}, so this run changed nothing.`,
+    };
+  if (runState(run) === "complete") return { level: "neutral", ...appliedTotals(run, folders) };
+  return {
+    level: "warn", headline: "Resources may have changed",
+    detail: `Check the target state before you repeat the ${run.action}.`,
+  };
+}
+
+/** Split deletions from replacements the way the pull request comment does, and only when every list proves it. */
+function removalWords(folders: FolderRecord[]): string | undefined {
+  let deleted = 0, replaced = 0;
+  for (const { plan_counts: counts, resource_changes: changes, resource_changes_truncated: cut } of folders) {
+    if (!counts || !(counts.add || counts.change || counts.destroy)) continue;
+    if (!changes || cut) return;
+    const count = (action: string) => changes.filter((change) => change.action === action).length;
+    const replace = count("replace");
+    if (count("create") + replace !== counts.add || count("update") !== counts.change || count("delete") + replace !== counts.destroy)
+      return;
+    deleted += count("delete");
+    replaced += replace;
+  }
+  return [deleted && `${deleted} to delete`, replaced && `${replaced} to replace`].filter(Boolean).join(", ");
 }
 
 export interface Risk {
@@ -102,16 +148,7 @@ export interface Risk {
 /** Answer "can this remove something?" and never call missing totals safe. */
 export function runRisk(run: RunRecord, folders: FolderRecord[]): Risk {
   const active = runState(run) === "in-progress";
-  if (isMutation(run)) {
-    return active
-      ? { level: "warn", headline: "Resources may be changing", detail: `The ${run.action} is still running.`, folders: [] }
-      : runState(run) === "complete"
-        ? { level: "neutral", ...appliedTotals(run, folders), folders: [] }
-        : {
-            level: "warn", headline: "Resources may have changed", folders: [],
-            detail: `Check the target state before you repeat the ${run.action}.`,
-          };
-  }
+  if (isMutation(run)) return { ...mutationRisk(run, folders), folders: [] };
   const known = folders.filter((folder) => folder.plan_counts && !folderLocked(run, folder));
   const total = Math.max(folders.length, run.folder_count ?? 0);
   const missing = total - known.length;
@@ -120,11 +157,16 @@ export function runRisk(run: RunRecord, folders: FolderRecord[]): Risk {
   const gap = missing ? `${missing} of ${total} folders ${missing === 1 ? "has" : "have"} no totals.` : "";
   const pending = active ? "The run is not finished." : "";
   const say = (...parts: string[]) => parts.filter(Boolean).join(" ");
-  if (destroys)
+  if (destroys) {
+    const split = removalWords(known);
+    const drift = run.action === "drift";
     return {
-      level: "bad", headline: `${destroys} to destroy`, folders: destroying,
-      detail: say(run.action === "drift" ? "If the code is applied now, replacements included." : "Replacements included.", gap, pending),
+      level: "bad", headline: split ?? `${destroys} to destroy`, folders: destroying,
+      detail: split !== undefined
+        ? say(drift ? "If the code is applied now." : "", gap, pending)
+        : say(drift ? "If the code is applied now, replacements included." : "Replacements included.", gap, pending),
     };
+  }
   if (finding(run) === "Clean") return { level: "ok", headline: "No drift to correct", detail: "", folders: [] };
   if (!known.length || !isPlan(run) && run.action !== "drift")
     return { level: "neutral", headline: "Deletions not known", detail: say("No plan totals were recorded.", pending), folders: [] };

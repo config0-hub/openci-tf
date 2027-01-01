@@ -92,7 +92,7 @@ export function ChangeDetail({ change }: { change: ChangeDetails }) {
       {change.action === "replace" && (
         <p>{(sequence && sequences[sequence]) ?? "The plan did not record which one goes first."}</p>
       )}
-      {reason && <p>Reason in the plan: {reason}</p>}
+      {reason && <p>Reason in the plan: {reason.replace(/^because /, "")}</p>}
       {fields?.map((field, i) => (
         <div className="field" key={i}>
           <h4>
@@ -297,7 +297,7 @@ export function AppliedChanges({ run, result }: { run: RunRecord; result?: Apply
     <section className="resource-changes">
       <h3>
         Recorded {run.action} result
-        {result?.totals && <PlanChanges counts={result.totals} />}
+        {result?.totals && <PlanChanges counts={result.totals} applied />}
       </h3>
       {!result && (
         <p className="warn">
@@ -332,6 +332,7 @@ export function AppliedChanges({ run, result }: { run: RunRecord; result?: Apply
           ))}
         </ul>
       )}
+      {result && !result.operations && <p>Your access does not include the resource names.</p>}
       {result?.operations_truncated && <p className="warn">This list is incomplete. At least one operation is not shown.</p>}
     </section>
   );
