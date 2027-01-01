@@ -15,6 +15,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from src.core.terminal_evidence import MAX_TERMINAL_EVIDENCE_ITEMS
 from src.domain.engine.plan_details import read_masked_details, redact_plan_text
 from src.domain.engine.plan_summary import (
     DESTRUCTIVE_ACTIONS,
@@ -290,16 +291,36 @@ def unfinished_lines(result: object) -> list[str]:
     return lines
 
 
-def cause_lines(details: object) -> list[str]:
-    """Show the redacted first error and where it is. Source lines are never shown."""
-    if not isinstance(details, Mapping) or not details.get("summary"):
-        return []
-    lines = [f"**Error during {inline_code(details.get('stage')).strip('`')}:** {inline_code(details['summary'])}"]
-    if details.get("file"):
-        line = f" line {details['line']}" if type(details.get("line")) is int else ""
-        lines.append(f"**Where:** {inline_code(details['file'])}{line}")
-    if details.get("address"):
-        lines.append(f"**Resource:** {inline_code(details['address'])}")
-    if details.get("detail"):
-        lines.append(f"**Detail:** {inline_code(details['detail'])}")
+def _error_lines(title: str, error: Mapping[str, Any]) -> list[str]:
+    lines = [f"{title} {inline_code(error['summary'])}"]
+    if error.get("file"):
+        line = f" line {error['line']}" if type(error.get("line")) is int else ""
+        lines.append(f"**Where:** {inline_code(error['file'])}{line}")
+    if error.get("address"):
+        lines.append(f"**Resource:** {inline_code(error['address'])}")
+    if error.get("detail"):
+        lines.append(f"**Detail:** {inline_code(error['detail'])}")
     return lines
+
+
+def cause_text(details: object, *, limit: int = MAX_TERMINAL_EVIDENCE_ITEMS) -> str:
+    """Show up to ``limit`` recorded errors, each with its place, and say how many are left out.
+
+    The record is redacted already. Source lines are never in it.
+    """
+    if not isinstance(details, Mapping) or not details.get("summary"):
+        return ""
+    stored = details.get("errors")
+    errors = [item for item in stored if isinstance(item, Mapping) and item.get("summary")] if isinstance(stored, list) else []
+    # A row of an older release has only one error, but it counted them all.
+    shown = (errors or [details])[:limit]
+    count = details.get("error_count")
+    total = max(count, len(errors)) if type(count) is int else len(shown)
+    stage = inline_code(details.get("stage")).strip("`")
+    if total == 1:
+        return "  \n".join(_error_lines(f"**Error during {stage}:**", shown[0]))
+    parts = [f"**{total} errors during {stage}:**"]
+    parts += ["  \n".join(_error_lines(f"**Error {number}:**", error)) for number, error in enumerate(shown, start=1)]
+    if more := total - len(shown):
+        parts.append(f"{more} more error{' is' if more == 1 else 's are'} not shown here. The run files have the full output.")
+    return "\n\n".join(parts)

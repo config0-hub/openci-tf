@@ -43,7 +43,7 @@ from src.domain.formatters.outcome_text import (
     MAX_LISTED_RESOURCES,
     PlanFacts,
     applied_words,
-    cause_lines,
+    cause_text,
     completed_words,
     inline_code,
     plan_facts,
@@ -1419,8 +1419,8 @@ def mutation_terminal_comment(
     elif state != "skipped":
         parts += _result_block(outcome, state)
     if state != "succeeded":
-        if cause := cause_lines(failure_details):
-            parts.append("  \n".join(cause))
+        if cause := cause_text(failure_details):
+            parts.append(cause)
         elif error:
             bounded_error = redact_and_bound_terminal_evidence(error)
             if not isinstance(bounded_error, str):
@@ -1637,9 +1637,8 @@ def _failed_folder_lines(folder: str, row: dict[str, Any] | None, action: str, *
         return [f"### ✅ {name}", f"{_ACTION_NAMES[action]} succeeded: {totals}."]
     title = {"failed": "❌", "unknown": "❔", "skipped": "⏭️"}[state]
     lines = [f"### {title} {name}", *_result_block(row, state)]
-    cause = cause_lines(row.get("failure_details"))
-    if cause:
-        lines.append("  \n".join(cause))
+    if cause := cause_text(row.get("failure_details"), limit=_MAX_ERRORS_OF_SEVERAL_FOLDERS):
+        lines.append(cause)
     elif outcome.get("error"):
         lines.append(_error_block("**Error**", _format_error(outcome)))
     return lines
@@ -1731,6 +1730,8 @@ def pipeline_failure_comment(
 
 
 _MAX_FAILED_FOLDERS = 10
+# Ten failed folders share one comment, so each shows fewer errors than a folder alone.
+_MAX_ERRORS_OF_SEVERAL_FOLDERS = 3
 
 
 def _format_error(outcome: dict[str, Any]) -> str:
@@ -1859,8 +1860,8 @@ def _folder_failure(
     error = _format_error(outcome)[:_MAX_CONFIGURATION_ERROR_CHARS]
     if outcome.get("credential_expired"):
         cause = "The credentials expired while the folder ran."
-    elif lines := cause_lines(details):
-        cause = "  \n".join(lines)
+    elif recorded := cause_text(details):
+        cause = recorded
     else:
         cause = _error_block("**Error**", error)
     parts = [title, plan_check_section([outcome]), cause, fact, step]
