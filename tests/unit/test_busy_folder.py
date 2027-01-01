@@ -192,6 +192,17 @@ def test_the_api_does_not_name_the_run_that_holds_the_folder(
     assert "1.b" not in shown and "destroy" not in shown and "12" not in shown
 
 
+def test_the_record_of_a_skipped_folder_does_not_keep_its_holder(
+    monkeypatch: pytest.MonkeyPatch, registry: Any,  # noqa: F811
+) -> None:
+    """Resolution passes the holder on to the comment alone. Every reader of the run gets the folder record."""
+    monkeypatch.setattr(run_registry, "update_run_status", lambda *_, **__: None)
+    skipped = {"folder": "infra/a", "account_id": _ACCOUNT, "status": "in_progress", "reply": "busy", "holder_run_id": "1.b"}
+    render._update_run_registry({"run_id": "1.a"}, [], "plan", skipped=[skipped])
+    assert registry.items and "1.b" not in json.dumps([dict(item) for item in registry.items.values()], default=str)
+    assert [item["outcome"] for item in registry.items.values() if "outcome" in item] == [{"reply": "busy"}]
+
+
 def test_a_busy_pipeline_plan_is_not_a_configuration_error() -> None:
     outcome = {"folder": "config", "status": "infrastructure_error", "error": "x", "busy": {"folder": "infra/a"}}
     body = render.folder_comment("config", outcome, {}, action="plan", commit_hash=HEAD_SHA, pipeline="data")

@@ -61,17 +61,24 @@ class MutationComment:
         marker = find_mutation_run_marker(body)
         return marker is not None and marker["run_id"] == self.run_id
 
-    def _current(self) -> tuple[int, str] | None:
+    def _current(self, *, ending: bool = False) -> tuple[int, str] | None:
         """Return the comment that the run shows now.
 
         The prompt can name this run and still not be it. When an edit of the prompt is refused, a newer
-        comment takes its place, and the prompt keeps its old text.
+        comment takes its place, and the prompt keeps its old text. So the comments are always listed. When
+        GitHub does not list them, the end of the run still goes to a prompt that names it. Progress does
+        not, because it could repeat what a newer comment shows.
         """
         prompt = _own_body(self.client, self.repo, self.prompt_id)
         rule = (mutation_run_marker_text(self.run_id), self._names_this_run)
-        found = {item["id"]: item["body"] for item in find_bot_comments(self.client, self.repo, self.pr_number, rule)}
-        if prompt is not None and self.prompt_id and self._names_this_run(prompt):
-            found[self.prompt_id] = prompt
+        named = {self.prompt_id: prompt} if prompt is not None and self.prompt_id and self._names_this_run(prompt) else {}
+        try:
+            listed = find_bot_comments(self.client, self.repo, self.pr_number, rule)
+        except requests.RequestException:
+            if not ending or not named:
+                raise
+            listed = []
+        found = {item["id"]: item["body"] for item in listed} | named
         if found:
             # A result always wins over progress. Otherwise the newest comment is the live one.
             return max(found.items(), key=lambda item: (_has_result(item[1]), item[0]))
@@ -95,11 +102,11 @@ class MutationComment:
 
     def show_result(self, body: str) -> int:
         """Show how the run ended. A repeated call gives the same one comment."""
-        return self._publish(self._current(), body, finished=True)
+        return self._publish(self._current(ending=True), body, finished=True)
 
     def show_stop(self, body: str) -> int:
         """Show that the run stopped early. A result that is already there stays, with a warning."""
-        current = self._current()
+        current = self._current(ending=True)
         if current is None or not _has_result(current[1]):
             return self._publish(current, body, finished=True)
         if _STOPPED_AFTER_RESULT in current[1]:

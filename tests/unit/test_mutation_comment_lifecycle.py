@@ -433,6 +433,32 @@ def test_a_stop_after_a_result_that_cannot_be_edited_warns_in_one_comment(
     assert second.count("stopped after it posted this result") == 1 and "2 succeeded" in second
 
 
+@pytest.mark.parametrize("end", ["result", "stop"])
+def test_the_end_of_a_run_shows_also_when_github_does_not_list_the_comments(
+    world: _World, monkeypatch: pytest.MonkeyPatch, end: str
+) -> None:
+    prompt = world.ask()
+    world.confirm()
+    world.start()
+    started = world.only()
+    for folder in _FOLDERS:
+        world.record(folder)
+
+    def unlisted(*_: Any) -> None:
+        raise requests.HTTPError(response=http_response(500, {}))
+
+    monkeypatch.setattr(GitHubClient, "_issue_comments", unlisted)
+    # A newer comment may show more than the prompt, so a step of the run changes and posts nothing.
+    with pytest.raises(requests.HTTPError):
+        world.build("infra/a")
+    assert world.only() == started
+    # The cleanup of older comments needs the list too. It comes after the result.
+    with pytest.raises(requests.HTTPError):
+        world.finish() if end == "result" else world.stop()
+    number, body = world.only()
+    assert number == prompt and find_mutation_run_marker(body) == {"run_id": _RUN, "state": "result"}
+
+
 def test_a_replacement_is_never_the_comment_of_another_run_or_person(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
