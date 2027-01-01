@@ -130,6 +130,10 @@ export const isMutation = (run: RunRecord) => run.action === "apply" || run.acti
 // Only a confirmed run records folders, so a folder row settles it.
 export const mutationPhase = (run: RunRecord, folders: FolderRecord[]) => (folders.length ? "confirmation" : run.phase);
 
+/** Only the step before the first folder records this reason. Any other run without folder rows stays unknown. */
+export const stoppedBeforeFolders = (run: RunRecord, folders: FolderRecord[]) =>
+  !folders.length && run.failure?.stage === "resolve";
+
 export interface PlanTotals extends PlanCounts {
   note?: string;
 }

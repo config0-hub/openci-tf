@@ -11,7 +11,7 @@ import {
 } from "./Activity";
 import {
   checksForSelection, execution, finding, folderAnchor, folderLocked, isConfigFailure, isMutation, isPlan, mutationPhase, pullRequest,
-  pullRequestUrl, resultRechecked, runTarget, targetKey, useActivity,
+  pullRequestUrl, resultRechecked, runTarget, stoppedBeforeFolders, targetKey, useActivity,
 } from "./registry";
 import { runRisk } from "./plan";
 import { AppliedChanges, Changes, planExpired, PlanText, usePlan } from "./PlanEvidence";
@@ -425,6 +425,7 @@ function Overview({ run, folders }: { run: RunRecord; folders: FolderRecord[] })
   const total = Math.max(folders.length, run.folder_count ?? 0);
   const risk = runRisk(run, folders);
   const request = isMutation(run) && mutationPhase(run, folders) === "request";
+  const notStarted = isMutation(run) && stoppedBeforeFolders(run, folders);
   const warned = folders.filter((folder) => folder.unmerged_apply);
   const accounts = [...new Set(folders.map((folder) => folder.account_id).filter(Boolean))];
   const outcome = ["failed", "skipped", "unknown", "in progress", "completed"].flatMap((state) => {
@@ -435,9 +436,9 @@ function Overview({ run, folders }: { run: RunRecord; folders: FolderRecord[] })
     <div className="overview panel">
       <section>
         <h2>Outcome</h2>
-        <p className="lead">{outcome.join(", ") || (request ? "Request only" : isMutation(run) ? "No folder recorded" : "No folder ran")}</p>
+        <p className="lead">{outcome.join(", ") || (request ? "Request only" : notStarted ? "Not started" : isMutation(run) ? "No folder recorded" : "No folder ran")}</p>
         <p>
-          {request
+          {request || notStarted
             ? "No folder was started."
             : folders.length < total
               ? `${folders.length} of ${total} folders recorded.`

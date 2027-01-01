@@ -251,3 +251,17 @@ def test_stored_secrets_are_hidden_again(registry: _Registry, call) -> None:
     row = call(_FOLDERS)[1]["folders"][0]
     assert key not in json.dumps(row)
     assert row["apply_result"]["operations"][0]["address"] == 'aws_a.one["***"]'
+
+
+@pytest.mark.parametrize("action", _MUTATIONS)
+@pytest.mark.parametrize("text", [True, False], ids=["full", "limited"])
+def test_every_reader_gets_the_stage_that_proves_no_folder_started(
+    registry: _Registry, call: Any, action: str, text: bool
+) -> None:
+    """The console says that such a run changed nothing. The stage is its only proof, next to the absent folders."""
+    failure = {"stage": "resolve", "summary": "another run holds folder 'infra/a', so nothing was started"}
+    registry.add("run-1", action, status="failed", failure=failure, confirmed_by="bob")
+
+    status, run = call(_RUN, text=text)
+    assert (status, run["failure"]) == (200, failure)
+    assert call(_FOLDERS, text=text)[1]["folders"] == []

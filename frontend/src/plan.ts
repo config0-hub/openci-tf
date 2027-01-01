@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Config0, Inc.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { finding, folderLocked, isMutation, isPlan, mutationPhase, recordedTotals } from "./registry";
+import { finding, folderLocked, isMutation, isPlan, mutationPhase, recordedTotals, stoppedBeforeFolders } from "./registry";
 import { runState, type FieldChange, type FolderRecord, type PlanCounts, type ResourceChange, type RunRecord } from "./types";
 
 // The review order. What a person can lose comes first.
@@ -99,6 +99,11 @@ function mutationRisk(run: RunRecord, folders: FolderRecord[]): Omit<Risk, "fold
     return {
       level: "neutral", headline: "This request changed nothing",
       detail: `It only asked for a confirmation on the pull request. A confirmed ${run.action} is a run of its own.`,
+    };
+  if (stoppedBeforeFolders(run, folders))
+    return {
+      level: "neutral", headline: "Not started",
+      detail: "This run stopped before it started a folder, so it changed nothing.",
     };
   if (!phase)
     return {

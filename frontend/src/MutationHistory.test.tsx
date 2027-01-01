@@ -114,6 +114,38 @@ describe("a confirmed run", () => {
       .toContain("Resources may have changed");
     expect(detail(run({ status: "skipped", folder_count: 2 }), [locked])).toContain("Resources may have changed");
   });
+  describe.each(["apply", "destroy"] as const)("that stopped (%s)", (action) => {
+    const busy = { stage: "resolve", summary: "another run holds folder 'infra/a', so nothing was started" };
+    const config = folder({
+      folder: "config", folder_id: "Y29uZmln", account_id: "", status: "infrastructure_error", execution_id: "skipped-config",
+      outcome: { error: busy.summary },
+    });
+    const stopped = run({ action, status: "failed", folder_count: 1, failure: busy });
+    it("agrees with its banner when no folder was started", () => {
+      // A caller with limited access receives the same run row and the same reason.
+      for (const folders of [[config], []])
+        for (const record of [stopped, { ...stopped, status: "running" }, { ...stopped, phase: undefined }]) {
+          const html = detail(record, folders);
+          expect(html).toContain("Stopped at resolve: another run holds folder");
+          expect(html).toContain('<p class="lead">Not started</p><p>No folder was started.</p>');
+          expect(html).toContain("This run stopped before it started a folder, so it changed nothing.");
+          expect(html).not.toMatch(/does not prove|No folder result was recorded|may have changed|may be changing|not known|0 of 1/);
+        }
+    });
+    it("stays uncertain without that proof", () => {
+      const unknown = [
+        detail({ ...stopped, failure: undefined }, [config]),
+        detail({ ...stopped, failure: { stage: "apply", summary: "sample" } }, []),
+      ];
+      for (const html of unknown) {
+        expect(html).toContain("That does not prove that nothing changed.");
+        expect(html).not.toMatch(/changed nothing|Not started|No folder was started/);
+      }
+      const reached = detail(stopped, [folder({ status: "failed" })]);
+      expect(reached).toContain("Resources may have changed");
+      expect(reached).not.toMatch(/changed nothing|No folder was started/);
+    });
+  });
   it("keeps running and failed runs uncertain", () => {
     expect(detail(run({ status: "running" }), [folder({ status: "in_progress" })])).toContain("Resources may be changing");
     expect(layouts(run({ status: "running" }), [])[0]).toContain("No result yet");
