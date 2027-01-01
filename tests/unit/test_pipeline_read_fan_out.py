@@ -246,5 +246,7 @@ def test_one_locked_folder_refuses_the_whole_pipeline(definition: dict[str, Any]
     assert run.locks == {"infra/app": "other"}
     # The state machine keeps only the step name. The reason is on the run.
     assert run.run["failure"] == {
-        "stage": "resolve", "summary": "folder 'infra/app' is locked during pipeline resolution",
+        "stage": "resolve", "summary": "another run holds folder 'infra/app', so nothing was started",
     }
+    [body] = [text for text in run.comments.values() if "not started" in text]
+    assert "`infra/app` is in use by another run." in body and "configuration error" not in body.split("**Next:**")[0].split("\n")[0]

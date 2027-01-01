@@ -106,6 +106,22 @@ def test_ten_failed_folders_fit_one_comment_with_their_next_step() -> None:
     assert "**Next:** do not repeat the apply yet." in comment
 
 
+@pytest.mark.parametrize("failed_step", ["RunFoldersSequential", "RenderPR"])
+def test_a_stopped_change_of_one_failed_folder_shows_every_error(failed_step: str) -> None:
+    """This is the usual comment of a failed apply. A folder that succeeded does not shorten it."""
+    details = {"stage": "apply", **parse_failure_details(_many(5))}
+    rows = [
+        {"folder": "infra/a", "account_id": _ACCOUNT, "status": "succeeded"},
+        {"folder": "infra/b", "account_id": _ACCOUNT, "status": "failed", "failure_details": details},
+    ]
+    comment = pipeline_failure_comment(
+        action="apply", failed_step=failed_step, failure_label=failed_step, folders=["infra/a", "infra/b"],
+        rows=rows, reason=None, console_url=None,
+    )
+    assert "**5 errors during apply:**" in comment and "not shown here" not in comment
+    assert all(f"`m{number:02}.tf` line {number}" in comment for number in range(1, 6))
+
+
 def test_the_api_lists_every_error_only_for_callers_who_may_read_output(
     monkeypatch: pytest.MonkeyPatch, registry: Any,  # noqa: F811
 ) -> None:

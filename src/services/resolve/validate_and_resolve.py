@@ -55,6 +55,7 @@ from src.platform.aws.run_registry import set_run_deadline
 from src.platform.aws.run_registry import set_run_failure
 from src.platform.aws.run_registry import set_run_pipeline_metadata
 from src.platform.aws.run_registry import put_folder_gate_observations
+from src.platform.aws.run_registry import put_run_busy_folder
 from src.platform.aws.run_registry import put_run_review_only
 from src.platform.aws.ssm import get_github_token
 from src.platform.git.clone import cleanup_clone, resolve_rules, shallow_clone
@@ -323,9 +324,10 @@ def _record_failure(run_id: str, error: Exception) -> None:
     """Keep the reason for the pull request comment. The state machine drops it."""
     busy = _busy_folder(run_id, error)
     summary = f"another run holds folder {busy['folder']!r}, so nothing was started" if busy else _failure_reason(error)
-    fields = {"busy": busy} if busy else {}
     try:
-        set_run_failure(run_id, stage="resolve", summary=summary, **fields)
+        set_run_failure(run_id, stage="resolve", summary=summary)
+        if busy:
+            put_run_busy_folder(run_id, busy)
     except (BotoCoreError, ClientError) as failure:
         logger.warning("run failure not recorded: %s", type(failure).__name__, extra={"run_id": run_id})
 

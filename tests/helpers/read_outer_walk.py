@@ -94,6 +94,7 @@ class ReadRun:
         self.run: dict[str, Any] = {"status": "running"}
         self.comments: dict[str, str] = {}
         self.review_only: dict[str, list[str]] = {}
+        self.busy: dict[str, Any] = {}
         # An apply or destroy writes its one comment here.
         self.github = CommentClient()
         self._action = ""
@@ -124,6 +125,8 @@ class ReadRun:
                 "set_run_failure": lambda _run, **failure: self.run.update(failure=failure),
                 "set_run_pipeline_metadata": lambda *_, **fields: self.run.update(fields),
                 "put_folder_gate_observations": lambda **_: None,
+                "put_run_busy_folder": lambda _run, busy: self.busy.update(busy),
+                "get_run": lambda _run: None,
                 "put_run_review_only": lambda _run, folders: self.review_only.update(folders),
             },
             resolve.boto3: {"resource": lambda *_: tables},
@@ -151,6 +154,7 @@ class ReadRun:
                 "put_folder_record": self._put_row,
                 "get_folder_record": lambda _run, folder: self.rows.get(folder),
                 "get_run_review_only": lambda _run: self.review_only,
+                "get_run_busy_folder": lambda _run: self.busy,
                 "list_folder_records": lambda _run: list(self.rows.values()),
                 "get_run": lambda _run: self.run,
                 "find_latest_successful_pipeline_checkpoint": lambda **_: None,
@@ -172,7 +176,7 @@ class ReadRun:
 
     def _acquire(self, _table: Any, _repo: str, folder: str, execution_id: str, *_: Any) -> None:
         if folder in self.locks:
-            raise LockHeldError(f"run already in progress (exec {self.locks[folder]})")
+            raise LockHeldError(f"run already in progress (exec {self.locks[folder]})", folder=folder)
         self.locks[folder] = execution_id
 
     def _release(self, _table: Any, _repo: str, folder: str, execution_id: str) -> None:

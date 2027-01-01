@@ -124,6 +124,17 @@ def test_a_failed_check_and_a_partly_failed_run_name_no_command_either() -> None
     assert "Review only" in body and "Request the apply" not in body
 
 
+def test_a_blocked_pipeline_still_says_what_to_do_about_a_failed_folder() -> None:
+    plan = {"tf/plan.out": "Plan: 1 to add, 0 to change, 0 to destroy.\n"}
+    failed = _outcome(folder="infra/b", status="failed", succeeded=False, error="sample")
+    body = pipeline_plan_preview_comment(
+        [_outcome(review_only=["folder_not_allowed"]), failed], {"infra/a": plan}, action="plan",
+        steps=[["infra/a"], ["infra/b"]], pipeline="core",
+    )
+    assert "**Review only:**" in body and "Fix its cause and plan the whole pipeline again." in body
+    assert not _CHANGE.search(body)
+
+
 def test_the_refusals_are_the_ones_of_the_real_gate() -> None:
     config = FolderConfig(account_alias="prod")
     account = AccountAlias(ACCOUNT, "reader", None, "openci-tf-0123456789abcdef", 3600, False)

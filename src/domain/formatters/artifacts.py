@@ -12,6 +12,7 @@ from difflib import SequenceMatcher
 from typing import Any
 
 from src.core.terminal_evidence import (
+    MAX_TERMINAL_EVIDENCE_ITEMS,
     redact_and_bound_terminal_evidence,
     redact_output_text,
     redact_text,
@@ -1669,7 +1670,9 @@ def mutation_result_comment(overview: str, folders: list[tuple[dict[str, Any], s
     return "\n\n".join(part for part in [*parts, linked] if part)
 
 
-def _failed_folder_lines(folder: str, row: dict[str, Any] | None, action: str, *, submitted: bool) -> list[str]:
+def _failed_folder_lines(
+    folder: str, row: dict[str, Any] | None, action: str, *, submitted: bool, max_errors: int
+) -> list[str]:
     """Show one folder of a stopped mutation from its recorded row."""
     name = inline_code(folder)
     if row is None and submitted:
@@ -1683,7 +1686,7 @@ def _failed_folder_lines(folder: str, row: dict[str, Any] | None, action: str, *
         return [f"### ✅ {name}", f"{_ACTION_NAMES[action]} succeeded: {totals}."]
     title = {"failed": "❌", "unknown": "❔", "skipped": "⏭️"}[state]
     lines = [f"### {title} {name}", *_result_block(row, state)]
-    if cause := cause_text(row.get("failure_details"), limit=_MAX_ERRORS_OF_SEVERAL_FOLDERS):
+    if cause := cause_text(row.get("failure_details"), limit=max_errors):
         lines.append(cause)
     elif outcome.get("error"):
         lines.append(_error_block("**Error**", _format_error(outcome)))
@@ -1742,8 +1745,12 @@ def pipeline_failure_comment(
         if rows is None:
             parts.append("The recorded results could not be read, so what changed is unknown.")
         shown = shown_stopped_folders(names, rows) if rows is not None else []
+        failed = sum(bool(by_folder.get(folder, {}).get("failure_details")) for folder in shown)
+        max_errors = MAX_TERMINAL_EVIDENCE_ITEMS if failed == 1 else _MAX_ERRORS_OF_SEVERAL_FOLDERS
         for folder in shown:
-            parts += _failed_folder_lines(folder, by_folder.get(folder), action, submitted=folder in submitted)
+            parts += _failed_folder_lines(
+                folder, by_folder.get(folder), action, submitted=folder in submitted, max_errors=max_errors
+            )
         if len(names) > len(shown) and rows is not None:
             parts.append(f"{_folder_count(len(names) - len(shown))} more not shown. Check the run.")
     # A result that could not be posted may already be in the pipeline comment.
@@ -2172,7 +2179,7 @@ def pipeline_plan_preview_comment(
     review_only = _review_only_lines(ordered, action, whole_pipeline=True) if changed else ""
     if review_only:
         overview = f"{review_only}\n\n{overview}"
-    elif pipeline and ready and not denied and changed:
+    if not review_only and pipeline and ready and not denied and changed:
         written = reversed(steps or []) if action == "plan_destroy" else steps or []
         in_order = [folder for folders in written for folder in folders]
         if action == "plan_destroy":

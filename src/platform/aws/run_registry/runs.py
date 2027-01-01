@@ -13,6 +13,7 @@ from .keys import (
     idempotency_pk,
     pipeline_checkpoint_gsi_pk,
     pipeline_apply_gsi_sk,
+    run_busy_folder_sk,
     run_meta_sk,
     run_pk,
     run_review_only_sk,
@@ -137,48 +138,53 @@ def set_run_deadline(run_id: str, deadline_at: str) -> None:
     )
 
 
-def set_run_failure(
-    run_id: str, *, stage: str, summary: str, busy: dict[str, Any] | None = None
-) -> None:
-    """Keep why the run stopped before any folder ran. The state machine keeps only the step name.
-
-    ``busy`` names the folder that another run holds and what is known about that run.
-    """
-    failure: dict[str, Any] = {"stage": stage, "summary": summary}
-    if busy:
-        failure["busy"] = busy
+def set_run_failure(run_id: str, *, stage: str, summary: str) -> None:
+    """Keep why the run stopped before any folder ran. The state machine keeps only the step name."""
     _shared._table().update_item(
         Key={"pk": run_pk(run_id), "sk": run_meta_sk()},
         UpdateExpression="SET #failure = :failure, updated_at = :updated",
         ConditionExpression="attribute_exists(pk)",
         ExpressionAttributeNames={"#failure": "failure"},
         ExpressionAttributeValues={
-            ":failure": failure,
+            ":failure": {"stage": stage, "summary": summary},
             ":updated": int(time.time()),
         },
     )
 
 
-def put_run_review_only(run_id: str, folders: dict[str, list[str]]) -> None:
-    """Keep which planned folders cannot be applied or destroyed, and the settings that say so.
+def _put_comment_fact(run_id: str, sk: str, value: dict[str, Any]) -> None:
+    """Keep what only the pull request comment says, apart from the run row.
 
-    The row is separate from the run row, because the API returns that one to every reader of the run.
+    The API returns the run row to every reader of the run. These facts name settings and other runs.
     """
     now = int(time.time())
     _shared._table().put_item(
-        Item={
-            "pk": run_pk(run_id), "sk": run_review_only_sk(), "folders": folders,
-            "updated_at": now, "expire_ttl": expire_ttl(now),
-        }
+        Item={"pk": run_pk(run_id), "sk": sk, "value": value, "updated_at": now, "expire_ttl": expire_ttl(now)}
     )
+
+
+def _get_comment_fact(run_id: str, sk: str) -> dict[str, Any]:
+    """Return an empty dictionary when nothing is recorded, as for an older run."""
+    item = _normalize(_shared._table().get_item(Key={"pk": run_pk(run_id), "sk": sk}, ConsistentRead=True).get("Item"))
+    return item["value"] if item and not is_expired(item) else {}
+
+
+def put_run_review_only(run_id: str, folders: dict[str, list[str]]) -> None:
+    """Keep which planned folders cannot be applied or destroyed, and the settings that say so."""
+    _put_comment_fact(run_id, run_review_only_sk(), folders)
 
 
 def get_run_review_only(run_id: str) -> dict[str, list[str]]:
-    """Return the recorded folders. An older run has no row, so an empty result proves nothing."""
-    item = _normalize(
-        _shared._table().get_item(Key={"pk": run_pk(run_id), "sk": run_review_only_sk()}, ConsistentRead=True).get("Item")
-    )
-    return item["folders"] if item and not is_expired(item) else {}
+    return _get_comment_fact(run_id, run_review_only_sk())
+
+
+def put_run_busy_folder(run_id: str, busy: dict[str, Any]) -> None:
+    """Keep the folder that another run held, and what is known about that run."""
+    _put_comment_fact(run_id, run_busy_folder_sk(), busy)
+
+
+def get_run_busy_folder(run_id: str) -> dict[str, Any]:
+    return _get_comment_fact(run_id, run_busy_folder_sk())
 
 
 def set_run_requester(run_id: str, login: str) -> None:

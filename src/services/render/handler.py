@@ -108,7 +108,7 @@ from src.services.render.registry_update import (
     _load_folder_evidence,
     _load_folder_rows,
     _pipeline_progress,
-    _recorded_failure,
+    _recorded_stop_reason,
     _resolve_run_id,
     _run_drift_detected as _registry_run_drift_detected,
     _terminal_status,
@@ -1163,7 +1163,7 @@ def _render_pipeline_failure(event: dict[str, Any]) -> dict[str, Any]:
             failed_step=failed_step,
             failure_label=failure_label,
             rows=rows,
-            reason=_recorded_failure(event).get("summary"),
+            reason=_recorded_stop_reason(event),
         )
         if event_action in MANAGED_COMMENT_ACTIONS:
             _delete_pending_comments(client, repo, pr, run_id)

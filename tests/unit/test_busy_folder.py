@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -11,13 +12,15 @@ from typing import Any
 import pytest
 from botocore.exceptions import ClientError
 
-from src.core.errors import ConfigResolutionError
+from src.core.errors import ConfigResolutionError, LockHeldError
 from src.domain.locks import run_lock
 from src.platform.aws import run_registry
+from src.services.api import handler as api
 from src.services.render import handler as render
 from src.services.resolve import validate_and_resolve as resolve
 from tests.helpers.fake_github import HEAD_SHA, PR_NUMBER, REPO
 from tests.unit.test_mutation_comment_lifecycle import _ACCOUNT, _OTHER_RUN, _RUN, _World, world  # noqa: F401
+from tests.unit.test_plan_summary import registry  # noqa: F401
 
 _BINDING = {
     "account_id": _ACCOUNT, "readonly_role_name": "openci-tf-executor-readonly",
@@ -63,7 +66,7 @@ def stop(world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
             config = tmp_path / folder / ".openci_tf" / "config.yaml"
             config.parent.mkdir(parents=True)
             config.write_text("account_alias: target\n", encoding="utf-8")
-        locks, runs = _Locks(folders[-1], holder), {_RUN: {"status": "running"}}
+        locks, runs, busy = _Locks(folders[-1], holder), {_RUN: {"status": "running"}}, {}
 
         def get_run(run_id: str) -> dict[str, Any] | None:
             if run_id == _RUN:
@@ -78,9 +81,11 @@ def stop(world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
             "set_run_deadline": lambda *_: None, "put_folder_gate_observations": lambda **_: None, "get_run": get_run,
             "set_run_pipeline_metadata": lambda *_, **__: None,
             "set_run_failure": lambda run_id, **failure: runs[run_id].update(failure=failure),
+            "put_run_busy_folder": lambda _run, fact: busy.update(fact),
         }.items():
             monkeypatch.setattr(resolve, name, fake)
         monkeypatch.setattr(run_registry, "get_run", get_run)
+        monkeypatch.setattr(run_registry, "get_run_busy_folder", lambda _run: busy)
         monkeypatch.setattr(resolve.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _name: locks))
         monkeypatch.setattr(run_lock, "transact_write_items", locks.write)
         monkeypatch.setattr(run_lock, "release_all", lambda _table, run_id: locks.released.append(run_id))
@@ -113,7 +118,7 @@ def stop(world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
         # A repeated state changes nothing.
         render.handler({**state, "execution_arn": event["execution_arn"]}, None)
         assert world.only()[1] == body
-        return body, locks, runs[_RUN]["failure"]
+        return body, locks, {**runs[_RUN]["failure"], "busy": busy}
 
     return run
 
@@ -164,7 +169,27 @@ def test_an_unknown_holder_is_not_guessed(stop: Any, holder: dict[str, Any]) -> 
 
 def test_a_repeated_attempt_does_not_blame_its_own_lock_on_another_run(stop: Any) -> None:
     body, _, failure = stop(holder=_RUN)
-    assert "another run" not in body and "busy" not in failure
+    assert "another run" not in body and failure["busy"] == {}
+
+
+def test_the_api_does_not_name_the_run_that_holds_the_folder(
+    monkeypatch: pytest.MonkeyPatch, registry: Any,  # noqa: F811
+) -> None:
+    """A caller who may read this plan may not be allowed to know of the destroy that stopped it."""
+    registry.items["run#1.a", "meta"] = {"pk": "run#1.a", "sk": "meta", "action": "plan", "expire_ttl": 4_000_000_000}
+    registry.items["run#1.b", "meta"] = {"pk": "run#1.b", "sk": "meta", "expire_ttl": 4_000_000_000, **_HOLDER}
+    monkeypatch.setattr(registry, "update_item", lambda **call: registry.items["run#1.a", "meta"].update(
+        failure=call["ExpressionAttributeValues"][":failure"]
+    ), raising=False)
+    error = ConfigResolutionError("folder 'infra/a' is locked during pipeline resolution")
+    error.__cause__ = LockHeldError("held", folder="infra/a", holder_run_id="1.b")
+    resolve._record_failure("1.a", error)
+    assert run_registry.get_run_busy_folder("1.a") == {
+        "folder": "infra/a", "run_id": "1.b", "action": "destroy", "pr_number": 12
+    }
+    shown = json.dumps(api._run_response_record(run_registry.get_run("1.a")))
+    assert "another run holds folder 'infra/a'" in shown
+    assert "1.b" not in shown and "destroy" not in shown and "12" not in shown
 
 
 def test_a_busy_pipeline_plan_is_not_a_configuration_error() -> None:

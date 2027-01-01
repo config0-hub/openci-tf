@@ -291,8 +291,8 @@ that it was not applied. Recovery always starts from a new plan, because the old
 matches the state.
 
 If the tool printed several errors, the comment counts them and shows each one with its file,
-line, and resource, as far as the tool printed them. It shows up to 16 errors, or 3 for each
-folder when several folders share the comment, and says how many are left out. Errors are redacted
+line, and resource, as far as the tool printed them. It shows up to 16 errors of a folder. If a run
+stopped early and several folders failed, it shows 3 of each. It says how many are left out. Errors are redacted
 before they are cut. Lines of your code are never shown, because they can hold a value.
 
 Logins appear without `@`. They are left out when they were not recorded, and the

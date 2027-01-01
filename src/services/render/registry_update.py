@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -35,19 +36,18 @@ _CHECKED_ACTIONS = frozenset({"plan", "report", "plan_destroy"})
 
 def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]], action: str) -> None:
     """Join checks and recorded results locally, never through a Map outcome or a repository file."""
-    from src.platform.aws.run_registry import get_folder_record
+    from src.platform.aws import run_registry
 
-    review_only = _review_only_folders(event) if action in _CHECKED_ACTIONS else {}
+    review_only = _comment_fact(event, run_registry.get_run_review_only) if action in _CHECKED_ACTIONS else {}
     for outcome in outcomes:
         for name in ("checks", "apply_result", "failure_details", "busy", "review_only"):
             outcome.pop(name, None)
         if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
             continue
         if is_config_failure(outcome):
-            failure = _recorded_failure(event)
-            outcome["error"] = failure.get("summary") or outcome.get("error")
-            if isinstance(failure.get("busy"), dict):
-                outcome["busy"] = failure["busy"]
+            outcome["error"] = _recorded_stop_reason(event) or outcome.get("error")
+            if busy := _comment_fact(event, run_registry.get_run_busy_folder):
+                outcome["busy"] = busy
             continue
         verified = bool(outcome.get("manifest_sha256"))
         failed = outcome.get("succeeded") is not True
@@ -58,7 +58,7 @@ def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]],
             continue
         checks_required = verified and action in _CHECKED_ACTIONS
         try:
-            winner = get_folder_record(_resolve_run_id(event), outcome["folder"])
+            winner = run_registry.get_folder_record(_resolve_run_id(event), outcome["folder"])
         except (BotoCoreError, ClientError) as error:
             if checks_required:
                 raise
@@ -78,16 +78,14 @@ def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]],
         _attach_result(outcome, winner, verified=verified and same_attempt)
 
 
-def _review_only_folders(event: dict[str, Any]) -> dict[str, list[str]]:
-    """Return the folders that cannot be applied or destroyed. Empty also when that is not known."""
+def _comment_fact(event: dict[str, Any], read: Callable[[str], dict[str, Any]]) -> dict[str, Any]:
+    """Return what resolution recorded for the comment alone. Empty also when that is not readable."""
     if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
         return {}
-    from src.platform.aws.run_registry import get_run_review_only
-
     try:
-        return get_run_review_only(_resolve_run_id(event))
+        return read(_resolve_run_id(event))
     except (BotoCoreError, ClientError) as error:
-        logger.warning("review only folders not read: %s", type(error).__name__, extra={"run_id": _resolve_run_id(event)})
+        logger.warning("recorded fact of a run not read: %s", type(error).__name__, extra={"run_id": _resolve_run_id(event)})
         return {}
 
 
@@ -108,21 +106,20 @@ def _attach_result(outcome: dict[str, Any], winner: dict[str, Any], *, verified:
         outcome["error"] = recorded["error"]
 
 
-def _recorded_failure(event: dict[str, Any]) -> dict[str, Any]:
+def _recorded_stop_reason(event: dict[str, Any]) -> str | None:
     """Return why folder resolution stopped. The comment must appear even when this is not readable."""
     if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
-        return {}
+        return None
     from src.platform.aws.run_registry import get_run
 
     try:
         run = get_run(_resolve_run_id(event))
     except (BotoCoreError, ClientError) as error:
         logger.warning("run failure not read: %s", type(error).__name__, extra={"run_id": _resolve_run_id(event)})
-        return {}
+        return None
     failure = run.get("failure") if run else None
-    if not isinstance(failure, dict) or not isinstance(failure.get("summary"), str):
-        return {}
-    return failure
+    reason = failure.get("summary") if isinstance(failure, dict) else None
+    return reason if isinstance(reason, str) and reason else None
 
 
 def _load_folder_rows(event: dict[str, Any]) -> list[dict[str, Any]] | None:
