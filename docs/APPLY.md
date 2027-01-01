@@ -41,8 +41,9 @@ progress of the run and then its result:
 - The last line of the comment is hidden and names the run:
   `<!-- openci-tf:mutation-run run:<run-id> state:progress -->` or `state:result`. openci-tf finds
   the comment by it. Progress never replaces a result, also when a step is repeated.
-- If someone deletes the comment, or the credential may not edit it, openci-tf posts a new one and
-  continues there.
+- If someone deletes the comment, or GitHub refuses an edit of it, openci-tf posts a new one. The rest of
+  the run, its result and a later warning go to that new comment. The old one keeps its last text if it is
+  still there, so it can still show progress after the run ended.
 - Nothing updates the comment while the next folder waits. The folder before it can have ended by
   then. So the comment says "sent to CodeBuild" and not that the folder still runs. Its result appears
   when the next folder starts or the run ends.
@@ -68,8 +69,9 @@ instead:
 - **Progress and end:** read the prompt comment again by its id, or handle the `edited` event of
   `issue_comment`. The hidden last line says `state:progress` or `state:result`. `state:result` means
   that the run ended or stopped. It does not mean that the run succeeded. Accept the line only from
-  the account that posts the comments of openci-tf. If the comment is gone, look for the newest comment
-  with the same `run:<run-id>`.
+  the account that posts the comments of openci-tf. The comment can be gone, or stay at
+  `state:progress` because GitHub refused an edit. So look at all comments with the same `run:<run-id>`.
+  Use the one with `state:result`, or the newest one if none has it.
 - **Success or failure:** read `status` from the [apply and destroy history](API.md#apply-and-destroy-history),
   with the run id of the hidden line. That is the run with `phase: confirmation`. The run that only asked
   for the confirmation has its own id, and its `succeeded` does not mean that anything was applied. The
@@ -134,6 +136,9 @@ if they are not set. The bucket and the full key must match the backend. Do not 
 from the visible part alone, because two long keys can start the same. The hash tells
 long targets apart. It is taken after the prompt cleans the text for Markdown, for example
 repeated spaces, backticks and `|`, so a hash of the path as you wrote it can differ.
+
+The prompt gives the time when the confirmation ends, to the second and in UTC. It is the same moment as
+`expires_at` in the JSON block.
 
 The prompt names up to 10 deleted and 10 replaced resources of each folder when the plan text
 names every one of them. A longer list says how many more there are. If the plan text is

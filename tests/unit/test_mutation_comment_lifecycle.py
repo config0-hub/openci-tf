@@ -359,6 +359,103 @@ def test_only_a_comment_that_cannot_be_edited_is_replaced(
         assert world.only()[0] == prompt
 
 
+def _refuse_edits(monkeypatch: pytest.MonkeyPatch, refused: set[int], status: int = 403) -> None:
+    """GitHub shows these comments and refuses every edit of them."""
+    edit = GitHubClient.update_comment
+
+    def update(client: GitHubClient, repo: str, comment_id: int, body: str) -> None:
+        if comment_id in refused:
+            raise requests.HTTPError(response=http_response(status, {}))
+        edit(client, repo, comment_id, body)
+
+    monkeypatch.setattr(GitHubClient, "update_comment", update)
+
+
+@pytest.mark.parametrize("end", ["result", "stop"])
+@pytest.mark.parametrize("refused_from", ["confirmed", "first-folder"])
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+def test_a_prompt_that_cannot_be_edited_gets_one_replacement(
+    world: _World, monkeypatch: pytest.MonkeyPatch, action: str, refused_from: str, end: str
+) -> None:
+    prompt = world.ask(action)
+    world.confirm(action)
+    if refused_from == "first-folder":
+        world.start(action=action)
+    frozen = world.github.comments[prompt]["body"]
+    _refuse_edits(monkeypatch, {prompt})
+    shown = []
+
+    def step(call: Any, **fields: Any) -> None:
+        for _ in range(2):
+            call(action=action, **fields)
+        others = {number: body for number, body in
+                  ((item["id"], item["body"]) for item in world.github.comments.values() if item["user"]["login"] == _BOT)
+                  if number != prompt}
+        assert len(others) == 1
+        shown.append(next(iter(others.items())))
+
+    if refused_from == "confirmed":
+        step(world.start)
+    for folder in _FOLDERS:
+        step(world.build, folder=folder)
+        world.record(folder, "failed" if end == "stop" and folder == "infra/b" else "succeeded")
+    step(world.finish if end == "result" else world.stop)
+
+    assert len({number for number, _ in shown}) == 1
+    final = shown[-1][1]
+    assert find_mutation_run_marker(final) == {"run_id": _RUN, "state": "result"} and "⏳" not in final
+    # An open prompt goes with its used token. One that already shows the run keeps its old text.
+    left = world.github.comments.get(prompt)
+    assert left is None if refused_from == "confirmed" else left is not None and left["body"] == frozen
+
+    world.build("infra/b", action)
+    world.start(action=action)
+    assert world.github.comments[shown[-1][0]]["body"] == final
+    assert len(world.github.bodies(_BOT)) == (1 if refused_from == "confirmed" else 2)
+
+
+@pytest.mark.parametrize("status", [403, 404, 410])
+def test_a_stop_after_a_result_that_cannot_be_edited_warns_in_one_comment(
+    world: _World, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    prompt = world.ask()
+    world.start()
+    for folder in _FOLDERS:
+        world.record(folder)
+    world.finish()
+    _refuse_edits(monkeypatch, {prompt}, status)
+    for _ in range(3):
+        world.stop("FinalizeRun")
+    world.build("infra/b")
+
+    first, second = world.github.bodies(_BOT)
+    assert "stopped after it posted this result" not in first
+    assert second.count("stopped after it posted this result") == 1 and "2 succeeded" in second
+
+
+def test_a_replacement_is_never_the_comment_of_another_run_or_person(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    prompt = world.ask()
+    world.start()
+    _refuse_edits(monkeypatch, {prompt})
+    marker = f"<!-- openci-tf:mutation-run run:{_RUN} state:result -->"
+    others = [
+        world.github.add_comment("mallory", f"done\n\n{marker}"),
+        world.github.add_comment(_BOT, f"other\n\n{marker.replace(_RUN, _OTHER_RUN)}"),
+        world.github.add_comment(_BOT, f"quoted {marker}\n\nlast line"),
+    ]
+    before = [world.github.comments[number]["body"] for number in others]
+    world.build("infra/a")
+    for folder in _FOLDERS:
+        world.record(folder)
+    world.finish()
+
+    assert [world.github.comments[number]["body"] for number in others] == before
+    results = [body for body in world.github.bodies(_BOT) if "2 succeeded" in body]
+    assert len(results) == 1 and len(world.github.bodies(_BOT)) == 4
+
+
 def test_a_run_that_stops_shows_it_in_the_same_comment(world: _World) -> None:
     prompt = world.ask()
     world.start()

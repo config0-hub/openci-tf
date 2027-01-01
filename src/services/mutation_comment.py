@@ -62,15 +62,19 @@ class MutationComment:
         return marker is not None and marker["run_id"] == self.run_id
 
     def _current(self) -> tuple[int, str] | None:
+        """Return the comment that the run shows now.
+
+        The prompt can name this run and still not be it. When an edit of the prompt is refused, a newer
+        comment takes its place, and the prompt keeps its old text.
+        """
         prompt = _own_body(self.client, self.repo, self.prompt_id)
-        if prompt is not None and self.prompt_id and self._names_this_run(prompt):
-            return self.prompt_id, prompt
         rule = (mutation_run_marker_text(self.run_id), self._names_this_run)
-        found = find_bot_comments(self.client, self.repo, self.pr_number, rule)
+        found = {item["id"]: item["body"] for item in find_bot_comments(self.client, self.repo, self.pr_number, rule)}
+        if prompt is not None and self.prompt_id and self._names_this_run(prompt):
+            found[self.prompt_id] = prompt
         if found:
             # A result always wins over progress. Otherwise the newest comment is the live one.
-            last = max(found, key=lambda item: (_has_result(item["body"]), item["id"]))
-            return last["id"], last["body"]
+            return max(found.items(), key=lambda item: (_has_result(item[1]), item[0]))
         if prompt is None or not self.prompt_id or find_mutation_run_marker(prompt):
             return None
         return self.prompt_id, prompt
