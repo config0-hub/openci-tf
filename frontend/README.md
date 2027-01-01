@@ -47,7 +47,9 @@ to the configured API, including any run you explicitly submit.
    checks. A plus sign means older pages may hold more. Phones show the same
    count on the Drifted filter.
 3. Open a run and compare its pinned SHA, folders and manifest with the API.
-   A drift check lists each resource change when the API supplies it.
+   Outcome, target and risk come first. Each folder then has Changes, Plan text
+   and Files. Changes puts deletions and replacements first and can be searched.
+   Open a change to read its fields, or Plan text for the checked plan output.
    View output reads a text or JSON artifact on demand when authorized.
    Plan binaries stay in storage. Apply and destroy stay on GitHub.
 4. Use the phone menu to check the admin pages if the role has admin reads.
@@ -105,8 +107,26 @@ view uses the same records.
 Plan and report totals add up `plan_counts` from the folder records. A partial
 total says how many folders it covers. A missing count is unknown, never zero.
 A replacement counts as one add and one destroy. `resource_changes` lists what
-a drift check would change. An absent list means unavailable, an empty one
-means none. The console never reads the plan file for either.
+a plan, report or drift check would change. An absent list means unavailable, an
+empty one means none. A cut list says so and keeps the plan's destroy count
+beside it. The console reads no plan for these.
+
+Opening a change or Plan text sends one `view=plan` request for that folder. The
+API checks the stored text against its manifest and hides secret-looking values
+before it answers. Both panes share the answer, and longer plans load page by
+page. The console shows only the field values the API sends and never works them
+out from the text. Denied, missing and expired plans each get their own message.
+When an open plan expires, or the API refuses a later page as denied, missing or
+expired, every loaded page leaves both panes and only the recorded summary stays.
+A network or service failure keeps the loaded pages and offers a retry.
+The binary plan is never read.
+
+Risk adds up the recorded destroy counts. It says when a folder has no totals and
+never calls that safe. `failure_details` names the failed stage and place. Its
+error text is absent when the caller cannot read plan text, and the page says so.
+`requested_by` and `confirmed_by` appear only when recorded. The API refuses
+destroy preview, apply and destroy runs to every caller today. The page has views
+for them, but their results are on the pull request.
 
 When another, unmerged pull request last applied to a folder's state, the run
 page shows the `unmerged_apply` snapshot stored with that folder. The console

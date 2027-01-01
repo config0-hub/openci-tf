@@ -11,8 +11,10 @@ from typing import Any
 from botocore.exceptions import BotoCoreError, ClientError
 
 from src.core.logging import get_logger
+from src.domain.config.pipeline import Pipeline, Step, canonical_pipeline_sha256, checkpoint_count
 from src.domain.engine.invocation_id import derive_run_id
 from src.domain.formatters.unmerged_apply import UnmergedApply
+from src.domain.run.outcome import is_config_failure
 from src.platform.aws.run_registry.step_index import registry_step_index_from_state
 
 logger = get_logger(__name__)
@@ -28,22 +30,129 @@ def _resolve_run_id(event: dict[str, Any]) -> str:
     raise ValueError("run_id is required for registry persistence")
 
 
-def _load_folder_checks(event: dict[str, Any], outcomes: list[dict[str, Any]]) -> None:
-    """Join checks locally, never through a Map outcome or a repository file."""
+_CHECKED_ACTIONS = frozenset({"plan", "report", "plan_destroy"})
+
+
+def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]], action: str) -> None:
+    """Join checks and recorded results locally, never through a Map outcome or a repository file."""
     from src.platform.aws.run_registry import get_folder_record
 
     for outcome in outcomes:
-        outcome.pop("checks", None)
-        if not os.environ.get("RUN_REGISTRY_TABLE_NAME") or not outcome.get("manifest_sha256"):
+        for name in ("checks", "apply_result", "failure_details"):
+            outcome.pop(name, None)
+        if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
             continue
-        winner = get_folder_record(_resolve_run_id(event), outcome["folder"])
-        if not winner or "checks" not in winner:
+        if is_config_failure(outcome):
+            outcome["error"] = _recorded_stop_reason(event) or outcome.get("error")
             continue
-        if (winner["execution_id"] != outcome["execution_id"]
-                or winner["attempt"] != outcome.get("attempt", 0)
-                or winner["manifest_sha256"] != outcome["manifest_sha256"]):
-            raise ValueError("plan checks do not match the winning folder attempt")
-        outcome["checks"] = winner["checks"]
+        verified = bool(outcome.get("manifest_sha256"))
+        failed = outcome.get("succeeded") is not True
+        # A success without a manifest digest has nothing that could match its row.
+        if not verified and not failed:
+            continue
+        checks_required = verified and action in _CHECKED_ACTIONS
+        try:
+            winner = get_folder_record(_resolve_run_id(event), outcome["folder"])
+        except (BotoCoreError, ClientError) as error:
+            if checks_required:
+                raise
+            # The result must still be posted and its lock released without the recorded details.
+            logger.warning("folder evidence not read: %s", type(error).__name__, extra={"run_id": _resolve_run_id(event)})
+            continue
+        if not winner:
+            continue
+        same_attempt = (
+            winner.get("execution_id") == outcome["execution_id"]
+            and winner.get("attempt") == outcome.get("attempt", 0)
+        )
+        if checks_required and "checks" in winner:
+            if not same_attempt or winner["manifest_sha256"] != outcome["manifest_sha256"]:
+                raise ValueError("plan checks do not match the winning folder attempt")
+            outcome["checks"] = winner["checks"]
+        _attach_result(outcome, winner, verified=verified and same_attempt)
+
+
+def _attach_result(outcome: dict[str, Any], winner: dict[str, Any], *, verified: bool) -> None:
+    """Copy the recorded result of the same attempt. It never turns a failure into a success."""
+    if verified and winner.get("manifest_sha256") != outcome["manifest_sha256"]:
+        return
+    if verified and isinstance(winner.get("apply_result"), dict):
+        outcome["apply_result"] = winner["apply_result"]
+    if outcome.get("succeeded") is True or winner.get("status") != "failed":
+        return
+    for name in ("apply_result", "failure_details"):
+        if isinstance(winner.get(name), dict):
+            outcome[name] = winner[name]
+    recorded = winner.get("outcome")
+    # A failed child reaches the outer run as a bare infrastructure error. Its row has the cause.
+    if outcome.get("status") == "infrastructure_error" and isinstance(recorded, dict) and recorded.get("error"):
+        outcome["error"] = recorded["error"]
+
+
+def _recorded_stop_reason(event: dict[str, Any]) -> str | None:
+    """Return why folder resolution stopped. The comment must appear even when this is not readable."""
+    if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+        return None
+    from src.platform.aws.run_registry import get_run
+
+    try:
+        run = get_run(_resolve_run_id(event))
+    except (BotoCoreError, ClientError) as error:
+        logger.warning("run failure not read: %s", type(error).__name__, extra={"run_id": _resolve_run_id(event)})
+        return None
+    failure = run.get("failure") if run else None
+    reason = failure.get("summary") if isinstance(failure, dict) else None
+    return reason if isinstance(reason, str) and reason else None
+
+
+def _load_folder_rows(event: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """Return the recorded folder rows of a stopped run. None means that they are not readable."""
+    if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+        return None
+    from src.platform.aws.run_registry import list_folder_records
+
+    try:
+        return list_folder_records(_resolve_run_id(event))
+    except (BotoCoreError, ClientError) as error:
+        logger.warning("folder results not read: %s", type(error).__name__, extra={"run_id": _resolve_run_id(event)})
+        return None
+
+
+def _pipeline_progress(event: dict[str, Any], action: str) -> int | None:
+    """Return the step that succeeded last on this commit, or 0. None means that it is not known.
+
+    The gate of the next apply or destroy reads the same records.
+    """
+    webhook = event["webhook_info"]
+    steps = event.get("steps")
+    if not os.environ.get("RUN_REGISTRY_TABLE_NAME") or not steps or not webhook.get("trigger_id"):
+        return None
+    from src.platform.aws import run_registry
+
+    # A destroy preview lists the steps in reverse. The recorded hash covers the written order.
+    written = reversed(steps) if action == "plan_destroy" else steps
+    pipeline = Pipeline(webhook["pipeline"], tuple(Step(tuple(folders)) for folders in written))
+    completed: list[tuple[int, int]] = []
+    try:
+        for step in range(1, checkpoint_count(pipeline) + 1):
+            record = run_registry.find_latest_successful_pipeline_checkpoint(
+                trigger_id=webhook["trigger_id"],
+                repo_name=webhook["repo_name"],
+                pipeline=pipeline.name,
+                action="destroy" if action == "plan_destroy" else "apply",
+                step_index=step,
+                pr_number=webhook["pr_number"],
+                commit_hash=webhook["commit_hash"],
+                pipeline_sha256=canonical_pipeline_sha256(pipeline),
+            )
+            # No step can follow one that never succeeded.
+            if record is None:
+                break
+            completed.append((int(record["pipeline_checkpoint_completed_at"]), step))
+    except (BotoCoreError, ClientError, run_registry.RunRegistryError) as error:
+        logger.warning("pipeline progress not read: %s", type(error).__name__, extra={"run_id": _resolve_run_id(event)})
+        return None
+    return max(completed)[1] if completed else 0
 
 
 def _terminal_status(
@@ -175,8 +284,9 @@ def _update_run_registry(
             or ("succeeded" if outcome.get("succeeded") else "failed")
         )
         folder = str(outcome.get("folder") or "")
-        if not folder or folder == "config":
-            if folder == "config":
+        config_failure = is_config_failure(outcome)
+        if not folder or config_failure:
+            if config_failure:
                 put_folder_record(
                     run_id=run_id,
                     folder="config",

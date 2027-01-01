@@ -202,7 +202,7 @@ def test_comment_shows_run_id_and_plan_pointers_only() -> None:
         identity_center_start_url="https://d-9567aa6b98.awsapps.com/start",
         identity_center_role_name="AWSAdministratorAccess",
     )
-    assert "> <summary>Artifacts</summary>" in rendered
+    assert "- Plan files: " in rendered
     assert "[plan.tfplan]" in rendered
     assert _RUN_ID in rendered
     assert (

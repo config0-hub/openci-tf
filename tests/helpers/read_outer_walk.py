@@ -116,6 +116,7 @@ class ReadRun:
                 "load_account_alias": lambda *_: alias,
                 "_changed_files_for_pinned_pr": lambda *_: self.changed_files,
                 "set_run_deadline": lambda *_: None,
+                "set_run_failure": lambda _run, **failure: self.run.update(failure=failure),
                 "set_run_pipeline_metadata": lambda *_, **fields: self.run.update(fields),
                 "put_folder_gate_observations": lambda **_: None,
             },
@@ -143,6 +144,9 @@ class ReadRun:
             run_registry: {
                 "put_folder_record": self._put_row,
                 "get_folder_record": lambda _run, folder: self.rows.get(folder),
+                "list_folder_records": lambda _run: list(self.rows.values()),
+                "get_run": lambda _run: self.run,
+                "find_latest_successful_pipeline_checkpoint": lambda **_: None,
                 "update_run_status": self._end_run,
             },
             unmerged_apply: {"get_folder_submission": lambda *_: None},

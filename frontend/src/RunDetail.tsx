@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Config0, Inc.
 // SPDX-License-Identifier: AGPL-3.0-or-later
-import { useEffect, useState } from "react";
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
+import { useEffect, useReducer, useState, type ReactNode } from "react";
+import { queryOptions, useQueries, useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link, useLocation, useParams, useSearch } from "@tanstack/react-router";
-import { getRunManifest, getRunRegistryDetail, readArtifact } from "./api";
-import type { ArtifactEntry, FolderRecord, RunRecord, UnmergedApply } from "./types";
+import { ApiError, getRunManifest, getRunRegistryDetail, readArtifact } from "./api";
+import type { ArtifactEntry, FolderRecord, Manifest, RunRecord, UnmergedApply } from "./types";
 import { runState } from "./types";
 import {
   Checks, Copy, executionWord, findingWord, Icon, PlanChanges, RunIcon, Source, Status, utc, verb,
@@ -13,6 +13,8 @@ import {
   checksForSelection, execution, finding, folderAnchor, folderLocked, isConfigFailure, isPlan, pullRequest,
   pullRequestUrl, resultRechecked, runTarget, targetKey, useActivity,
 } from "./registry";
+import { isMutation, runRisk } from "./plan";
+import { AppliedChanges, Changes, planExpired, PlanText, usePlan } from "./PlanEvidence";
 
 const dateTime = new Intl.DateTimeFormat("en-GB", {
   day: "2-digit",
@@ -43,13 +45,24 @@ export function runManifestQueryOptions(runId: string, record: FolderRecord) {
   });
 }
 
+const serverTime = (offsetMs: number | undefined) => (offsetMs === undefined ? undefined : Date.now() + offsetMs);
 function useServerClock(offsetMs: number | undefined): number | undefined {
-  const [clientNow, setClientNow] = useState(Date.now);
+  const [, setClientNow] = useState(Date.now);
   useEffect(() => {
-    const interval = window.setInterval(() => setClientNow(Date.now()), 1_000);
-    return () => window.clearInterval(interval);
+    const tick = () => setClientNow(Date.now());
+    const interval = window.setInterval(tick, 1_000);
+    // Browsers slow or stop the interval of a page in the background.
+    document.addEventListener("visibilitychange", tick);
+    window.addEventListener("pageshow", tick);
+    window.addEventListener("focus", tick);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener("visibilitychange", tick);
+      window.removeEventListener("pageshow", tick);
+      window.removeEventListener("focus", tick);
+    };
   }, []);
-  return offsetMs === undefined ? undefined : clientNow + offsetMs;
+  return serverTime(offsetMs);
 }
 
 function bytes(value: number): string {
@@ -109,14 +122,17 @@ function Artifact({
   entry,
   runId,
   folderId,
-  now,
+  clockOffsetMs,
 }: {
   entry: ArtifactEntry;
   runId: string;
   folderId: string;
-  now?: number;
+  clockOffsetMs?: number;
 }) {
   const [open, setOpen] = useState(false);
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
+  // Read at each render. This row redraws on its own, and a clock tick can be late.
+  const now = serverTime(clockOffsetMs);
   const expired = now !== undefined && Date.parse(entry.expires_at) <= now;
   const binary = entry.name.endsWith(".tfplan");
   const inline = inlineFiles.has(entry.name) && (entry.name.endsWith(".json") || entry.content_type === "text/plain");
@@ -137,7 +153,7 @@ function Artifact({
       : JSON.stringify(value, null, 2);
   return (
     <details>
-      <summary>
+      <summary onClick={redraw}>
         <Icon name="file-text" />
         <code>{entry.name}</code>
         <small>{bytes(entry.size)}</small>
@@ -238,45 +254,236 @@ function FolderHistory({ run, folder }: { run: RunRecord; folder: FolderRecord }
   );
 }
 
-const actionLooks: Record<string, string> = {
-  create: "o0", update: "o1", delete: "o2", replace: "o2",
+const stageWords: Record<string, string> = {
+  init: "init", validate: "validate", plan: "plan", show: "reading the saved plan", apply: "apply", destroy: "destroy",
 };
-function ResourceChanges({ folder }: { folder: FolderRecord }) {
-  const { resource_changes: changes, resource_changes_truncated: truncated, plan_counts: counts } = folder;
-  if (!changes && folder.status !== "succeeded") return null;
+const textWithheld = "Your access does not include the error text.";
+function FolderFailure({ run, folder, error }: { run: RunRecord; folder: FolderRecord; error?: string }) {
+  const failure = folder.failure_details;
+  const others = (failure?.error_count ?? 1) - 1;
+  const failed = execution(folder) === "Failed";
+  if (!failure && !error && !failed) return null;
   return (
-    <section className="resource-changes">
-      <h3>
-        Resource changes
-        {counts && counts.add + counts.change + counts.destroy > 0 && <PlanChanges counts={counts} />}
-      </h3>
-      {!changes ? (
-        <p>The resource list is unavailable for this check.</p>
-      ) : changes.length ? (
-        <>
-          <p>What Terraform would do to bring these resources back to the code.</p>
-          <ul>
-            {changes.map(({ address, action }, i) => (
-              <li key={i}>
-                <span className={"op " + (actionLooks[action] ?? "zero")}>{action}</span>
-                <code>{address}</code>
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : (
-        !truncated && (
+    <section className="banner bad failure">
+      <div>
+        {failure && (
+          <>
+            <h3>
+              Failed at {stageWords[failure.stage] ?? failure.stage}
+              {failure.summary && ": " + failure.summary}
+            </h3>
+            {(failure.file || failure.address) && (
+              <p>
+                {failure.file && (
+                  <code>
+                    {failure.file}
+                    {failure.line && ":" + failure.line}
+                  </code>
+                )}
+                {failure.file && failure.address && " · "}
+                {failure.address && <code>{failure.address}</code>}
+              </p>
+            )}
+            {failure.detail && <p>{failure.detail}</p>}
+            {/* The API can already say so in the reason below. */}
+            {!failure.summary && !error?.includes(textWithheld) && <p>{textWithheld}</p>}
+            {others > 0 && <p>{others} more error{others === 1 ? "" : "s"} in the output.</p>}
+          </>
+        )}
+        {error && <pre>{error}</pre>}
+        {!failure && !error && <p>No reason was recorded for this failure.</p>}
+        {failed && (
           <p>
-            {folder.drift_detected
-              ? "Drift found, but no resource change was recorded. An output value may differ."
-              : "No resource changes."}
+            {isMutation(run)
+              ? `Some resources may already have changed. Check the target state before you repeat the ${run.action}.`
+              : "This run only reads. It changed no resources. Fix the cause, then run it again."}
           </p>
-        )
-      )}
-      {truncated && <p className="warn">This list is incomplete. At least one resource is not shown.</p>}
+        )}
+      </div>
     </section>
   );
 }
+
+type Pane = "changes" | "text" | "files";
+const planOutputs: Partial<Record<RunRecord["action"], string>> = {
+  plan_destroy: "destroy.plan.out", apply: "apply.out", destroy: "destroy.out",
+};
+function FolderPanes({
+  run, folder, request, clockOffsetMs,
+}: {
+  run: RunRecord;
+  folder: FolderRecord;
+  request?: UseQueryResult<Manifest>;
+  clockOffsetMs?: number;
+}) {
+  const [pane, setPane] = useState<Pane>();
+  const [wanted, setWanted] = useState(false);
+  const plan = usePlan(run.run_id, folder, wanted);
+  const manifest = request?.data;
+  const planName = planOutputs[run.action] ?? "tf/plan.out";
+  const entry = manifest?.entries.find((e) => e.name === planName);
+  const planned = !isMutation(run) && (folder.status === "succeeded" || !!folder.resource_changes || !!entry);
+  const isExpired = () => planExpired(plan, entry?.expires_at, serverTime(clockOffsetMs));
+  const expired = isExpired();
+  const readable = !!folder.manifest_s3_uri && !expired && (!manifest || !!entry);
+  const read = () => {
+    if (readable && !isExpired()) setWanted(true);
+  };
+  const panes: Array<[Pane, string]> = [];
+  if (planned) panes.push(["changes", "Changes"]);
+  if (planned && (readable || expired)) panes.push(["text", "Plan text"]);
+  if (request) panes.push(["files", manifest ? `Files (${manifest.entries.length})` : "Files"]);
+  if (!panes.length) return null;
+  const preferred = folder.status === "succeeded" || folder.resource_changes ? panes[0][0] : "files";
+  const current = panes.some(([name]) => name === pane) ? pane : preferred;
+  const id = (name: Pane) => `${folderAnchor(folder)}-${name}`;
+  const output = run.action === "drift" ? "drift.json" : planName;
+  return (
+    <div className="evidence">
+      <div className="panes" role="group" aria-label={`Evidence for ${folder.folder}`}>
+        {panes.map(([name, label]) => (
+          <button
+            key={name}
+            aria-pressed={current === name}
+            aria-controls={id(name)}
+            onClick={() => {
+              setPane(name);
+              if (name === "text") read();
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      {planned && (
+        <section id={id("changes")} className="pane" hidden={current !== "changes"}>
+          <Changes run={run} folder={folder} plan={plan} readable={readable} isExpired={isExpired} onRead={read} />
+        </section>
+      )}
+      <section id={id("text")} className="pane" hidden={current !== "text"}>
+        {current === "text" && <PlanText plan={plan} folder={folder} expired={expired} />}
+      </section>
+      <section id={id("files")} className="pane" hidden={current !== "files"}>
+        {request?.isPending && <p>Loading manifest…</p>}
+        {request?.error && (
+          <div role="alert">
+            <p className="bad">Manifest unavailable · {request.error.message}</p>
+            <button className="btn" onClick={() => void request.refetch()}>
+              Retry manifest
+            </button>
+          </div>
+        )}
+        {manifest && (
+          <>
+            <h3>Artifacts · {dateTime.format(Date.parse(manifest.generated_at))} UTC</h3>
+            <p className="filed">
+              {["init.out", "validate.out", output].map((name) => (
+                <span key={name}>
+                  {name} · {manifest.entries.some((e) => e.name === name) ? "FILED" : "NOT FILED"}
+                </span>
+              ))}
+            </p>
+            <div className="operations">
+              {manifest.entries.map((item) => (
+                <Artifact key={item.name} entry={item} runId={run.run_id} folderId={folder.folder_id} clockOffsetMs={clockOffsetMs} />
+              ))}
+            </div>
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+const shownLinks = 3;
+function FolderLinks({ run, folders }: { run: RunRecord; folders: FolderRecord[] }) {
+  const search = useSearch({ from: "/runs/$runId" });
+  if (!folders.length) return null;
+  return (
+    <p className="folder-links">
+      {folders.slice(0, shownLinks).map((folder) => (
+        <Link
+          key={folder.folder_id}
+          className="link"
+          to="/runs/$runId"
+          params={{ runId: run.run_id }}
+          hash={folderAnchor(folder)}
+          search={search}
+        >
+          {folder.folder}
+        </Link>
+      ))}
+      {folders.length > shownLinks && <span>and {folders.length - shownLinks} more</span>}
+    </p>
+  );
+}
+
+/** The three things to know before reading any evidence. */
+function Overview({ run, folders }: { run: RunRecord; folders: FolderRecord[] }) {
+  const states = folders.map((folder) => (folderLocked(run, folder) ? "skipped" : execution(folder).toLowerCase()));
+  const failed = folders.filter((_, i) => states[i] === "failed");
+  const total = Math.max(folders.length, run.folder_count ?? 0);
+  const risk = runRisk(run, folders);
+  const warned = folders.filter((folder) => folder.unmerged_apply);
+  const accounts = [...new Set(folders.map((folder) => folder.account_id).filter(Boolean))];
+  const outcome = ["failed", "skipped", "unknown", "in progress", "completed"].flatMap((state) => {
+    const count = states.filter((item) => item === state).length;
+    return count ? `${count} ${state}` : [];
+  });
+  return (
+    <div className="overview panel">
+      <section>
+        <h2>Outcome</h2>
+        <p className="lead">{outcome.join(", ") || "No folder ran"}</p>
+        <p>
+          {folders.length < total
+            ? `${folders.length} of ${total} folders recorded.`
+            : `${total} folder${total === 1 ? "" : "s"} in this run.`}
+        </p>
+        <FolderLinks run={run} folders={failed} />
+      </section>
+      <section>
+        <h2>Target</h2>
+        <p className="lead">{run.repo_name}</p>
+        <p>
+          {accounts.length > 2
+            ? `${accounts.length} AWS accounts`
+            : accounts.length
+              ? `AWS account ${accounts.join(", ")}`
+              : "No AWS account recorded"}
+          {" · commit "}
+          <code>{run.commit_hash.slice(0, 7)}</code>
+        </p>
+        <Source run={run} />
+      </section>
+      <section data-risk={risk.level}>
+        <h2>Risk</h2>
+        <p className="lead">{risk.headline}</p>
+        {risk.detail && <p>{risk.detail}</p>}
+        <FolderLinks run={run} folders={risk.folders} />
+        {!!warned.length && (
+          <>
+            <p className="warn">Another pull request last applied to:</p>
+            <FolderLinks run={run} folders={warned} />
+          </>
+        )}
+      </section>
+    </div>
+  );
+}
+
+function Fact({ name, children }: { name: string; children: ReactNode }) {
+  return (
+    <div>
+      <dt>{name}</dt>
+      <dd>{children}</dd>
+    </div>
+  );
+}
+const runProblems: Record<number, string> = {
+  403: "Your access does not include this run. Results of destroy previews, applies and destroys are on the pull request.",
+  404: "This run was not found, or its record has expired.",
+};
 
 export function RunDetail() {
   const { runId } = useParams({ from: "/runs/$runId" });
@@ -321,7 +528,11 @@ export function RunDetail() {
         {back}
         <section className="abnormal-block" role="alert">
           <h1>Run unavailable</h1>
-          <pre>{detail.error.message}</pre>
+          {detail.error instanceof ApiError && runProblems[detail.error.status] ? (
+            <p>{runProblems[detail.error.status]}</p>
+          ) : (
+            <pre>{detail.error.message}</pre>
+          )}
           <button className="btn" onClick={() => void detail.refetch()}>
             Retry
           </button>
@@ -380,38 +591,7 @@ export function RunDetail() {
           {utc(run.created_at)}
         </div>
       </div>
-      <dl className="facts panel">
-        <div>
-          <dt>Repository</dt>
-          <dd>
-            <Icon name="github" />
-            {run.repo_name}
-          </dd>
-        </div>
-        <div>
-          <dt>Pinned commit</dt>
-          <dd>
-            <code>{run.commit_hash}</code>
-            <Copy value={run.commit_hash} label="commit SHA" />
-          </dd>
-        </div>
-        {pullRequest(run) && (
-          <div>
-            <dt>Pull request</dt>
-            <dd>
-              <Source run={run} />
-            </dd>
-          </div>
-        )}
-        <div>
-          <dt>Trigger</dt>
-          <dd>{run.trigger_id}</dd>
-        </div>
-        <div>
-          <dt>Retained to</dt>
-          <dd>{utc(run.expire_ttl)}</dd>
-        </div>
-      </dl>
+      <Overview run={run} folders={folders} />
       <div className="detailgrid">
         <section className="panel review">
           <div className="sectionhead">
@@ -420,8 +600,13 @@ export function RunDetail() {
           </div>
           <div id="pane">
             {result === "Unknown" && <p className="banner warn">No conclusive drift result for this run.</p>}
-            {configFailure && (
+            {configFailure && !run.failure && (
               <pre className="banner bad">{configFailure.outcome?.error ?? "Configuration resolution failed"}</pre>
+            )}
+            {run.failure && (
+              <p className="banner bad">
+                Stopped at {run.failure.stage}: {run.failure.summary}
+              </p>
             )}
             {!folders.length && <p>No folder executions recorded.</p>}
             {folders.map((folder) => {
@@ -433,7 +618,6 @@ export function RunDetail() {
               const age = pastFolders.has(folder) ? "Historical" : unknownRecency;
               const counts = isPlan(run) && folder.plan_counts;
               const state = locked ? "Skipped" : execution(folder);
-              const output = run.action === "drift" ? "drift.json" : "tf/plan.out";
               return (
                 <article key={folder.folder_id} className="folder-evidence">
                   <div className={"summary" + (age ? " past-result" : "")}>
@@ -452,51 +636,23 @@ export function RunDetail() {
                       folder.step_index &&
                       " · Step " + folder.step_index + (run.step_count ? " of " + run.step_count : "")}
                   </p>
-                  {error && <pre className="banner bad">{error}</pre>}
+                  {locked && <p>Another run holds this folder. Run it again when that run has finished.</p>}
+                  <FolderFailure run={run} folder={folder} error={error} />
                   <UnmergedApplyWarning run={run} folder={folder} />
                   {folder.checks?.map((item, i) => (
                     <p className="banner" key={i}>
                       {[item.kind, item.status, item.name, item.message, item.resource].filter(Boolean).join(" · ")}
                     </p>
                   ))}
-                  {run.action === "drift" && !locked && <ResourceChanges folder={folder} />}
+                  {now !== undefined &&
+                    manifest?.entries.some((e) => e.name.endsWith(".tfplan") && Date.parse(e.expires_at) <= now) && (
+                      <p className="banner warn">Plan expired. Run a new plan.</p>
+                    )}
+                  {isMutation(run) && !locked && folder.status !== "in_progress" && (
+                    <AppliedChanges run={run} result={folder.apply_result} />
+                  )}
+                  {!locked && <FolderPanes run={run} folder={folder} request={request} clockOffsetMs={detail.data.clockOffsetMs} />}
                   <FolderHistory run={run} folder={folder} />
-                  {request?.isPending && <p>Loading manifest…</p>}
-                  {request?.error && (
-                    <div role="alert">
-                      <p className="bad">Manifest unavailable · {request.error.message}</p>
-                      <button className="btn" onClick={() => void request.refetch()}>
-                        Retry manifest
-                      </button>
-                    </div>
-                  )}
-                  {manifest && (
-                    <>
-                      <h3>Artifacts · {dateTime.format(Date.parse(manifest.generated_at))} UTC</h3>
-                      {now !== undefined &&
-                        manifest.entries.some(
-                          (e) => e.name.endsWith(".tfplan") && Date.parse(e.expires_at) <= now,
-                        ) && <p className="banner warn">Plan expired. Run a new plan.</p>}
-                      <p className="filed">
-                        {["init.out", "validate.out", output].map((name) => (
-                          <span key={name}>
-                            {name} · {manifest.entries.some((e) => e.name === name) ? "FILED" : "NOT FILED"}
-                          </span>
-                        ))}
-                      </p>
-                      <div className="operations">
-                        {manifest.entries.map((entry) => (
-                          <Artifact
-                            key={entry.name}
-                            entry={entry}
-                            runId={runId}
-                            folderId={folder.folder_id}
-                            now={now}
-                          />
-                        ))}
-                      </div>
-                    </>
-                  )}
                 </article>
               );
             })}
@@ -511,6 +667,30 @@ export function RunDetail() {
           </div>
         </section>
         <aside>
+          <section className="next panel">
+            <h2>Review on GitHub</h2>
+            <p>Apply and destroy require a separate request and confirmation on the pull request.</p>
+            <Source run={run} />
+          </section>
+          <section className="panel run-facts">
+            <div className="sectionhead">
+              <h2>Run details</h2>
+            </div>
+            <dl className="record">
+              {run.requested_by && (
+                <Fact name={run.request_source === "pull_request" ? "Opened or pushed by" : "Requested by"}>
+                  {run.requested_by}
+                </Fact>
+              )}
+              {run.confirmed_by && <Fact name="Confirmed by">{run.confirmed_by}</Fact>}
+              <Fact name="Pinned commit">
+                <code>{run.commit_hash}</code>
+                <Copy value={run.commit_hash} label="commit SHA" />
+              </Fact>
+              <Fact name="Trigger">{run.trigger_id}</Fact>
+              <Fact name="Retained to">{utc(run.expire_ttl)}</Fact>
+            </dl>
+          </section>
           <section className="timeline panel">
             <div className="sectionhead">
               <h2>Timeline</h2>
@@ -533,11 +713,6 @@ export function RunDetail() {
                 </li>
               ))}
             </ol>
-          </section>
-          <section className="next panel">
-            <h2>Review on GitHub</h2>
-            <p>Apply and destroy require a separate request and confirmation on the pull request.</p>
-            <Source run={run} />
           </section>
         </aside>
       </div>

@@ -23,11 +23,13 @@ Apply and destroy always require human confirmation through the gated token flow
 
 Expected behavior:
 
-- A collapsed folder comment is posted with folder, account, SHA, and plan status.
-- Initialize, Validate, Plan, Security Scan, and Cost Analysis sections are shown
-  when their artifacts are available.
+- One folder comment is posted. Its title names the folder and the result, and a line under
+  the result names the command and the commit.
+- Deletions and replacements are listed first. The security result, the cost, and the next
+  command follow when they are known.
 - Plan output includes add/change/destroy counts and a bounded diff block.
-- CI details link to the Step Functions execution.
+- **Run details and files** links the Step Functions execution and the run files, and names
+  the account.
 - Artifacts include `manifest.json`, `init.out`, `validate.out`, `tf/plan.out`,
   and, for successful plans, the pinned binary plan plus checksum metadata.
 
@@ -43,7 +45,7 @@ Expected behavior:
 Expected behavior:
 
 - With folders A to E and a diff in B and E, only B and E are planned.
-- Results use the comments of US-01, plus the summary table for several folders.
+- Results use the comments of US-01, plus the summary list for several folders.
 - A diff with no configured folder posts one "Plan skipped" comment.
 - No row is added to the command audit comment.
 
@@ -59,8 +61,8 @@ Expected behavior:
 Expected behavior:
 
 - One folder comment is posted per folder.
-- A final summary table is posted after folder comments complete.
-- Folder rows show plan counts, security, and cost outcomes only from authoritative
+- A final summary list is posted after folder comments complete.
+- Its entries show plan counts, security, and cost outcomes only from authoritative
   artifacts. Planned changes are not labeled as drift.
 - The outer Step Functions execution succeeds only when every required folder
   execution succeeds.
@@ -82,8 +84,13 @@ Expected behavior:
   the apply lane.
 - The apply lane waits the configured grace period, runs CodeBuild only, executes
   `tofu show` against the pinned plan, then applies that exact plan.
-- Terminal comments show success or failure, CodeBuild link, source plan ID, and
-  bounded command output.
+- The terminal comment shows success or failure, and what the command recorded: the printed
+  totals of a success, or the bounded error and the finished and unfinished resources of a failure.
+- After a success or a failure, **Run details and files** has the target account, the source plan
+  run ID, the CodeBuild link, and the links to the approved plan and the log, when trusted records
+  supply them. The Step Functions link is there even when they do not
+  (see [Apply and destroy](APPLY.md#terminal-mutation-comment-structure)).
+- After a failure the comment asks for a new plan before another apply.
 - In-progress apply/destroy comments are transient and are removed when the terminal
   comment is posted.
 
@@ -102,7 +109,8 @@ Expected behavior:
 - Destroy intent creation refuses stale, missing, or mismatched plans.
 - Confirmation starts the destroy lane, which uses CodeBuild only and applies the
   pinned destroy plan.
-- Destroy output is bounded and attached to the terminal PR comment.
+- The terminal comment shows the result, account, source plan run ID, and links as in US-03.
+  The destroy log is linked as `destroy.out`, not printed.
 - The in-progress destroy comment is removed when the terminal comment is posted.
 
 ## US-05 — Block invalid or unauthorized commands
@@ -130,8 +138,10 @@ Expected behavior:
 Expected behavior:
 
 - In-progress and terminal comments link to the relevant Step Functions execution.
-- Mutation comments link to the CodeBuild build when available.
-- Comments identify the account context needed to open AWS console links.
+- The comment of one applied or destroyed folder links to the CodeBuild build when available. So
+  does the comment of a stopped apply or destroy, for each folder it shows.
+- The CodeBuild link names the hub account to switch to. The target account is named apart from it.
+- The comment that collects the confirmed steps of a pipeline has no CodeBuild links.
 - Registry rows, manifest paths, and PR comments agree on execution ID.
 
 ## US-07 — Plan all folders of a pipeline together
@@ -172,26 +182,28 @@ Expected behavior:
 
 ## Summary table rules
 
-The multi-folder summary table is posted only for `report` and multi-folder runs.
+The multi-folder summary is a list, and it is posted only for `report` and multi-folder runs.
 Single-folder `plan_destroy` posts one folder comment only. Multi-folder destroy
-plans derive their summary counts from `destroy.plan.out`. The **Plan** column
-becomes **Drift Check** only for drift runs, which show `clean` or `changes` from
-the verified drift result.
+plans derive their summary counts from `destroy.plan.out`. Drift runs count folders with and
+without drift from the verified drift result.
+
+The summary suggests an apply only for folders whose plan can be applied. With plan checks, that
+needs a run in which every folder succeeded. Otherwise it suggests a new plan of the passing
+folders. The single commands follow the rules in
+[Result comments](GITHUB_WEBHOOK.md#result-comments).
 
 ## Report presentation
 
 `tf report` posts two managed comment types:
 
-- **Summary (`report-all`)** — `## openci-tf report` with folder counts, a
-  needs-attention table (Plan shows `+add ~change -destroy` or `no changes`,
-  Security shows an icon, Cost shows amounts),
-  and a collapsed clean-folder section.
-- **Per-folder (`report`)** — compact outer summary (`<folder> · Plan · Security`),
-  then blockquote-indented child sections in order: Setup, Plan, Security, Cost,
-  Execution, Artifacts.
+- **Summary (`report-all`)**: `## Report of <n> folders` with the counts, then one list for each
+  group: failed or unresolved folders, folders with deletions, replacements or serious findings,
+  and other changes. Folders without changes are in a closed section at the end.
+- **Per-folder (`report`)**: a title with the folder and its changes, then the deletions and
+  replacements, the security result and the cost, the next command, the plan, and the closed
+  sections for findings, cost and **Run details and files**.
 
-Security and Cost expanded bodies show native `tfsec.output` and `infracost.output`
-artifacts. The Artifacts section lists only objects that exist for the run, linked
-through authenticated AWS Console shortcuts when Identity Center is configured.
-Execution shows the Step Functions link when present; CodeBuild links appear only
-for apply/destroy comments.
+The findings and cost sections show native `tfsec.output` and `infracost.output` text.
+**Run details and files** lists only files that exist for the run, linked through authenticated
+AWS Console shortcuts when Identity Center is configured, and the Step Functions link when
+present. CodeBuild links appear only for apply and destroy.

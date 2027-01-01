@@ -15,6 +15,7 @@ from src.domain.command.grammar import pipeline_plan_command
 from src.domain.config.pipeline import Pipeline
 from src.domain.accounts.aliases import AccountAlias, load_account_alias
 from src.domain.accounts.binding import account_binding_from_alias
+from src.domain.formatters.artifacts import missing_plan_text
 from src.domain.intent.models import (
     FolderPlanPin,
     IntentGateFailure,
@@ -171,13 +172,11 @@ def evaluate_intent_gates(
             if confirming:
                 failures.append(IntentGateFailure("Pinned plan is no longer valid. Run a fresh plan.", folder=folder))
                 continue
-            plan = "tf plan --destroy" if action == "destroy" else "tf plan"
-            if lookup.stale:
-                command = replan or f"{plan} {folder}"
-                message = f"stale plan — re-run {command}"
+            if replan:
+                message = f"stale plan — re-run {replan}" if lookup.stale else f"no fresh plan — run {replan} first"
             else:
-                command = replan or (f"{plan} {folder}" if action == "destroy" else plan)
-                message = f"no fresh plan — run {command} first"
+                # One run has to plan every requested folder.
+                message = missing_plan_text(action, folders, stale=lookup.stale)
             failures.append(IntentGateFailure(message, folder=folder))
             continue
         match = lookup.match

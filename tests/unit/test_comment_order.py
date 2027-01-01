@@ -180,16 +180,31 @@ _LAST_SKIPPED = _event(
 )
 
 
+_LAST_AND_LIST = [
+    "delete tag infra/c",
+    "delete marker infra/c",
+    "post comment_object_id: org/repo:::pr-7::plan:infra/c",
+    "delete tag all",
+    "delete marker all",
+    "post comment_object_id: org/repo:::pr-7::plan:all",
+]
+# Another run holds the last folder. Its comment and the shared list stay.
+_SKIP_NOTICE_AND_LIST = [
+    "post comment_object_id: org/repo:::pr-7::plan:./skipped/infra/c",
+    "post comment_object_id: org/repo:::pr-7::plan:./skipped",
+]
+
+
 @pytest.mark.parametrize(
-    "event",
+    ("event", "ending"),
     [
-        pytest.param(_PLACEHOLDER, id="placeholder"),
-        pytest.param(_ALL_RAN, id="final-all-ran"),
-        pytest.param(_LAST_SKIPPED, id="final-last-skipped"),
+        pytest.param(_PLACEHOLDER, _LAST_AND_LIST, id="placeholder"),
+        pytest.param(_ALL_RAN, _LAST_AND_LIST, id="final-all-ran"),
+        pytest.param(_LAST_SKIPPED, _SKIP_NOTICE_AND_LIST, id="final-last-skipped"),
     ],
 )
 def test_managed_comment_order_for_three_folders(
-    monkeypatch: pytest.MonkeyPatch, event: dict[str, Any]
+    monkeypatch: pytest.MonkeyPatch, event: dict[str, Any], ending: list[str]
 ) -> None:
     """One comment at a time: the tag matches, the marker matches, then the new one."""
     aws, github = _Aws(), _GitHub()
@@ -216,11 +231,6 @@ def test_managed_comment_order_for_three_folders(
         "delete marker infra/b",
         "delete second marker infra/b",
         "post comment_object_id: org/repo:::pr-7::plan:infra/b",
-        "delete tag infra/c",
-        "delete marker infra/c",
-        "post comment_object_id: org/repo:::pr-7::plan:infra/c",
-        "delete tag all",
-        "delete marker all",
-        "post comment_object_id: org/repo:::pr-7::plan:all",
+        *ending,
     ]
     assert 800 in {comment["id"] for comment in github.comments}

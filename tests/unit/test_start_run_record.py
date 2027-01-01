@@ -168,6 +168,8 @@ def test_run_row_for_pipeline_command(aws: _Aws) -> None:
         "pipeline": "proj1",
         "pipeline_step": 2,
         "command_comment_id": 4242,
+        "requested_by": "octocat",
+        "request_source": "comment",
     }
 
 

@@ -62,6 +62,7 @@ def intent_from_dict(item: dict) -> IntentRecord:
             else None
         ),
         intent_id=str(item["intent_id"]) if item.get("intent_id") is not None else None,
+        requested_by=str(item["requested_by"]) if item.get("requested_by") is not None else None,
     )
 
 

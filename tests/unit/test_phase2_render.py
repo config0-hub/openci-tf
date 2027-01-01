@@ -13,8 +13,9 @@ def test_render_mixed_outcomes_includes_folder_reports_and_summary_columns():
         {"folder": "infra/good", "status": "succeeded", "account_id": _ACCOUNT},
         {"folder": "infra/bad", "status": "infrastructure_error", "account_id": _ACCOUNT},
     ])
-    assert "> <summary>Setup" in good and "Infrastructure error" in failed
-    assert "| Folder | Plan | Security | Cost |" in table
+    assert good.startswith("### Plan for `infra/good`: 1 to add\n")
+    assert failed.startswith("### ❌ Plan failed for `infra/bad`") and "engine failed" in failed
+    assert table.startswith("## Plan of 2 folders: 1 failed, 1 unknown")
 
 
 def test_rejected_artifact_is_rendered_as_bounded_text():

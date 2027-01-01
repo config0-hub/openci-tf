@@ -9,12 +9,13 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from src.core.terminal_evidence import redact_text
+from src.core.terminal_evidence import redact_output_text
 from src.domain.formatters.command_text import sanitize_command_line
 
 _MAX_TITLE_CHARS = 120
+_CUT_MARK = "…"
 # Markup inside one word. Cleaning turns it into a space, which would split a secret in two.
-_MARKUP_IN_WORD_RE = re.compile(r"<!--.*?-->|(?<=[^\s=:`])`(?=[^\s=:`])")
+_MARKUP_IN_WORD_RE = re.compile(r"<!--.*?-->|(?<=[^\s=:`])`+(?=[^\s=:`])")
 _PR_STATE_TEXT = {
     "open": "Open, not merged.",
     "closed": "Closed without merging.",
@@ -64,7 +65,7 @@ def _clean(text: str) -> str:
 
 
 def _cut(line: str) -> str:
-    return line if len(line) <= _MAX_TITLE_CHARS else f"{line[:_MAX_TITLE_CHARS]}…"
+    return line if len(line) <= _MAX_TITLE_CHARS else f"{line[:_MAX_TITLE_CHARS]}{_CUT_MARK}"
 
 
 def _one_line(text: str) -> str:
@@ -81,10 +82,23 @@ def _title_line(title: str) -> str:
     """Return the title as one line. Redact before the cut, which could leave part of a secret."""
     # Redact before cleaning can split a secret, and again after it joins a label to its value.
     whole_words = _MARKUP_IN_WORD_RE.sub("\u200b", title).replace("`", " ")
-    line = redact_text(_clean(redact_text(whole_words)))
+    line = redact_output_text(_clean(redact_output_text(whole_words)))
     # Markup next to a label can still hide a secret above. Show none of a title that leaks one.
-    allowed = (_clean(redact_text(title)), redact_text(_clean(title)))
+    # The same title without markup or hidden characters inside a word, where a secret is whole again.
+    visible = "".join(character for character in title if character.isprintable() or character.isspace())
+    joined = " ".join(_MARKUP_IN_WORD_RE.sub("", visible).replace("`", " ").splitlines())
+    allowed = (
+        _clean(redact_output_text(title)), redact_output_text(_clean(title)), redact_output_text(joined),
+    )
     return _cut(line) if all(_adds_no_text(line, text) for text in allowed) else "***"
+
+
+def mask_stored_title(stored: str) -> str:
+    """Mask a stored title again. It can be older than the rule that hides its secret."""
+    title = stored.removesuffix(_CUT_MARK)
+    # Without the mark, the start of a secret at the cut stands at the end, where the redactor looks for it.
+    line = _title_line(title)
+    return line if title == stored else _cut(line.removesuffix(_CUT_MARK) + _CUT_MARK)
 
 
 def _count_lines(findings: list[UnmergedApplyFinding]) -> list[str]:

@@ -111,6 +111,12 @@ MAX_PLAN_METADATA_BYTES = 4096
 MAX_RESOURCE_CHANGES_BYTES = 4_096
 """Resource change list kept on one folder row, the same budget as its plan checks."""
 
+MAX_PLAN_CHANGES_BYTES = 131_072
+"""Plan details in one API answer. Its plan text has the separate inline bound."""
+
+MAX_PLAN_FIELDS_PER_CHANGE = 100
+"""Changed attributes listed for one resource. The plan text still has the others."""
+
 MAX_ARTIFACT_BYTES = MAX_RAW_ARTIFACT_BYTES
 """Backward-compatible alias for inline API artifact reads."""
 

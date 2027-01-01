@@ -7,6 +7,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from typing import Any
@@ -47,6 +48,10 @@ _ARTIFACT_CONTENT_TYPES: dict[str, str] = {
     "plan-metadata.json": "application/json",
     "manifest.json": "application/json",
 }
+
+
+# Stands in for a text whose bytes the run's manifest does not vouch for.
+UNVERIFIED_TEXT = "[artifact rejected: not verified by the run manifest]"
 
 
 class ObjectTooLargeError(ValueError):
@@ -329,11 +334,13 @@ def list_text_prefix(
     max_bytes: int,
     allowed_content_types: frozenset[str],
     read_names: frozenset[str] | None = None,
+    checksums: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Read approved, bounded text artifacts beneath one execution prefix.
 
     The caller receives a bounded rejection marker rather than an untrusted body.
     With ``read_names``, any other object is listed with "" and is not downloaded.
+    With ``checksums``, a text is returned only when its bytes have the SHA-256 under its name.
     """
     client = s3_client()
 
@@ -341,8 +348,11 @@ def list_text_prefix(
         key, size = item["Key"], item["Size"]
         if size > max_bytes:
             return "[artifact rejected: exceeds size limit]"
-        if read_names is not None and key.removeprefix(prefix) not in read_names:
+        name = key.removeprefix(prefix)
+        if read_names is not None and name not in read_names:
             return ""
+        if checksums is not None and name not in checksums:
+            return UNVERIFIED_TEXT
         response = client.get_object(Bucket=bucket, Key=key)
         content_type = response.get("ContentType", "application/octet-stream").split(";", 1)[0]
         if content_type not in allowed_content_types:
@@ -350,6 +360,8 @@ def list_text_prefix(
         body = response["Body"].read(max_bytes + 1)
         if len(body) > max_bytes:
             return "[artifact rejected: exceeds size limit]"
+        if checksums is not None and hashlib.sha256(body).hexdigest() != checksums[name]:
+            return UNVERIFIED_TEXT
         return body.decode("utf-8", errors="replace")
 
     items = client.list_objects_v2(Bucket=bucket, Prefix=prefix).get("Contents", [])

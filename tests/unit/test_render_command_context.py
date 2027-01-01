@@ -55,9 +55,8 @@ def _plan_event(**overrides) -> dict:
 
 def test_with_command_context_appends_metadata_for_github_pr():
     body = _with_command_context(_plan_event(), "## status", run_id="run-1")
-    assert body.startswith("## openci-tf command")
-    assert "## status" in body
-    assert "<summary>Metadata</summary>" in body
+    assert body.startswith("## status\n\n**Command:** ")
+    assert "<summary>Run details and files</summary>" in body
     assert "### openci-tf command" not in body
     assert "**Command:** `tf plan infra/a`" in body
 
@@ -138,7 +137,7 @@ def test_report_terminal_render_omits_command_metadata(monkeypatch):
     assert folder_emit is True and summary_emit is True
     for body in (folder_body, summary_body):
         _assert_report_body_omits_command_metadata(body)
-    assert "**Type:** Report" in summary_body
+    assert summary_body.startswith("## Report of 1 folder: ")
     repo, pr = "org/repo", 7
     folder_marker = format_comment_object_marker(repo, pr, "report", "infra/a")
     summary_marker = format_comment_object_marker(repo, pr, "report-all", "all")
@@ -170,7 +169,7 @@ def test_report_placeholder_omits_command_metadata(monkeypatch):
     assert len(posted) == 2
     for body in posted:
         _assert_report_body_omits_command_metadata(body)
-    assert "## openci-tf report" in posted[1]
+    assert posted[1].startswith("⏳ Report running: 1 folder")
 
 
 def test_plan_render_appends_metadata(monkeypatch):
@@ -194,7 +193,7 @@ def test_plan_render_appends_metadata(monkeypatch):
     render.handler(_plan_event(), None)
 
     assert posted
-    assert any("<summary>Metadata</summary>" in body for body in posted)
+    assert any("<summary>Run details and files</summary>" in body for body in posted)
     assert any("**Command:** `tf plan infra/a`" in body for body in posted)
     assert all("### openci-tf command" not in body for body in posted)
 
@@ -218,6 +217,7 @@ def test_render_replays_winning_checks_before_plan_text(monkeypatch, focused):
     monkeypatch.setattr(run_registry, "update_run_status", lambda *_, **__: None)
     monkeypatch.setattr(render, "get_github_token", lambda _: "token")
     monkeypatch.setattr(render.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _: object()))
+    monkeypatch.setattr(render, "_verified_manifest", lambda *_, **__: None)
     monkeypatch.setattr(render, "list_text_prefix", lambda *_: {"checks.json": "PRIVATE_SENTINEL", "tf/plan.out": "x" * 80000})
     monkeypatch.setattr(render.run_lock, "release", lambda *_, **__: None)
     monkeypatch.setattr(render, "GitHubClient", lambda _: _noop_github_client())
@@ -623,7 +623,7 @@ def test_pipeline_failure_deletes_mutation_command_comments_and_sweeps_token(mon
     assert result["pipeline_failure_rendered"] is True
     assert deleted_batches == [[55, 10, 11]]
     assert swept == [("deadbeef", {55, 10, 11})]
-    assert posted[0].endswith("</details>") or "<summary>Metadata</summary>" in posted[0]
+    assert posted[0].endswith("</details>") or "<summary>Run details and files</summary>" in posted[0]
     assert "**Requested command:** `tf apply infra/a`" in posted[0]
 
 
@@ -712,7 +712,7 @@ def test_render_pr_list_text_prefix_failure_fallback_posts_and_cleans_mutation_c
     )
 
     assert result["pipeline_failure_rendered"] is True
-    assert posted and "pipeline failed at RenderPR" in posted[0]
+    assert posted and "openci-tf run failed at RenderPR" in posted[0]
     assert deleted_batches == [[55, 10, 11]]
     assert swept == [("deadbeef", {55, 10, 11})]
 
@@ -840,7 +840,8 @@ def test_plain_plan_deletes_no_command_comment(monkeypatch):
     assert "DELETE /repos/org/repo/issues/comments/42" not in placeholder_calls + final_calls
     # One listing is one GET: GitHub names no page after the page with the comments.
     # Each replaced comment is one listing, and each render reads the bot login once.
-    assert Counter(call.split()[0] for call in placeholder_calls) == {"GET": 3, "POST": 2}
+    # The placeholder also looks once for skip notices about the folders that it starts.
+    assert Counter(call.split()[0] for call in placeholder_calls) == {"GET": 4, "POST": 2}
     # The final render deletes the two placeholder comments and posts the folder result.
     assert Counter(call.split()[0] for call in final_calls) == {"GET": 3, "DELETE": 2, "POST": 1}
 
@@ -890,4 +891,4 @@ def test_render_paths_prefix_command_context(flag, monkeypatch):
         )
 
     assert captured
-    assert any("<summary>Metadata</summary>" in body for body in captured)
+    assert any("<summary>Run details and files</summary>" in body for body in captured)

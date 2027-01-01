@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass
 
 from src.core.errors import MalformedResultError, TriggerMismatchError
-from src.core.terminal_evidence import redact_and_bound_terminal_evidence
+from src.core.terminal_evidence import redact_and_bound_terminal_evidence, redact_split_secrets
 from src.domain.engine.artifact_limits import (
     MAX_DONE_MARKER_ERROR_CHARS,
     MAX_ENGINE_EXIT_CODE,
@@ -67,7 +67,7 @@ def _sanitize_error_line(line: str) -> str:
 
 def _is_noise_line(line: str) -> bool:
     stripped = line.strip()
-    if not stripped:
+    if stripped in {"", "***"}:  # a hidden key leaves a line that says nothing
         return True
     if _CURL_PROGRESS_RE.match(stripped):
         return True
@@ -93,7 +93,7 @@ def derive_error_from_steps(steps: list) -> str | None:
     if not outputs:
         return None
     combined = "\n".join(output for _, output in outputs)
-    lines = combined.splitlines()
+    lines = redact_split_secrets(combined).splitlines()
     for line in reversed(lines):
         stripped = line.strip()
         if not stripped:

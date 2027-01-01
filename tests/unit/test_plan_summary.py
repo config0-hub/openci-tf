@@ -131,6 +131,27 @@ def test_long_lists_keep_exact_totals_and_a_bounded_prefix():
     assert MAX_RESOURCE_CHANGES_BYTES - 100 < size <= MAX_RESOURCE_CHANGES_BYTES
 
 
+@pytest.mark.parametrize(("wording", "action", "totals"), [
+    ("will be destroyed", "delete", (700, 0, 1)), ("must be replaced", "replace", (701, 0, 1)),
+])
+def test_a_late_deletion_or_replacement_survives_the_cut(wording, action, totals):
+    creates = [f"aws_instance.web[{index}] will be created" for index in range(700)]
+    printed = "{} to add, {} to change, {} to destroy".format(*totals)
+    result = parse_plan_summary(_plan(printed, *creates[:350], f"aws_db_instance.last {wording}", *creates[350:]))
+    assert (result.counts, result.truncated) == (totals, True)
+    pairs = _pairs(result.resource_changes)
+    assert pairs[-1] == ("aws_db_instance.last", action)  # the rest keep the order of the plan
+    assert pairs[:-1] == [(f"aws_instance.web[{index}]", "create") for index in range(len(pairs) - 1)]
+    assert len(json.dumps(result.resource_changes, separators=(",", ":"))) <= MAX_RESOURCE_CHANGES_BYTES
+
+
+def test_more_deletions_than_fit_are_reported_as_an_incomplete_list():
+    headings = [f"aws_instance.old[{index}] will be destroyed" for index in range(500)]
+    result = parse_plan_summary(_plan("1 to add, 0 to change, 500 to destroy", "a.a will be created", *headings))
+    assert (result.counts, result.truncated) == ((1, 0, 500), True)
+    assert {action for _, action in _pairs(result.resource_changes)} == {"delete"}
+
+
 def test_credentials_in_instance_keys_are_hidden():
     key = "AKIA" + "A" * 16
     text = _plan("1 to add, 0 to change, 0 to destroy", f'module.m["x"].aws_instance.web["{key}"] will be created')
@@ -228,8 +249,10 @@ def test_the_api_and_the_pr_show_the_same_verified_totals(action, registry, monk
     artifacts = {"destroy.plan.out" if action == "plan_destroy" else "tf/plan.out": text}
     table = summary([outcome], {"infra/a": artifacts}, action=action)
     comment = folder_comment("infra/a", outcome, artifacts, action=action)
-    assert "| `infra/a` | ⚠️ +3 ~2 -3 |" in table
-    assert "<summary>infra/a · Plan ⚠️ +3 ~2 -3 · " in comment
+    words = "1 to delete, 2 to replace, 1 to create, 2 to update"
+    assert f"- ⚠️ `infra/a`: {words}" in table
+    assert f" for `infra/a`: {words}\n" in comment
+    assert "The plan prints this as 3 to add, 2 to change, 3 to destroy." in comment
     assert "drift" not in (table + comment).lower()
 
 
@@ -270,6 +293,16 @@ def test_a_caller_without_plan_text_access_gets_totals_but_no_addresses(registry
     assert not {"resource_changes", "resource_changes_truncated"} & row.keys()
 
 
+def test_a_caller_without_plan_text_access_gets_the_place_of_an_error_but_not_its_text(registry, monkeypatch):
+    place = {"stage": "validate", "file": "main.tf", "line": 3, "error_count": 2}
+    details = {**place, "summary": "Cycle: aws_x.private_a, aws_x.private_b", "detail": "private_c", "address": "private_d"}
+    _persist(monkeypatch, None, outcome_evidence={"failure_details": details})
+    assert _api_row(monkeypatch)["failure_details"] == details
+    limited = _api_row(monkeypatch, classes=("manifest",))
+    assert limited["failure_details"] == place
+    assert "private_" not in json.dumps(limited)
+
+
 @pytest.mark.parametrize("stored", [None, b"No changes.", b"\xff"])
 def test_expired_replaced_or_undecodable_text_gives_no_summary(stored, monkeypatch):
     manifest = _manifest(b"\xff" if stored == b"\xff" else _text("tofu-mixed").encode())
@@ -285,15 +318,15 @@ def test_no_plan_entry_and_mutations_give_no_summary(monkeypatch):
 
 
 @pytest.mark.parametrize(("totals", "title"), [
-    ("0 to add, 3 to change, 2 to destroy", "3 to change, 2 to destroy"),
-    ("1 to add, 0 to change, 2 to destroy", "1 to add, 2 to destroy"),
-    ("0 to add, 0 to change, 0 to destroy", "no changes"),
+    ("0 to add, 3 to change, 2 to destroy", "2 to destroy, replacements included, 3 to change"),
+    ("1 to add, 0 to change, 2 to destroy", "2 to destroy, replacements included, 1 to add"),
+    ("0 to add, 0 to change, 0 to destroy", "no resource changes"),
 ])
 def test_pipeline_step_title_names_every_kind_of_change(totals, title):
     outcomes = [{"folder": name, "account_id": _ACCOUNT, "succeeded": True} for name in ("a", "b")]
     rendered = pipeline_plan_preview_comment(
         outcomes, {"a": {"tf/plan.out": f"Plan: {totals}."}}, steps=[["a"], ["b"]]
     )
-    assert f"<summary>Step 1/2 · `a` · {title}</summary>" in rendered
-    assert "<summary>Step 2/2 · `b` · plan unavailable</summary>" in rendered
-    assert " · **1 unavailable**" in rendered
+    assert f"<summary>Step 1/2 · <code>a</code> · {title}</summary>" in rendered
+    assert "- Step 2/2 · ❔ `b`: change totals unknown" in rendered
+    assert ": 1 folder without a result. Others: " in rendered

@@ -58,25 +58,24 @@ def test_pipeline_plan_preview_orders_steps_and_omits_report_sections():
         action="plan",
         steps=steps,
     )
-    assert "Pipeline plan preview · apply order" in body
-    assert "> <summary>Security" not in body
-    assert "> <summary>Cost" not in body
-    assert "Execution" not in body
-    assert "Metadata" not in body
+    assert body.startswith("## Pipeline plan: 4 to add\n\n**2 folders, in apply order**\n")
+    assert "Security:" not in body
+    assert "Cost:" not in body
     assert body.index(folder_a) < body.index(folder_b)
-    assert "| 1/2 |" in body
-    assert "| 2/2 |" in body
+    assert f"- Step 1/2 · 📝 `{folder_a}`: 3 to add" in body
+    assert f"- Step 2/2 · 📝 `{folder_b}`: 1 to add" in body
     assert body.count("<details>") == body.count("</details>")
 
 
-def test_failed_folder_without_plan_is_unavailable():
+def test_failed_folder_without_plan_has_no_result():
     body = pipeline_plan_preview_comment(
         [{"folder": "db", "account_id": "123456789012", "succeeded": False, "status": "failed"}],
         {"db": {"validate.out": "invalid input"}},
         steps=[["db"]],
     )
-    assert "| 1/1 | `db` | unavailable |" in body
-    assert "plan unavailable" in body
+    assert body.startswith("## Pipeline plan: 1 folder without a result\n")
+    assert "- Step 1/1 · ❌ `db`: failed" in body
+    assert "a folder without a result is not clean" in body
     assert "no changes" not in body.lower()
 
 
@@ -102,9 +101,10 @@ def test_destroy_pipeline_plan_preview_reverses_step_order():
         action="plan_destroy",
         steps=steps,
     )
-    assert "Pipeline plan preview · destroy order" in body
+    assert body.startswith("## ⚠️ Pipeline destroy plan: 4 to destroy, replacements included\n")
+    assert "**2 folders, in destroy order**" in body
     assert body.index(folder_b) < body.index(folder_a)
-    assert "**3 to destroy**" in body or "3 to destroy" in body
+    assert f"- Step 2/2 · ⚠️ `{folder_a}`: 3 to destroy, replacements included" in body
 
 
 @pytest.mark.parametrize(("action", "steps", "expected"), [
@@ -115,8 +115,15 @@ def test_preview_numbers_parallel_folders_like_the_registry(action, steps, expec
     outcomes = [{"folder": name, "account_id": "123456789012", "succeeded": True} for name in "abc"]
     body = pipeline_plan_preview_comment(outcomes, {}, action=action, steps=steps)
 
-    assert re.findall(r"^\| (\d+/\d+) \| `(\w)` \|", body, re.M) == [(step, name) for name, step in expected]
-    assert re.findall(r"<summary>Step (\d+/\d+) · `(\w)`", body) == [(step, name) for name, step in expected]
+    assert re.findall(r"^- Step (\d+/\d+) · \S+ `(\w)`: ", body, re.M) == [(step, name) for name, step in expected]
+    with_plans = pipeline_plan_preview_comment(
+        outcomes,
+        {name: {"tf/plan.out": "Plan: 1 to add, 0 to change, 0 to destroy.",
+                "destroy.plan.out": "Plan: 0 to add, 0 to change, 1 to destroy."} for name in "abc"},
+        action=action,
+        steps=steps,
+    )
+    assert re.findall(r"<summary>Step (\d+/\d+) · <code>(\w)</code>", with_plans) == [(step, name) for name, step in expected]
     recorded = _folder_step_indexes(steps)
     assert [(name, f"{registry_step_index_from_state(recorded[name])}/{len(steps)}") for name, _ in expected] == expected
     assert "Folders with the same step form one parallel group" in body
@@ -134,7 +141,7 @@ def test_group_note_matches_the_order_mutations_use(tmp_path):
     def rows_and_body(action):
         steps = _pipeline_steps(pipeline.steps, action=action)
         body = pipeline_plan_preview_comment([], {}, action=action, steps=steps)
-        return re.findall(r"^\| \d+/\d+ \| `(\w)` \|", body, re.M), body
+        return re.findall(r"^- Step \d+/\d+ · \S+ `(\w)`: ", body, re.M), body
 
     rows, body = rows_and_body("plan")
     assert rows == list(flatten_pipeline_folders(pipeline)) == ["a", "b", "c"]
@@ -215,7 +222,7 @@ def test_render_pipeline_plan_focus_posts_single_preview_comment(monkeypatch):
     folder_posts = [folder for folder, _ in posted if folder != "all"]
     assert folder_posts == []
     summary_body = next(body for folder, body in posted if folder == "all")
-    assert "Pipeline plan preview" in summary_body
+    assert summary_body.startswith("## Pipeline plan `data/primary`: 1 to add\n")
     assert "tfsec" not in summary_body
-    assert "<summary>Metadata</summary>" not in summary_body
+    assert "comment `tf apply pipeline data/primary`. Each folder then needs its own confirmation." in summary_body
     assert "**Command:** `tf plan pipeline data/primary`" in summary_body

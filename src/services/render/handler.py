@@ -10,6 +10,7 @@ from typing import Any, cast
 
 import boto3  # type: ignore[import-not-found]
 import requests
+from botocore.exceptions import BotoCoreError, ClientError
 
 from src.core.logging import get_logger
 from src.core.models import DEFAULT_APPLY_GRACE_SECONDS, DEFAULT_DESTROY_GRACE_SECONDS
@@ -21,15 +22,25 @@ from src.domain.engine.artifact_limits import (
 )
 from src.domain.engine.execution_id import compose_execution_id
 from src.domain.formatters.artifacts import (
+    PENDING_MARK,
     PRINTED_ARTIFACTS,
+    checkpoint_plan,
     folder_comment,
+    folders_started,
+    mutation_state,
     mutation_status_comment_in_progress,
     mutation_terminal_comment,
     pending_plan_comment,
     pending_summary,
+    pipeline_failure_comment,
     pipeline_plan_preview_comment,
     pipeline_mutation_aggregate_comment,
     plan_destroy_count,
+    run_details,
+    shown_stopped_folders,
+    split_run_details,
+    stopped_folder_links,
+    stored_checkpoint_row,
     summary,
     _human_plan_text,
     _pipeline_mutation_result_label,
@@ -42,14 +53,14 @@ from src.domain.formatters.unmerged_apply import (
 )
 from src.domain.intent.models import intent_record_matches_current_request
 from src.domain.locks import run_lock
-from src.domain.run.outcome import normalize_map_outcome as _outcome
+from src.domain.run.outcome import is_config_failure, normalize_map_outcome as _outcome
 from src.domain.engine.summary import (
     build_outer_map_outcome,
     validate_outer_map_outcome,
 )
 from src.platform.aws.intent_registry import get_intent_record
 from src.domain.engine.artifact_paths import pr_pointer_key
-from src.platform.aws.s3 import get_bounded_json, list_text_prefix
+from src.platform.aws.s3 import UNVERIFIED_TEXT, list_text_prefix
 from src.platform.aws.ssm import get_github_token
 from src.platform.github.client import GitHubClient, comment_url
 from src.platform.github.command_comment_cleanup import (
@@ -67,22 +78,32 @@ from src.services.render.artifact_access import (
     _fetch_source_plan_text,
     _plan_artifact_metadata,
     _publish_report_all_pointer,
-    _s3_bucket_key,
     _scoped_pr_context,
+    _unexpired_checksums,
+    _verified_manifest,
 )
 from src.services.render.comments import (
     _delete_and_repost,
     _delete_and_repost_unmanaged,
     _delete_generated_comment,
     _delete_managed_comment,
+    _delete_pending_comments,
+    _delete_skip_notices,
     _delete_transient_status_comment,
+    _failure_suffix,
     _legacy_suffix_for_managed_comment,
     _managed_comment_marker as _comments_managed_comment_marker,
     _upsert_managed_comment,
+    _run_list_key,
+    _skip_notice_key,
     _with_command_context,
+    SKIPPED_LIST,
 )
 from src.services.render.registry_update import (
-    _load_folder_checks,
+    _load_folder_evidence,
+    _load_folder_rows,
+    _pipeline_progress,
+    _recorded_stop_reason,
     _resolve_run_id,
     _run_drift_detected as _registry_run_drift_detected,
     _terminal_status,
@@ -90,6 +111,7 @@ from src.services.render.registry_update import (
 )
 from src.services.unmerged_apply import UnmergedApplyLookup
 
+MANAGED_COMMENT_ACTIONS = frozenset({"plan", "plan_destroy", "drift", "report", "apply", "destroy"})
 _TERMINAL_CLEANUP_ATTEMPTS = 3
 _TERMINAL_CLEANUP_RETRY_SECONDS = 0.25
 
@@ -104,11 +126,14 @@ def _summary_uses_report_all(action: str) -> bool:
     return action == "report"
 
 
-def _folder_comment_key(action: str, folder: str) -> str:
-    """Keep a folder named ``all`` apart from the summary comment, which owns that name.
+def _folder_comment_key(action: str, folder: str, *, config_failed: bool = False) -> str:
+    """Keep real folders named ``all`` or ``config`` apart from the comments that use those names.
 
-    No discovered folder starts with ``./``. A report summary has its own comment type.
+    The summary owns ``all``, except for a report, which has its own comment type. A configuration
+    that did not resolve is reported as ``config``. No discovered folder starts with ``./``.
     """
+    if config_failed:
+        return "./config"
     if folder == "all" and not _summary_uses_report_all(action):
         return "./all"
     return folder
@@ -181,22 +206,9 @@ def _mutation_codebuild_url(outcome: dict[str, Any]) -> str | None:
     )
 
 
-def _source_plan_run_id(outcome: dict[str, Any]) -> str | None:
-    raw = outcome.get("source_plan_run_id")
-    if isinstance(raw, str) and raw:
-        return raw
-    manifest_uri = outcome.get("manifest_s3_uri")
-    if not isinstance(manifest_uri, str) or not manifest_uri.startswith("s3://"):
-        pointers = outcome.get("pointers")
-        if isinstance(pointers, dict):
-            manifest_uri = pointers.get("manifest")
-    if not isinstance(manifest_uri, str) or not manifest_uri.startswith("s3://"):
-        return None
-    bucket, key = _s3_bucket_key(manifest_uri)
-    manifest = get_bounded_json(bucket, key, 65_536)
-    if not isinstance(manifest, dict):
-        return None
-    source = manifest.get("source_plan_run_id")
+def _source_plan_run_id(outcome: dict[str, Any], manifest: dict[str, Any] | None) -> str | None:
+    """Return the run of the applied plan, from the recorded outcome or the verified manifest."""
+    source = outcome.get("source_plan_run_id") or (manifest or {}).get("source_plan_run_id")
     return source if isinstance(source, str) and source else None
 
 
@@ -231,7 +243,7 @@ def _pipeline_mutation_footer(
             f"> After reviewing the result, post `tf {action} pipeline {pipeline} step {step_index + 1}`."
         )
     verb = "applied" if action == "apply" else "destroyed"
-    return f"> [!NOTE]\n> Pipeline `{pipeline}` complete ({step_count} folders {verb})."
+    return f"> [!NOTE]\n> Every step of pipeline `{pipeline}` has a confirmed success ({step_count} folders {verb})."
 
 
 def _is_pipeline_mutation(event: dict[str, Any], action: str) -> bool:
@@ -293,16 +305,19 @@ def _checkpoint_row_from_outcome(
         "in_progress",
         "skipped",
     }
+    result = outcome.get("apply_result")
+    totals = {"apply_result": {"totals": result["totals"]}} if isinstance(result, dict) and result.get("totals") else {}
     return {
         "checkpoint_index": step_index,
         "folder": folder,
         "account_id": str(outcome.get("account_id") or ""),
-        "plan_show_text": plan_show or None,
+        **checkpoint_plan(plan_show),
         "pinned_plan_artifact": pinned,
         "replanned_after_prior": step_index > 1,
         "confirmation_status": "Confirmed ✅",
         "result_label": _pipeline_mutation_result_label(action, succeeded=succeeded),
         "succeeded": succeeded,
+        **totals,
     }
 
 
@@ -382,6 +397,7 @@ def _delete_pipeline_plan_preview_placeholder(
         legacy_suffix=_legacy_suffix_for_managed_comment(
             preview_action, "all", report_all=report_all
         ),
+        preview=preview_action == "plan_destroy",
     )
 
 
@@ -392,6 +408,7 @@ def _pipeline_mutation_aggregate_body(
     outcomes: list[dict[str, Any]],
     artifacts_by_folder: dict[str, dict[str, str]],
     footer: str | None,
+    source_plan_run_id: str | None = None,
 ) -> tuple[str, list[dict[str, Any]], int | None]:
     webhook = event["webhook_info"]
     pipeline = str(webhook.get("pipeline") or "")
@@ -425,7 +442,7 @@ def _pipeline_mutation_aggregate_body(
         if isinstance(state, dict):
             if isinstance(state.get("checkpoint_rows"), list):
                 prior_rows = [
-                    row for row in state["checkpoint_rows"] if isinstance(row, dict)
+                    stored_checkpoint_row(row) for row in state["checkpoint_rows"] if isinstance(row, dict)
                 ]
             if type(state.get("comment_id")) is int:
                 existing_comment_id = state["comment_id"]
@@ -451,22 +468,20 @@ def _pipeline_mutation_aggregate_body(
         reserved_text=f"{header}\n\n{marker}",
         metadata_lines=[
             f"- Run ID: `{event.get('run_id')}`",
-            f"- Source plan run ID: `{_source_plan_run_id(outcome) or event.get('run_id') or 'unknown'}`",
+            f"- Source plan run ID: `{source_plan_run_id or 'unknown'}`",
         ],
         cumulative_succeeded=cumulative_succeeded,
         cumulative_failed=cumulative_failed,
+        current_step=step_index,
     )
-    return header + body, checkpoint_rows, existing_comment_id
+    visible, details = split_run_details(body)
+    return "\n\n".join([visible, header, run_details(details)]), checkpoint_rows, existing_comment_id
 
 
 def _append_footer(body: str, footer: str | None) -> str:
     if footer is None:
         return body
     return f"{body}\n\n{footer}"
-
-
-# Says that the caller did not read the id. None says that the run has no source plan.
-_SOURCE_PLAN_NOT_READ: Any = object()
 
 
 def _mutation_folder_comment(
@@ -481,30 +496,26 @@ def _mutation_folder_comment(
     repo_name: str,
     pr_number: int | None,
     existing_names: frozenset[str] | None = None,
-    source_plan_run_id: str | None = _SOURCE_PLAN_NOT_READ,
+    source_plan_run_id: str | None = None,
+    manifest: dict[str, Any] | None = None,
 ) -> str:
-    status = str(outcome.get("status") or "")
-    succeeded = outcome.get("succeeded") is True and status not in {
-        "failed",
-        "infrastructure_error",
-        "in_progress",
-        "skipped",
-    }
+    state = mutation_state(outcome)
+    succeeded = state == "succeeded"
     plan_artifact = "plan.tfplan" if action == "apply" else "destroy.plan.tfplan"
-    if source_plan_run_id is _SOURCE_PLAN_NOT_READ:
-        source_plan_run_id = _source_plan_run_id(outcome)
     plan_show = artifacts.get("plan-show.out", "")
-    if not plan_show.strip() and succeeded and source_plan_run_id:
-        plan_show = _fetch_source_plan_text(
+    plan_pointer = None
+    # Only the verified manifest says which plan this run applied.
+    if not plan_show.strip() and succeeded and manifest and manifest.get("source_plan_run_id"):
+        source = _fetch_source_plan_text(
             repo_name=repo_name,
             folder=folder,
             action=action,
-            source_run_id=source_plan_run_id,
+            source_run_id=manifest["source_plan_run_id"],
             pr_number=pr_number,
-        ) or ""
-    plan_pointer = None
-    if plan_show and len(plan_show.encode("utf-8")) > 8000:
-        plan_pointer = f"openci-tf/{run_id}/{folder}/plan-show.out"
+            commit_hash=commit_hash,
+        )
+        if source is not None:
+            plan_pointer, plan_show = source
     codebuild_url = _mutation_codebuild_url(outcome)
     terminal_error = None
     if not succeeded:
@@ -536,7 +547,29 @@ def _mutation_folder_comment(
         hub_account_id=os.environ.get("ENGINE_CODEBUILD_ACCOUNT_ID") or None,
         identity_center_start_url=os.environ.get("AWS_CONSOLE_START_URL") or None,
         identity_center_role_name=os.environ.get("AWS_CONSOLE_ROLE_NAME") or None,
+        state=state,
+        apply_result=outcome.get("apply_result"),
+        failure_details=outcome.get("failure_details"),
+        config_failed=is_config_failure({**outcome, "folder": folder}),
     )
+
+
+def _linked_names(
+    artifacts: dict[str, str], checksums: dict[str, str], *, action: str, trusted: bool, failed: bool
+) -> frozenset[str]:
+    """Return the files that the comment of one folder may link. ``trusted`` says that the manifest is verified."""
+
+    def linked(name: str, text: str) -> bool:
+        if name == "manifest.json":
+            return trusted
+        # A run that failed early lists no files, and its logs are still there to read.
+        if name not in checksums and (failed or action in {"apply", "destroy"}):
+            return failed
+        if action in {"apply", "destroy"}:
+            return not text.startswith("[artifact rejected:")
+        return text != UNVERIFIED_TEXT
+
+    return frozenset(name for name, text in artifacts.items() if linked(name, text))
 
 
 def _render_folder_body(
@@ -553,7 +586,10 @@ def _render_folder_body(
     pr_number: int | None = None,
     existing_names: frozenset[str] | None = None,
     approved_plan_pointer_key: str | None = None,
+    manifest: dict[str, Any] | None = None,
     warning: str = "",
+    pipeline: str | None = None,
+    run_succeeded: bool = True,
 ) -> str:
     if action in {"apply", "destroy"}:
         return _mutation_folder_comment(
@@ -568,6 +604,7 @@ def _render_folder_body(
             pr_number=pr_number,
             existing_names=existing_names,
             source_plan_run_id=source_plan_run_id,
+            manifest=manifest,
         )
     body = folder_comment(
         folder,
@@ -586,6 +623,8 @@ def _render_folder_body(
         identity_center_start_url=os.environ.get("AWS_CONSOLE_START_URL") or None,
         identity_center_role_name=os.environ.get("AWS_CONSOLE_ROLE_NAME") or None,
         approved_plan_pointer_key=approved_plan_pointer_key,
+        pipeline=pipeline,
+        run_succeeded=run_succeeded,
     )
     # Above the collapsed block, where GitHub renders an alert and nobody has to open it.
     return f"{warning}\n\n{body}" if warning else body
@@ -648,6 +687,8 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
             ),
         }
     pipeline_plan_focus = _pipeline_plan_focus_enabled(event)
+    if folders and action not in {"apply", "destroy"}:
+        _delete_skip_notices(client, repo, pr, action, [item["folder"] for item in folders])
     for item in folders:
         folder = item["folder"]
         if action in {"apply", "destroy"} and console_url and run_id:
@@ -661,7 +702,10 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
                 run_id=run_id,
             )
         else:
-            body = pending_plan_comment(folder, item["account_id"], commit_hash, action)
+            # A report comment has no run details, so its first line names the run.
+            body = pending_plan_comment(
+                folder, item["account_id"], commit_hash, action, run_id=run_id if action == "report" else ""
+            )
         if not pipeline_plan_focus:
             _delete_and_repost(
                 client,
@@ -683,8 +727,8 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
             "destroy order" if action == "plan_destroy" else "apply order"
         )
         pending_body = (
-            f"> **Pipeline plan preview · {preview_label}**\n\n"
-            f"Planning {len(folders)} folder{'s' if len(folders) != 1 else ''}…"
+            f"{PENDING_MARK} Pipeline plan preview, {preview_label}: "
+            f"planning {len(folders)} folder{'s' if len(folders) != 1 else ''}"
         )
         _delete_and_repost(
             client,
@@ -696,7 +740,6 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
                 run_id=run_id,
                 include_account=False,
                 include_source_plan_run_id=False,
-                include_metadata=False,
             ),
             action,
             "all",
@@ -709,14 +752,17 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
             pr,
             _with_command_context(
                 event,
-                pending_summary(folders, skipped, action=action),
+                pending_summary(
+                    folders, skipped, action=action, run_id=run_id if action == "report" else ""
+                ),
                 run_id=run_id,
                 include_account=False,
                 include_source_plan_run_id=False,
             ),
             action,
-            "all",
-            report_all=_summary_uses_report_all(action),
+            # The shared list may belong to the run that holds a skipped folder.
+            _run_list_key(run_id) if skipped else "all",
+            report_all=_summary_uses_report_all(action) and not skipped,
         )
     return {"placeholder_rendered": True}
 
@@ -744,7 +790,7 @@ def _render_no_op(event: dict[str, Any], reason: str) -> dict[str, Any]:
             pr,
             _with_command_context(event, f"## Plan skipped\n\n{reason}.", run_id=run_id),
             "plan",
-            "all",
+            SKIPPED_LIST,
         )
         _delete_transient_status_comment(client, repo, pr, run_id)
         delete_acknowledged_command_comment(
@@ -886,6 +932,159 @@ def _cleanup_terminal_mutation_comments(
     raise RuntimeError("terminal mutation cleanup retry loop exhausted")
 
 
+def _folder_submission(run_id: str, folder: str, row: dict[str, Any] | None) -> dict[str, Any]:
+    """Return the recorded CodeBuild submission of this attempt. A folder without a row has its last one."""
+    from src.platform.aws.run_registry import get_folder_submission
+
+    if row is None:
+        # Only an expired credential gives a second attempt.
+        return get_folder_submission(run_id, folder, 1) or get_folder_submission(run_id, folder, 0) or {}
+    submission = get_folder_submission(run_id, folder, int(row.get("attempt") or 0)) or {}
+    return submission if submission.get("execution_id") == row.get("execution_id") else {}
+
+
+def _verified_mutation_files(
+    event: dict[str, Any], folder: str, row: dict[str, Any], action: str
+) -> tuple[frozenset[str], str | None, str | None]:
+    """Return the verified files, the source plan run and the key of its plan text for one recorded attempt.
+
+    A file counts only when the recorded manifest lists it and its bytes still match.
+    """
+    webhook = event["webhook_info"]
+    commit_hash, run_id = webhook.get("commit_hash") or "", _resolve_run_id(event)
+    scoped_pr, _ = _scoped_pr_context(run_id, webhook["pr_number"], action)
+    scope = {"repo_name": webhook["repo_name"], "folder": folder, "action": action, "pr_number": scoped_pr}
+    manifest = _verified_manifest(row, run_id=run_id, commit_hash=commit_hash, **scope)
+    if manifest is None:
+        return frozenset(), None, None
+    source_run_id = _source_plan_run_id({}, manifest)
+    names = {"manifest.json"}
+    prefix = _artifact_list_prefix(run_id=run_id, **scope)
+    checksums = _unexpired_checksums(manifest, prefix)
+    wanted = frozenset({"plan-show.out", f"{action}.out"}) & checksums.keys()
+    try:
+        texts = list_text_prefix(
+            os.environ["TMP_BUCKET_NAME"], prefix, MAX_ARTIFACT_BYTES, ALLOWED_ARTIFACT_CONTENT_TYPES, wanted, checksums
+        )
+        names |= {name for name in wanted & texts.keys() if not texts[name].startswith("[artifact rejected:")}
+    except (BotoCoreError, ClientError) as error:
+        logger.warning("folder files not read: %s", type(error).__name__, extra={"run_id": run_id, "folder": folder})
+    source = None
+    if "plan-show.out" not in names and source_run_id:
+        source = _fetch_source_plan_text(source_run_id=source_run_id, commit_hash=commit_hash, **scope)
+    return frozenset(names), source_run_id, source[0] if source else None
+
+
+def _stopped_folder_links(
+    event: dict[str, Any], folder: str, row: dict[str, Any] | None, submission: dict[str, Any], action: str
+) -> str:
+    """Collect what is recorded about one folder. Each part is left out when it cannot be read or verified."""
+    webhook, run_id = event["webhook_info"], _resolve_run_id(event)
+    names: frozenset[str] = frozenset()
+    source_run_id = approved_plan_key = codebuild_url = None
+    try:
+        if row:
+            names, source_run_id, approved_plan_key = _verified_mutation_files(event, folder, row, action)
+    except (BotoCoreError, ClientError) as error:
+        logger.warning("folder manifest not read: %s", type(error).__name__, extra={"run_id": run_id, "folder": folder})
+    try:
+        if submission or (row and row.get("status") not in {"skipped", "not_applicable"}):
+            codebuild_url = _mutation_codebuild_url({
+                "codebuild_build_id": submission.get("codebuild_build_id"),
+                "execution_id": submission.get("execution_id") or (row or {}).get("execution_id"),
+            })
+    except (BotoCoreError, ClientError) as error:
+        logger.warning("folder build not read: %s", type(error).__name__, extra={"run_id": run_id, "folder": folder})
+    return stopped_folder_links(
+        action=action,
+        folder=folder,
+        account_id=str((row or submission).get("account_id") or ""),
+        source_plan_run_id=source_run_id,
+        codebuild_url=codebuild_url,
+        approved_plan_key=approved_plan_key,
+        verified_names=names,
+        repo_name=webhook["repo_name"],
+        run_id=run_id,
+        pr_number=_scoped_pr_context(run_id, webhook["pr_number"], action)[0],
+        tmp_bucket=os.environ.get("TMP_BUCKET_NAME", ""),
+        region=_aws_region(),
+        hub_account_id=os.environ.get("ENGINE_CODEBUILD_ACCOUNT_ID") or None,
+        identity_center_start_url=os.environ.get("AWS_CONSOLE_START_URL") or None,
+        identity_center_role_name=os.environ.get("AWS_CONSOLE_ROLE_NAME") or None,
+    )
+
+
+def _stopped_mutation_links(
+    event: dict[str, Any], folders: list[str], rows: list[dict[str, Any]], action: str
+) -> tuple[dict[str, str], frozenset[str]]:
+    """Return the links of each shown folder, and the folders without a row that were sent to CodeBuild.
+
+    The result of the run must be posted even when nothing here can be read.
+    """
+    by_folder = {str(row.get("folder")): row for row in rows if not is_config_failure(row)}
+    links: dict[str, str] = {}
+    submitted = set()
+    for folder in shown_stopped_folders(folders, rows):
+        row = by_folder.get(folder)
+        try:
+            submission = _folder_submission(_resolve_run_id(event), folder, row)
+        except (BotoCoreError, ClientError) as error:
+            logger.warning("folder submission not read: %s", type(error).__name__, extra={"run_id": _resolve_run_id(event)})
+            submission = {}
+        if submission and row is None:
+            submitted.add(folder)
+        try:
+            text = _stopped_folder_links(event, folder, row, submission, action)
+        except ValueError as error:
+            # A wrong console setting also stops the normal comment, and then this one must still appear.
+            logger.warning("folder links not built: %s", type(error).__name__, extra={"run_id": _resolve_run_id(event)})
+            continue
+        if text:
+            links[folder] = text
+    return links, frozenset(submitted)
+
+
+def _post_run_failure(
+    client: GitHubClient,
+    event: dict[str, Any],
+    *,
+    action: str,
+    failed_step: str,
+    failure_label: str,
+    rows: list[dict[str, Any]] | None,
+    reason: str | None,
+) -> None:
+    """Post the one comment of a run that stopped before its normal result."""
+    webhook = event["webhook_info"]
+    run_id = _resolve_run_id(event)
+    step_index = webhook.get("pipeline_step_index")
+    folders = [folder for folder in event.get("folders") or [] if isinstance(folder, str)]
+    links: dict[str, str] = {}
+    submitted: frozenset[str] = frozenset()
+    if action in {"apply", "destroy"} and rows is not None and folders_started(failed_step):
+        links, submitted = _stopped_mutation_links(event, folders, rows, action)
+    body = pipeline_failure_comment(
+        action=action,
+        failed_step=failed_step,
+        failure_label=failure_label,
+        folders=folders,
+        rows=rows,
+        reason=reason,
+        console_url=_console_url(event.get("execution_arn")),
+        pipeline=webhook.get("pipeline") if isinstance(webhook.get("pipeline"), str) else None,
+        pipeline_step=step_index if type(step_index) is int else None,
+        links=links,
+        submitted=submitted,
+    )
+    _delete_and_repost_unmanaged(
+        client,
+        webhook["repo_name"],
+        webhook["pr_number"],
+        _with_command_context(event, body, run_id=run_id, comments_removed=action in {"apply", "destroy"}),
+        _failure_suffix(action, run_id),
+    )
+
+
 def _render_pipeline_failure(event: dict[str, Any]) -> dict[str, Any]:
     event = _event_with_recovered_intent_metadata(event)
     run_id = _resolve_run_id(event)
@@ -902,7 +1101,6 @@ def _render_pipeline_failure(event: dict[str, Any]) -> dict[str, Any]:
         failure_label = f"{failed_step} ({action})"
     else:
         raise ValueError("pipeline_failure.action must be a non-empty string when present")
-    console_url = _console_url(event.get("execution_arn"))
     webhook_for_action = event.get("webhook_info")
     event_action = str(
         event.get("action")
@@ -914,20 +1112,17 @@ def _render_pipeline_failure(event: dict[str, Any]) -> dict[str, Any]:
         repo, pr = webhook["repo_name"], webhook["pr_number"]
         token = get_github_token(event["settings"]["ssm_openci_tf_github_token"])
         client = GitHubClient(token)
-        link = console_url or "the Step Functions console"
-        body = f" openci-tf pipeline failed at {failure_label} — see execution {link}"
-        _delete_and_repost_unmanaged(
+        _post_run_failure(
             client,
-            repo,
-            pr,
-            _with_command_context(
-                event,
-                body,
-                run_id=run_id,
-                comments_removed=event_action in {"apply", "destroy"},
-            ),
-            "pipeline-failure",
+            event,
+            action=event_action,
+            failed_step=failed_step,
+            failure_label=failure_label,
+            rows=_load_folder_rows(event),
+            reason=_recorded_stop_reason(event),
         )
+        if event_action in MANAGED_COMMENT_ACTIONS:
+            _delete_pending_comments(client, repo, pr, run_id)
         _delete_transient_status_comment(client, repo, pr, run_id)
         _cleanup_terminal_mutation_comments(client, repo, pr, event)
     return {"pipeline_failure_rendered": True, "failed_step": failed_step}
@@ -1073,8 +1268,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             seen_folders.add(folder)
             deduped_outcomes.append(outcome)
     outcomes = deduped_outcomes
-    if action in {"plan", "report", "plan_destroy"}:
-        _load_folder_checks(event, outcomes)
+    _load_folder_evidence(event, outcomes, action)
     render_items = outcomes + [_outcome(item) for item in skipped_items]
     pipeline_footer = _pipeline_mutation_footer(event, action, outcomes, skipped_items)
     if not _uses_github_pr(event):
@@ -1104,6 +1298,11 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     table = cast(Any, boto3.resource("dynamodb")).Table(os.environ["LOCKS_TABLE_NAME"])
     pipeline_plan_focus = _pipeline_plan_focus_enabled(event)
     pipeline_mutation = _is_pipeline_mutation(event, action)
+    pipeline = webhook.get("pipeline") if isinstance(webhook.get("pipeline"), str) else None
+    # The gate of an apply reads this same status from the run row.
+    run_succeeded = _terminal_status(outcomes, skipped_items) == "succeeded"
+    config_stop = any(is_config_failure(item) for item in outcomes)
+    skipped_run = any(item.get("status") == "in_progress" for item in render_items)
     unmerged_lookup = UnmergedApplyLookup(
         trigger_id=str(webhook.get("trigger_id") or ""),
         repo_name=repo,
@@ -1112,9 +1311,11 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     )
     unmerged: dict[str, UnmergedApply] = {}
     unmerged_findings: list[UnmergedApplyFinding] = []
+    source_plan_run_ids: dict[str, str | None] = {}
     for outcome in render_items:
         folder = outcome["folder"]
         warning = ""
+        manifest = None
         try:
             if _should_list_execution_artifacts(outcome):
                 prefix = _artifact_list_prefix(
@@ -1124,14 +1325,30 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                     action=action,
                     pr_number=pr if isinstance(pr, int) else None,
                 )
+                manifest = _verified_manifest(
+                    outcome,
+                    repo_name=repo,
+                    run_id=run_id,
+                    folder=folder,
+                    action=action,
+                    pr_number=pr if isinstance(pr, int) else None,
+                    commit_hash=commit_hash,
+                )
+                checksums = _unexpired_checksums(manifest, prefix)
+                # The comment of one folder links its apply or destroy log, so the log is checked too.
+                log = {f"{action}.out"} if action in {"apply", "destroy"} and not pipeline_mutation else set()
                 artifacts = list_text_prefix(
                     os.environ["TMP_BUCKET_NAME"],
                     prefix,
                     MAX_ARTIFACT_BYTES,
                     ALLOWED_ARTIFACT_CONTENT_TYPES,
-                    PRINTED_ARTIFACTS,
+                    PRINTED_ARTIFACTS | log,
+                    checksums,
                 )
-                existing_names = frozenset(artifacts)
+                existing_names = _linked_names(
+                    artifacts, checksums, action=action, trusted=manifest is not None,
+                    failed=outcome.get("succeeded") is not True,
+                )
             else:
                 artifacts = {}
                 existing_names = frozenset()
@@ -1162,12 +1379,15 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                     )
                     unmerged_findings.append(finding)
                     warning = unmerged_apply_warning(repo, [finding], action)
+            source_plan_run_id = (
+                _source_plan_run_id(outcome, manifest)
+                if action in {"apply", "destroy"}
+                else None
+            )
+            source_plan_run_ids[folder] = source_plan_run_id
             if not pipeline_plan_focus and not pipeline_mutation:
-                source_plan_run_id = (
-                    _source_plan_run_id(outcome)
-                    if action in {"apply", "destroy"}
-                    else None
-                )
+                # Another run holds a busy folder, so its comment stays.
+                busy = outcome.get("status") == "in_progress"
                 comment_id = _delete_and_repost(
                     client,
                     repo,
@@ -1188,7 +1408,10 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                                 pr_number=scoped_pr,
                                 existing_names=existing_names,
                                 approved_plan_pointer_key=approved_plan_pointer_key,
+                                manifest=manifest,
                                 warning=warning,
+                                pipeline=pipeline,
+                                run_succeeded=run_succeeded,
                             ),
                             pipeline_footer,
                         ),
@@ -1200,19 +1423,33 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                         source_plan_run_id=source_plan_run_id,
                     ),
                     action,
-                    _folder_comment_key(action, folder),
-                    emit_marker=should_emit_comment_object_marker(action, terminal=True),
+                    _skip_notice_key(folder)
+                    if busy
+                    else _folder_comment_key(action, folder, config_failed=is_config_failure(outcome)),
+                    emit_marker=busy or should_emit_comment_object_marker(action, terminal=True),
                 )
                 folder_urls[folder] = comment_url(repo, pr, comment_id)
         finally:
             _release_folder_lock(table, repo, event, outcome)
-    if pipeline_mutation:
+    if pipeline_mutation and config_stop:
+        # No step ran, so the pipeline comment, its stored results and the preview stay as they are.
+        _post_run_failure(
+            client,
+            event,
+            action=action,
+            failed_step="ValidateAndResolve",
+            failure_label="ValidateAndResolve",
+            rows=[],
+            reason=next(str(item.get("error")) for item in outcomes if is_config_failure(item)),
+        )
+    elif pipeline_mutation:
         aggregate_body, checkpoint_rows, existing_comment_id = _pipeline_mutation_aggregate_body(
             event,
             action=action,
             outcomes=outcomes,
             artifacts_by_folder=artifacts_by_folder,
             footer=pipeline_footer,
+            source_plan_run_id=source_plan_run_ids.get(outcomes[0]["folder"]),
         )
         identity = _pipeline_aggregate_identity(event, action)
         _delete_pipeline_plan_preview_placeholder(client, repo, pr, action)
@@ -1239,13 +1476,17 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             )
     elif pipeline_plan_focus:
         steps = event.get("steps") if isinstance(event.get("steps"), list) else None
+        preview_warning = unmerged_apply_warning(repo, unmerged_findings, action)
         preview_body = pipeline_plan_preview_comment(
             outcomes,
             artifacts_by_folder,
             action=action,
             steps=steps,
+            pipeline=webhook.get("pipeline") if isinstance(webhook.get("pipeline"), str) else None,
+            last_step=_pipeline_progress(event, action) if webhook.get("pipeline") else None,
+            notice_chars=len(preview_warning),
+            run_id=run_id,
         )
-        preview_warning = unmerged_apply_warning(repo, unmerged_findings, action)
         if preview_warning:
             preview_body = f"{preview_warning}\n\n{preview_body}"
         _delete_and_repost(
@@ -1266,7 +1507,8 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             report_all=_summary_uses_report_all(action),
             emit_marker=should_emit_comment_object_marker(action, terminal=True),
         )
-    elif _should_post_final_summary(action, render_items):
+    # A configuration stop has its own comment. The shared list may hold the results of another run.
+    elif not config_stop and _should_post_final_summary(action, render_items):
         _delete_and_repost(
             client,
             repo,
@@ -1282,6 +1524,8 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                         commit_hash=commit_hash,
                         console_url=console_url,
                         steps=event.get("steps") if isinstance(event.get("steps"), list) else None,
+                        pipeline=pipeline,
+                        run_succeeded=run_succeeded,
                     ),
                     pipeline_footer,
                 ),
@@ -1291,11 +1535,12 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 include_source_plan_run_id=False,
             ),
             action,
-            "all",
-            report_all=_summary_uses_report_all(action),
+            SKIPPED_LIST if skipped_run else "all",
+            report_all=_summary_uses_report_all(action) and not skipped_run,
             emit_marker=should_emit_comment_object_marker(action, terminal=True),
         )
-    else:
+    # A run that stopped or skipped a folder did not post the shared list, so it may not delete it.
+    elif not skipped_run and not config_stop:
         _delete_generated_comment(
             client,
             repo,
@@ -1304,6 +1549,8 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             "all",
             report_all=_summary_uses_report_all(action),
         )
+    if skipped_run:
+        _delete_generated_comment(client, repo, pr, action, _run_list_key(run_id))
     # Only apply and destroy post a status comment.
     if action in {"apply", "destroy"}:
         _delete_transient_status_comment(client, repo, pr, _resolve_run_id(event))

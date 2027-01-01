@@ -57,20 +57,49 @@ Pipelines can affect many folders and accounts. The safeguards below are mandato
 `tf report pipeline <name>` is not supported.
 
 Both pipeline previews run Terraform plan for every folder. They skip tfsec and
-Infracost. One PR comment shows the ordered summary and a collapsible plan for
-each folder. A regular single-folder `tf plan` includes security and cost analysis.
+Infracost. One PR comment shows the steps in pipeline order, names what each folder
+deletes or replaces, and keeps each plan one click away. Plan text that does not match
+the manifest of its run is not shown, and its result reads as unknown. A regular single-folder `tf plan` includes security and cost analysis.
 
-For `tf drift pipeline` and API drift runs, each folder's **Drift Check** result
-and the clean-folder count use the verified `drift_detected` result. Terraform and
-OpenTofu exit with 0 for ✅ `clean`, 2 for ⚠️ `changes` and 1 for ❌ `failed`.
-Execution failure takes precedence. Missing or invalid evidence cannot establish
-a clean result and appears as ❔ `unknown` unless the run failed. The plan text
-can show zero resource changes even when drift was detected.
+For `tf drift pipeline` and API drift runs, each folder's result and the folder
+counts use the verified `drift_detected` result. Terraform and OpenTofu exit with 0
+for ✅ `no drift`, 2 for ⚠️ `drift found` and 1 for ❌ `failed`. Execution failure
+takes precedence. Missing or invalid evidence cannot establish a clean result and
+appears as ❔ `result unknown` unless the run failed. The plan text can show zero
+resource changes even when drift was detected. A drift check changes nothing, and
+openci-tf does not repair drift.
 
-Plan results show planned changes, not drift. In a pipeline preview, the **Plan**
-column shows `N to add, N to change, N to destroy`, or `unavailable` when the plan
-text has no usable totals. `tf report` and ordinary folder plans show **Plan** with
-`+add ~change -destroy`, `no changes` or `unknown`.
+Plan results show planned changes, not drift. In a pipeline preview each step reads
+like this:
+
+```markdown
+- Step 1/2 · 📝 `infra/vpc`: 3 to create
+- Step 2/2 · ⚠️ `infra/db`: 1 to replace
+```
+
+A preview must fit in one GitHub comment. The totals, the line of each step, the warnings and
+the next command always stay. When a preview is too long, the plan texts give way first, then
+the names of deleted and replaced resources, and then the text of plan checks. The comment says
+how many folders it leaves out. For missing names and plan texts it also names the run whose
+files hold the full plans.
+
+After the steps, the preview gives the command to post next, from the successes recorded for this
+pull request, commit and pipeline definition:
+
+| Recorded progress | Command in the preview |
+| --- | --- |
+| No step succeeded | `tf apply pipeline <name>`, which starts at step 1 |
+| Some steps succeeded | `tf apply pipeline <name> step <n>` for the step after the one that succeeded last, with its folder. The command to start again is named apart from it. |
+| Every step succeeded | The command to start again at step 1 |
+| The records could not be read | The start command, and that `step` and the next step number can be added to it. The preview does not guess the number. |
+
+A destroy preview does the same with `tf destroy pipeline <name>`. The records keep a
+success when a later run of that step stops, so the preview cannot see that. It says to
+check for a newer failure comment and to repeat that step first with the command in it.
+
+A step whose plan text has no usable totals reads `change totals unknown`, and the
+title counts it as a folder without a result. See
+[result comments](GITHUB_WEBHOOK.md#result-comments) for the wording.
 
 Read-only runs (`plan`, `plan --destroy`, `drift`) validate the whole pipeline,
 lock every folder up front, then start all folders together, each in its own
@@ -126,7 +155,8 @@ Apply order:
    openci-tf checks all the plans. If the checks pass, it pins the first
    folder's plan and posts `tf apply confirm <token>`.
 3. After `tf apply confirm <token>` succeeds, the aggregate comment shows the
-   result. If another checkpoint remains, run `tf plan pipeline X` again.
+   result. If the run stops instead, it posts its own failure comment, and the aggregate
+   comment keeps only the results confirmed before it. If another checkpoint remains, run `tf plan pipeline X` again.
 4. Review the new result, then post `tf apply pipeline X step 2` and confirm
    with its new token. Repeat for each remaining checkpoint.
 
@@ -167,7 +197,7 @@ To proceed within 10 min: `tf apply confirm a1b2c3d4`
   `null` for non-pipeline (ad hoc folder) intents
 
 Locks are held only for the current mutation checkpoint. One stable aggregate managed
-PR comment is updated in place after each plan publication and mutation result. Separate
+PR comment is updated in place after each mutation that reaches its normal result. Separate
 command-audit and confirmation comments are preserved.
 
 Deploying a release that changes pipeline checkpoint registry keys leaves in-flight
@@ -189,6 +219,8 @@ Common messages are:
 - `pipeline <name> changed since step <n-1> was applied; restart from step 1`
 - `pipeline <name> changed since step <n-1> was destroyed; restart from step 1`
 - `no fresh plan — run tf plan pipeline <name> first`
+- `no fresh plan — run tf plan <folders> first`, for an apply without a pipeline. Plan all its folders
+  in one run.
 - `plan predates prior pipeline checkpoint — create a fresh plan with tf plan pipeline <name>`
 - `folder '<folder>' is locked during pipeline resolution`
 

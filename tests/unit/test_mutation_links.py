@@ -313,7 +313,8 @@ def test_mutation_infrastructure_error_renders_failed_not_succeeded(monkeypatch)
         pr_number=7,
     )
 
-    assert "`config` · Apply failed ❌" in body
+    assert body.startswith("## Apply failed ❌: the run configuration could not be resolved")
+    assert "This run changed nothing." in body
     assert "Apply succeeded" not in body
     assert "configuration resolution failed" in body
 

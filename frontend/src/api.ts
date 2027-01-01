@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Config0, Inc.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { adminEndpoints, type AccountsResponse, type GatesResponse, type LocksResponse, type ReposResponse } from "./admin-contract";
-import type { CreateRunRequest, CreateRunResponse, FolderRecord, Manifest, RunRecord, RunRegistryDetailData, RunsResponse } from "./types";
+import type { CreateRunRequest, CreateRunResponse, FolderRecord, Manifest, PlanPage, RunRecord, RunRegistryDetailData, RunsResponse } from "./types";
 
 export const TOKEN_KEY = "openci-tf-console-token";
 export const TOKEN_CHANGED = "openci-tf-console-token-changed";
@@ -131,6 +131,18 @@ export function listFolders(runId: string, signal: AbortSignal) {
   return withEvidenceFetchSlot(() => apiFetch<{ folders: FolderRecord[] }>(
     `/runs/${encodeURIComponent(runId)}/folders`, { signal },
   ));
+}
+
+// The server checks the stored plan against its manifest and hides secrets before it answers.
+export function getRunPlan(runId: string, folderId: string, line: number, signal?: AbortSignal): Promise<PlanPage> {
+  const query = new URLSearchParams({ view: "plan" });
+  if (line > 1) query.set("line", String(line));
+  return withEvidenceFetchSlot(async () => {
+    const { parsed } = await fetchJson<PlanPage>(
+      `/runs/${encodeURIComponent(runId)}/folders/${encodeURIComponent(folderId)}/artifacts?${query}`, { signal },
+    );
+    return parsed;
+  });
 }
 
 export async function readArtifact(runId: string, folderId: string, name: string) {

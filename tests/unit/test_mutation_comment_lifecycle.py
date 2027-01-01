@@ -123,7 +123,7 @@ def test_pr14_buried_marker_is_not_structurally_deletable() -> None:
 def test_production_progress_body_keeps_marker_trailing_after_metadata() -> None:
     body = bound_comment(_production_progress_body())
     prefix = status_comment_marker_prefix(_PR14_RUN_ID)
-    assert "<summary>Metadata</summary>" in body
+    assert "<summary>Run details and files</summary>" in body
     assert body_has_status_comment_marker_prefix(body, prefix)
     assert body.rstrip().endswith(status_comment_marker(_PR14_RUN_ID, now=1_788_138_982))
 
@@ -284,13 +284,13 @@ def test_pipeline_apply_terminal_aggregate_omits_confirmation_note() -> None:
                 "succeeded": True,
             },
         ],
-        footer="> [!NOTE]\n> Pipeline `acceptance-b6be906` complete (2 folders applied).",
+        footer="> [!NOTE]\n> Every step of pipeline `acceptance-b6be906` has a confirmed success (2 folders applied).",
         metadata_lines=[f"- Run ID: `{_PR14_RUN_ID}`"],
     )
 
     assert "> [!IMPORTANT]" not in body
     assert "> [!CAUTION]" not in body
-    assert "**2 checkpoints** · **2 succeeded** · **0 failed**" in body
+    assert "**2 checkpoints** · **2 confirmed succeeded**\n" in body
     assert body.count("<details>") == body.count("</details>")
     assert len(body.encode("utf-8")) <= 65_536
 
@@ -322,7 +322,7 @@ def test_pipeline_destroy_terminal_aggregate_omits_confirmation_note() -> None:
                 "succeeded": True,
             },
         ],
-        footer="> [!NOTE]\n> Pipeline `acceptance-b6be906` complete (2 folders destroyed).",
+        footer="> [!NOTE]\n> Every step of pipeline `acceptance-b6be906` has a confirmed success (2 folders destroyed).",
     )
 
     assert "> [!CAUTION]" not in body

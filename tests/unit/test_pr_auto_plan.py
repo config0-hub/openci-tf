@@ -48,6 +48,9 @@ def test_pull_request_event_plans_only_the_changed_folders(
 
     assert (status, answer["message"], answer["created"]) == (200, "Accepted", True)
     assert flow.github.comments == {}
+    [execution] = flow.executions
+    assert execution["webhook_info"]["requested_by"] == "alice"  # the sender of the signed event
+    assert execution["webhook_info"]["request_source"] == "pull_request"
     assert flow.run_execution(definition) == "Done"
     assert flow.planned_folders() == [["infra/b", "infra/e"]]
     assert {item["action"] for item in flow.read_run.maps[0]} == {"plan"}
@@ -197,7 +200,7 @@ def test_a_head_that_github_never_confirms_fails_visibly(
     assert flow.planned_folders() == []
     assert flow.read_run.locks == {}
     [body] = flow.github.bodies("pat-owner")
-    assert "openci-tf did not start" in body
+    assert "openci-tf did not start any folder." in body
     assert HEAD_SHA[:7] in body
 
 

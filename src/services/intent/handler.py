@@ -32,7 +32,7 @@ from src.domain.intent.models import (
 from src.domain.intent.plan_lookup import pinned_plan_output
 from src.platform.aws.intent_registry import IntentRegistryError
 from src.platform.aws.audit_lock import AuditLockVersionError, locks_table
-from src.platform.aws.run_registry import set_run_pipeline_metadata, update_run_status
+from src.platform.aws.run_registry import set_run_pipeline_metadata, set_run_requester, update_run_status
 from src.platform.aws.ssm import get_github_token
 from src.platform.github.client import GitHubClient, PullRequestState, comment_url
 from src.platform.github.command_audit import update_command_audit_status
@@ -326,6 +326,17 @@ def _record_confirmed_pipeline_metadata(
     set_run_pipeline_metadata(run_id, pipeline=pipeline, step_count=step_count)
 
 
+def _record_requester(event: dict[str, Any], login: str) -> None:
+    """Name the requester on the run. The token is used, so a failure here must not stop the change."""
+    run_id = event.get("run_id")
+    if not os.environ.get("RUN_REGISTRY_TABLE_NAME") or not isinstance(run_id, str) or not run_id:
+        return
+    try:
+        set_run_requester(run_id, login)
+    except (BotoCoreError, ClientError) as error:
+        logger.warning("requester not recorded: %s", type(error).__name__, extra={"run_id": run_id})
+
+
 def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     action = str(event.get("action") or "")
     folders = event.get("folders") or []
@@ -386,6 +397,7 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             requested_comment_body=requested_comment_body
             if isinstance(requested_comment_body, str)
             else None,
+            requested_by=webhook.get("requested_by"),
             github=pull_request.github,
         )
     except IntentCreationError as error:
@@ -589,6 +601,9 @@ def confirm_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         webhook_updates["pipeline_step_count"] = confirmed["step_count"]
     if isinstance(confirmed.get("pipeline_sha256"), str):
         webhook_updates["pipeline_sha256"] = confirmed["pipeline_sha256"]
+    if isinstance(confirmed.get("requested_by"), str):
+        webhook_updates["requested_by"] = confirmed["requested_by"]
+        _record_requester(event, confirmed["requested_by"])
     return {
         **event,
         "action": confirmed["action"],

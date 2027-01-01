@@ -1,0 +1,22 @@
+
+OpenTofu encountered problems during initialization, including problems
+with the configuration, described below.
+
+The OpenTofu configuration must be valid before initialization so that
+OpenTofu can determine which modules and providers need to be installed.
+
+Error: Unclosed configuration block
+
+  on bad.tf line 1, in resource "nope":
+   1: resource "nope" {
+
+There is no closing brace for this block before the end of the file. This may
+be caused by incorrect brace nesting elsewhere in this file.
+
+
+Error: Missing name for resource
+
+  on bad.tf line 1, in resource "nope":
+   1: resource "nope" {
+
+All resource blocks must have 2 labels (type, name).

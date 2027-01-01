@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 export type RunState = "complete" | "in-progress" | "failed" | "drift" | "unknown" | "skipped";
 export type SafeRunAction = "plan" | "drift" | "report";
+// The console starts read-only runs. A record can describe the others.
+export type RunAction = SafeRunAction | "plan_destroy" | "apply" | "destroy";
 export type FolderMode = "all" | "explicit";
 
 export interface CreateRunRequest {
@@ -27,7 +29,13 @@ export interface RunRecord {
   trigger_id: string;
   repo_name: string;
   commit_hash: string;
-  action: SafeRunAction;
+  action: RunAction;
+  // GitHub logins, absent when not recorded. Never fall back to a pull request author.
+  requested_by?: string;
+  confirmed_by?: string;
+  request_source?: "comment" | "pull_request";
+  // Why the run stopped before any folder started.
+  failure?: { stage: string; summary: string };
   status: string;
   drift_detected?: boolean;
   folder_count?: number;
@@ -40,6 +48,31 @@ export interface PlanCounts {
   add: number;
   change: number;
   destroy: number;
+}
+
+// Masked addresses can repeat.
+export interface ResourceChange {
+  address: string;
+  action: string;
+}
+
+// One error of the stage that failed. Callers who cannot read plan text get no summary, detail or address.
+export interface FailureDetails {
+  stage: string;
+  summary?: string;
+  detail?: string;
+  address?: string;
+  file?: string;
+  line?: number;
+  error_count?: number;
+}
+
+// What an apply or destroy printed while it ran, which can differ from its plan.
+export interface ApplyResult {
+  totals?: PlanCounts;
+  completed?: { create: number; update: number; delete: number };
+  operations?: Array<ResourceChange & { status: string }>;
+  operations_truncated?: boolean;
 }
 
 // Another pull request that last applied to this folder's state, as checked when this run
@@ -57,9 +90,11 @@ export interface FolderRecord {
   unmerged_apply?: UnmergedApply;
   // Absent means unknown. A replacement counts in both add and destroy.
   plan_counts?: PlanCounts;
-  // Absent means unavailable, empty means none. Masked addresses can repeat.
-  resource_changes?: Array<{ address: string; action: string }>;
+  // Absent means unavailable, empty means none.
+  resource_changes?: ResourceChange[];
   resource_changes_truncated?: boolean;
+  failure_details?: FailureDetails;
+  apply_result?: ApplyResult;
   checks?: Array<{ kind: string; status: string; name?: string; message?: string; resource?: string }>;
   step_index?: number;
   run_id?: string;
@@ -98,6 +133,35 @@ export interface Manifest {
   manifest_sha256: string;
   entries: ArtifactEntry[];
   failure_reason?: string;
+}
+
+export interface FieldChange {
+  path: string;
+  change: string;
+  // Literals as the plan printed them. Absent when sensitive, unknown or multiline.
+  before?: string;
+  after?: string;
+  sensitive?: boolean;
+  unknown_after_apply?: boolean;
+  multiline?: boolean;
+  forces_replacement?: boolean;
+}
+
+export interface ChangeDetails extends ResourceChange {
+  replace_order?: string;
+  reason?: string;
+  fields?: FieldChange[];
+  fields_omitted?: number;
+}
+
+// One page of a folder's checked plan text. Only the first page has changes.
+export interface PlanPage {
+  text: string;
+  expires_at?: string;
+  next_line?: number;
+  plan_counts?: PlanCounts;
+  changes?: ChangeDetails[];
+  changes_omitted?: number;
 }
 
 export interface RunsResponse {

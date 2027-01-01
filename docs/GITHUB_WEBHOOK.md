@@ -65,12 +65,14 @@ When a pull request is opened, or someone pushes to it, openci-tf plans the
 folders its diff touches. If a repository has folders A to E and the pull request
 changes B and E, only B and E are planned. No comment is needed. The results
 appear as the same pull request comments that `tf plan <folder-or-csv>` posts,
-labelled "Automatic plan of changed folders".
+labelled "Automatic plan of changed folders" and "Started by a pull request event
+from `<login>`".
 
 A changed file belongs to the nearest parent folder with `.openci_tf/config.yaml`.
 A change to the root `.openci_tf/config.yaml` plans every folder. A change to a
 shared module outside the configured folders plans nothing by itself. If no
-configured folder changed, one "Plan skipped" comment says so.
+configured folder changed, one "Plan skipped" comment says so. Plans that are already on
+the pull request, finished or still running, stay.
 
 Automatic plans pass the same checks as comments. The event needs a valid
 signature, the pull request must be open and come from the same repository, and
@@ -87,8 +89,9 @@ again. If the pushed commit is still not the head, the run plans nothing and pos
 configuration error. An event that names no commit or repository is refused with a `422`.
 
 If a folder is still being planned when the next push arrives, its lock is held.
-The new run reports that folder as already in progress and does not queue it.
-Comment `tf plan <folder>` when the first run ends. A pipeline command that shares
+The new run reports that folder as skipped in a separate comment and does not queue it.
+The comments of the first run stay, and its result appears when it ends. That result is
+for the older commit, so comment `tf plan <folder>` when the first run ends. A pipeline command that shares
 a folder with a running automatic plan is refused for the same reason.
 
 A push by a bot such as Dependabot or another App is planned only if GitHub reports
@@ -148,6 +151,78 @@ Bare `tf plan`, `tf plan all`, bare or folder-targeted `tf drift`, and
 `tf report <folder>` are rejected. Comments that do not start with `tf` are
 ignored with no PR comment.
 
+## Result comments
+
+A `tf plan`, `tf plan --destroy`, or `tf report` comment starts with what would
+happen to the folder:
+
+```markdown
+### ⚠️ Plan for `infra/vpc`: 1 to delete, 1 to replace, 2 to create
+
+The plan prints this as 3 to add, 0 to change, 2 to destroy. A replacement counts as one add and one destroy.
+
+**To delete**
+
+- `aws_sqs_queue.jobs`
+
+**To replace**
+
+- `aws_instance.web`: deleted first, then created again, forced by `ami`
+
+Security: no findings · Cost: $12.50/mo
+
+**Next:** review the plan. To request this apply, comment `tf apply infra/vpc`. ...
+```
+
+- Deletions and replacements are separate only when the plan text lists every change.
+  Otherwise the comment gives the printed total, "replacements included".
+- The replacement order and its cause appear only when the plan prints them.
+- A folder without changes is one line plus its run files.
+- `❔` means that the totals, the drift result, or the security result is not known.
+  It never means no changes.
+
+A run of several folders also gets a list. Failed and unresolved folders come first,
+then deletions, replacements, and high findings, then other changes. Folders without
+changes are in a closed section at the end. A folder that another run holds is
+skipped. It has no result and nothing is pending, so comment again after that run ends.
+The skip notice and the list of a run that skipped a folder are separate comments. They
+never replace the progress or the results of the other run. The next run of the same kind
+that starts the folder removes its notice.
+
+The **Next** line shows a command only when the webhook accepts it and it means exactly that
+action on exactly those folders. Some folders cannot be named on their own in a command: `all`,
+`pipeline`, `confirm` for an apply or destroy, and a path with a space or a comma. For these the
+comment says to plan, and then apply or destroy, through a pipeline that lists only that folder. A
+longer pipeline would start with its other folders. No command or pipeline can name a path with a
+backslash. A command that is too long to show is described in words.
+
+With plan checks, a plan counts for an apply or destroy only when its whole run
+succeeded. If another folder failed, was denied, or was skipped, the comments of the passing
+folders ask for a new plan of those folders first. Without plan checks, a folder that succeeded
+can be applied even when another folder of its run failed. The list of a run with several
+folders names the plan check that denied a folder.
+
+A plan of up to 25 lines is shown openly. A longer one is one click away. The plan is a
+GitHub `diff` block. Two characters are added in front of each native line, because
+GitHub colors a line by its first character:
+
+| Color | Lines |
+| --- | --- |
+| Red `-` | Deleted resources and fields, and both replacement orders |
+| Green `+` | Created resources and fields |
+| Orange `!` | Updates in place |
+| None | Data reads, moves, unchanged lines, and text inside embedded files |
+
+Refresh progress, the symbol legend, and advice about local plan files are left out.
+Values are redacted before the plan is cut. A GitHub comment is limited, so a large
+plan shows its totals first, then deletions and replacements, then what still fits.
+The comment says what is not shown. The full plan is linked under **Run details and
+files**.
+
+If a run stops early, openci-tf posts one failure comment and deletes the pending
+comments of that run. The next read-only run that fails replaces that comment. Failure
+comments of an apply or destroy [stay](APPLY.md#terminal-mutation-comment-structure).
+
 ## Durable audit comment
 
 Every `tf` comment from an authorized user is recorded in one bot comment per
@@ -188,8 +263,9 @@ exists. For `apply` and `destroy` the request, intent, and confirmation comments
 stay on the PR until the terminal apply/destroy comment is posted; the render
 handler then deletes those exact comment ids and sweeps only bot-authored
 comments that still contain the spent `confirm <token>`. Human comments are
-never deleted by content match. Status comments include a command context block
-naming the triggering command with the token redacted.
+never deleted by content match. Result comments name the triggering command under the
+result, with the token redacted. They also name who requested and who confirmed it when
+that was recorded, without `@`.
 
 The webhook secret is separate from the GitHub control PAT and any private-module
 execution token:

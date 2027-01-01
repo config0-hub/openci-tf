@@ -916,5 +916,6 @@ def test_folder_comment_includes_execution_artifacts_when_provided():
         tmp_bucket="tmp",
         region="us-east-1",
     )
-    assert "> <summary>Artifacts</summary>" in rendered
-    assert rendered.startswith("<details>")
+    assert "- Run files: [manifest.json](" in rendered
+    assert "- Setup files: [init.out](" in rendered
+    assert "- Plan files: [plan.out](" in rendered

@@ -10,6 +10,7 @@ import {
   mockGates,
   mockLocks,
   mockManifests,
+  mockPlans,
   mockRepos,
   mockRuns,
 } from "./mock-data.js";
@@ -168,6 +169,24 @@ export async function mockApiResponse(request: Request): Promise<Response> {
     if (!record) return json({ error: "folder execution not found or expired" }, 404);
     const manifest = mockManifests[`${runId}/${record.folder}`];
     return manifest ? json(manifest) : json({ error: "manifest not available" }, 404);
+  }
+
+  const artifactMatch = path.match(/^\/runs\/([^/]+)\/folders\/([^/]+)\/artifacts$/);
+  if (request.method === "GET" && artifactMatch) {
+    const runId = decodeURIComponent(artifactMatch[1]);
+    const record = mockFolders[runId]?.find((item) => item.folder_id === artifactMatch[2]);
+    const key = `${runId}/${record?.folder}`;
+    const entries = mockManifests[key]?.entries ?? [];
+    if (url.searchParams.get("view") === "plan") {
+      const filed = entries.find((item) => item.name === "tf/plan.out");
+      if (filed && Date.parse(filed.expires_at) <= Date.now()) return json({ error: "artifact expired" }, 410);
+      const line = Number(url.searchParams.get("line") ?? 1);
+      const page = mockPlans[key]?.find((item) => item.first_line === line);
+      return page ? json({ ...page, expires_at: filed?.expires_at }) : json({ error: "artifact missing" }, 404);
+    }
+    const name = url.searchParams.get("name") ?? "";
+    if (name.includes("/") || !entries.some((item) => item.name === name)) return json({ error: "invalid artifact name" }, 400);
+    return json(name.endsWith(".json") ? { sample: name } : { content_type: "text/plain", body: `Sample ${name}` });
   }
 
   const runMatch = path.match(/^\/runs\/([^/]+)$/);

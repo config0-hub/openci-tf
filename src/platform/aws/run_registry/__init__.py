@@ -45,7 +45,9 @@ from .runs import (
     get_run,
     mark_pipeline_checkpoint_succeeded,
     set_run_deadline,
+    set_run_failure,
     set_run_pipeline_metadata,
+    set_run_requester,
     update_run_status,
 )
 from .state_mutations import get_state_mutation, put_state_mutation
@@ -81,6 +83,8 @@ __all__ = [
     "record_folder_submission_notification",
     "set_folder_unmerged_apply",
     "set_run_deadline",
+    "set_run_failure",
     "set_run_pipeline_metadata",
+    "set_run_requester",
     "update_run_status",
 ]

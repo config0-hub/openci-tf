@@ -28,13 +28,13 @@ _HUB_ACCOUNT = "999999999999"
 _IC_START = "https://d-9567aa6b98.awsapps.com/start"
 _IC_ROLE = "AWSAdministratorAccess"
 
-_PLAN_TRUNCATION_NOTE = "Output truncated. See S3 artifacts for full plan output."
+_PLAN_TRUNCATION_NOTE = "> Plan output is cut to fit a GitHub comment."
 
 
 def _assert_plan_truncation_note_outside_fence(body: str) -> None:
     assert body.count(_PLAN_TRUNCATION_NOTE) == 1
     before_note, _, _after_note = body.partition(_PLAN_TRUNCATION_NOTE)
-    plan_start = before_note.index("> <summary>Plan ")
+    plan_start = before_note.index("<summary>Show the plan (")
     plan_section = before_note[plan_start:]
     fence_start = plan_section.index("```diff")
     fence_end = plan_section.index("```", fence_start + len("```diff"))
@@ -94,19 +94,14 @@ def _report_link_kwargs(**overrides):
     return base
 
 
-def test_report_summary_uses_plan_header_and_counts():
+def test_report_summary_header_counts_folders():
     rendered = summary(
         [_outcome("infra/a")],
         {"infra/a": _artifacts()},
         action="report",
     )
-    assert "## openci-tf report" in rendered
-    assert "**Type:** Report" in rendered
-    assert "| Plan |" in rendered
-    assert "| Folder | Plan | Security | Cost |" in rendered
-    assert "| Account |" not in rendered
-    assert "✅" in rendered
-    assert "CLEAN" not in rendered
+    assert rendered.startswith("## Report of 1 folder: 1 unchanged")
+    assert "- ✅ `infra/a`: no resource changes" in rendered
 
 
 def test_report_summary_priority_ordering():
@@ -138,14 +133,17 @@ def test_report_summary_priority_ordering():
         "f-drift": _artifacts(plan="Plan: 1 to add, 0 to change, 0 to destroy"),
     }
     rendered = summary(outcomes, artifacts, action="report")
-    attention = rendered.split("### Needs attention", 1)[1].split("<details>", 1)[0]
+    assert rendered.startswith(
+        "## Report of 7 folders: 1 failed, 1 unknown, 1 with deletions or replacements, 1 with other changes, 3 unchanged"
+    )
+    attention = rendered.split("### Failed or unresolved", 1)[1].split("<details>", 1)[0]
     positions = [
         attention.index(f"`{folder}`")
         for folder in (
             "a-failed",
             "b-unknown",
-            "d-high",
             "c-destroy",
+            "d-high",
             "e-medium",
             "f-drift",
         )
@@ -164,7 +162,7 @@ def test_report_summary_tie_breaks_by_folder_path():
         "infra/b": _artifacts(plan="Plan: 1 to add, 0 to change, 0 to destroy"),
     }
     rendered = summary(outcomes, artifacts, action="report")
-    attention = rendered.split("### Needs attention", 1)[1]
+    attention = rendered.split("### Other changes", 1)[1]
     assert attention.index("`infra/a`") < attention.index("`infra/b`")
 
 
@@ -180,15 +178,13 @@ def test_report_summary_shows_every_non_clean_row_and_collapses_clean():
         "infra/also-clean": _artifacts(),
     }
     rendered = summary(outcomes, artifacts, action="report")
-    assert "### Needs attention" in rendered
-    assert "`infra/drift`" in rendered
-    assert "2 clean folders ✅" in rendered
+    assert "### Other changes" in rendered
     assert rendered.count("<details>") == 1
-    clean_section = rendered.split("2 clean folders ✅", 1)[1]
+    clean_section = rendered.split("✅ 2 folders without changes", 1)[1]
     assert "`infra/clean`" in clean_section
     assert "`infra/also-clean`" in clean_section
-    attention_section = rendered.split("### Needs attention", 1)[1].split(
-        "2 clean folders ✅", 1
+    attention_section = rendered.split("### Other changes", 1)[1].split(
+        "✅ 2 folders without changes", 1
     )[0]
     assert "`infra/drift`" in attention_section
     assert "`infra/clean`" not in attention_section
@@ -201,11 +197,11 @@ def test_report_summary_all_clean_verdict():
         {"infra/a": _artifacts(), "infra/b": _artifacts()},
         action="report",
     )
-    assert "### Needs attention" not in rendered
-    assert "2 clean folders ✅" in rendered
+    assert "###" not in rendered
+    assert "<summary>✅ 2 folders without changes</summary>" in rendered
 
 
-def test_report_folder_reveals_plan_with_one_expansion():
+def test_report_folder_shows_a_short_plan_without_a_click():
     plan_body = (
         "Plan: 1 to add, 0 to change, 1 to destroy\n"
         "+ resource aws_instance.example\n"
@@ -217,14 +213,12 @@ def test_report_folder_reveals_plan_with_one_expansion():
         _artifacts(plan=plan_body),
         **_report_link_kwargs(),
     )
-    assert rendered.startswith("<details>")
-    inner = rendered.split("</summary>", 1)[1]
-    assert inner.count("<details>") >= 5
-    assert "> <summary>Plan" in inner
-    assert "```diff" in inner
-    assert "+ resource aws_instance.example" in inner
-    assert "- resource aws_instance.old" in inner
-    assert "### Plan" not in rendered
+    assert rendered.startswith("### ⚠️ Report for `infra/a`: 1 to destroy, replacements included, 1 to add\n")
+    visible = rendered.split("<details>", 1)[0]
+    assert "```diff" in visible
+    assert "+ resource aws_instance.example" in visible
+    assert "- resource aws_instance.old" in visible
+    assert rendered.count("<details>") == 1
 
 
 def test_report_folder_inline_plan_preserves_add_change_destroy():
@@ -240,9 +234,7 @@ def test_report_folder_inline_plan_preserves_add_change_destroy():
         _artifacts(plan=plan_body),
         **_report_link_kwargs(),
     )
-    assert "**2 to add**" in rendered
-    assert "**3 to change**" in rendered
-    assert "**1 to destroy**" in rendered
+    assert ": 1 to destroy, replacements included, 2 to add, 3 to change\n" in rendered
     assert "+ resource aws_s3_bucket.new" in rendered
 
 
@@ -268,15 +260,13 @@ def test_report_folder_collapsible_sections_have_informative_summaries():
         },
         **_report_link_kwargs(),
     )
-    assert "infra/a · Plan ⚠️ +1 ~0 -0 · Security 🛑" in rendered.split("</summary>", 1)[0]
-    assert "> <summary>Security 🛑</summary>" in rendered
-    assert "<summary>Cost · $12.50/mo</summary>" in rendered
-    assert "> <summary>Setup ✅</summary>" in rendered
-    assert "> <summary>Execution</summary>" in rendered
-    assert "> <summary>Artifacts</summary>" in rendered
+    visible = rendered.split("<details>", 1)[0]
+    assert visible.startswith("### Report for `infra/a`: 1 to add\n")
+    assert "Security: 🛑 HIGH, 2 findings · Cost: $12.50/mo" in visible
+    assert re.findall(r"<summary>(.*?)</summary>", rendered) == ["Security findings and cost", "Run details and files"]
     assert "Result #1 HIGH bad" in rendered
     assert "Monthly cost $12.50" in rendered
-    assert _ACCOUNT not in rendered.split("</summary>", 1)[0]
+    assert _ACCOUNT not in visible
 
 
 def test_report_marker_survives_bounding():
@@ -322,12 +312,8 @@ def test_plan_summary_uses_unified_report_layout():
         {"infra/a": _artifacts()},
         action="plan",
     )
-    assert "## openci-tf plan" in rendered
-    assert "**Type:** Plan" in rendered
-    assert "| Folder | Plan | Security | Cost |" in rendered
-    assert "| Account |" not in rendered
-    assert "| `infra/a` | ✅ no changes | ✅ | $0 |" in rendered
-    assert "✅ CLEAN" not in rendered
+    assert rendered.startswith("## Plan of 1 folder: 1 unchanged")
+    assert "- ✅ `infra/a`: no resource changes · Security: no findings · Cost: $0/mo" in rendered
 
 
 def test_report_summary_keeps_valid_security_when_plan_is_unknown():
@@ -354,10 +340,11 @@ def test_report_summary_skipped_and_pending_are_honest_not_high_risk_alerts():
         {},
         action="report",
     )
-    assert "⏭️" in rendered
-    assert "⏳" in rendered
-    assert "high-risk" not in rendered
-    assert "review drift or security findings" not in rendered
+    assert rendered.startswith("## Report of 2 folders: 2 skipped")
+    assert "- ⏭️ `infra/skipped`: not run" in rendered
+    assert "- ⏭️ `infra/pending`: skipped, another run holds this folder" in rendered
+    assert "Skipped folders have no result and nothing is pending." in rendered
+    assert "⏳" not in rendered
 
 
 def test_report_summary_unknown_status_needs_attention_even_with_clean_artifacts():
@@ -366,10 +353,8 @@ def test_report_summary_unknown_status_needs_attention_even_with_clean_artifacts
         {"infra/unknown": _artifacts()},
         action="report",
     )
-    assert "### Needs attention" in rendered
-    assert "`infra/unknown`" in rendered
-    assert "❔" in rendered
-    assert "clean folders ✅" not in rendered
+    assert "### Failed or unresolved\n\n- ❔ `infra/unknown`: result unknown" in rendered
+    assert "✅" not in rendered
 
 
 def test_report_security_summary_distinguishes_critical():
@@ -409,18 +394,20 @@ def test_report_folder_invalid_tfsec_evidence_renders_unknown_security():
             _artifacts(tfsec=payload, tfsec_output=""),
             **_report_link_kwargs(),
         )
-        assert "> <summary>Security ❔</summary>" in rendered
-        assert "Security output unavailable." in rendered
+        assert "Security: ❔ result unknown" in rendered
+        assert "no findings" not in rendered
 
 
-def test_report_folder_security_stays_expandable_when_clean():
+def test_clean_report_folder_is_one_line_plus_files():
     rendered = folder_comment(
         "infra/a",
         _outcome("infra/a"),
         _artifacts(),
         **_report_link_kwargs(),
     )
-    assert "> <summary>Security ✅</summary>" in rendered
+    first, rest = rendered.split("\n\n", 1)
+    assert first == "✅ **No resource changes in `infra/a`.** Security: no findings · Cost: $0/mo"
+    assert rest.startswith("<details>\n<summary>Run details and files</summary>")
 
 
 def test_report_folder_artifacts_use_authenticated_console_links():
@@ -552,14 +539,13 @@ def test_readonly_plan_over_budget_truncates_once_with_neutral_note():
     )
     assert (
         rendered.count(
-            "Output truncated. See S3 artifacts for full plan output."
+            "> Plan output is cut to fit a GitHub comment."
         )
         == 1
     )
     _assert_plan_truncation_note_outside_fence(rendered)
-    assert "> <summary>Security" in rendered
-    assert "> <summary>Cost" in rendered
-    assert "> <summary>Artifacts</summary>" in rendered
+    assert "Security: no findings · Cost: $0/mo" in rendered
+    assert "<summary>Run details and files</summary>" in rendered
     assert len(re.findall(r"<details\b", rendered)) == rendered.count("</details>")
     assert rendered.count("```") % 2 == 0
 
@@ -579,7 +565,7 @@ def test_bounded_large_report_keeps_balanced_marker_and_artifact_guidance():
     assert len(rendered) <= 8_000
     assert rendered.endswith(marker)
     assert "Comment truncated for GitHub size limits" in rendered
-    assert "> <summary>Artifacts</summary>" in rendered
+    assert "<summary>Run details and files</summary>" in rendered
     assert len(re.findall(r"<details\b", rendered)) == rendered.count("</details>")
     assert rendered.count("```") % 2 == 0
 

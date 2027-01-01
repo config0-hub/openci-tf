@@ -41,34 +41,40 @@ def _artifacts():
     }
 
 
-def _assert_report_folder_shell(body: str, *, folder: str) -> None:
-    assert body.startswith("<details>\n<summary>")
-    assert ' open' not in body.split("</summary>", 1)[0]
-    assert f"{folder} · Plan" in body
-    assert "Security" in body.split("</summary>", 1)[0]
-    assert body.count("<details>") == body.count("</details>")
-    assert "| Account |" not in body
-
-
 @pytest.mark.parametrize(
-    "outcome",
+    ("outcome", "first_line"),
     [
-        _outcome(status="in_progress", reply="Run already in progress (exec other)."),
-        _outcome(status="infrastructure_error", error="engine failed"),
-        _outcome(credential_expired=True),
-        _outcome(succeeded=False, error="step failed"),
-        _outcome(),
+        (_outcome(status="in_progress", reply="Run already in progress (exec other)."), "### ⏭️ Plan skipped for `infra/a`"),
+        (_outcome(status="infrastructure_error", error="engine failed"), "### ❌ Plan failed for `infra/a`"),
+        (_outcome(credential_expired=True), "### ❌ Plan failed for `infra/a`"),
+        (_outcome(succeeded=False, error="step failed"), "### ❌ Plan failed for `infra/a`"),
+        (_outcome(), "✅ **No resource changes in `infra/a`.** Security: no findings · Cost: $0/mo"),
     ],
 )
-def test_folder_comment_terminal_paths_use_report_summary_line(outcome):
+def test_folder_comment_shows_each_terminal_outcome_before_any_disclosure(outcome, first_line):
     rendered = folder_comment("infra/a", outcome, _artifacts(), action="plan", commit_hash=_FULL_SHA)
-    _assert_report_folder_shell(rendered, folder="infra/a")
+    assert rendered.split("\n", 1)[0] == first_line
+    assert rendered.count("<details>") == rendered.count("</details>")
 
 
-def test_folder_comment_escapes_html_in_summary():
+def test_busy_folder_is_skipped_and_leaves_nothing_pending():
+    rendered = folder_comment(
+        "infra/a", _outcome(status="in_progress", reply="Run already in progress (exec other)."), {}, action="plan"
+    )
+    assert "Nothing is pending here. After the other run ends, comment `tf plan infra/a`." in rendered
+    assert "⏳" not in rendered
+
+
+def test_folder_name_cannot_add_html():
     folder = "infra/<bad>"
     rendered = folder_comment(folder, _outcome(folder=folder), _artifacts(), commit_hash=_FULL_SHA)
-    assert "<summary>infra/&lt;bad&gt; · Plan" in rendered
+    assert rendered.startswith("✅ **No resource changes in `infra/<bad>`.**")
+    checked = folder_comment(
+        folder,
+        _outcome(folder=folder, checks=[{"status": "deny", "name": "rule", "message": "no"}]),
+        _artifacts(),
+    )
+    assert "deny | infra/&lt;bad&gt; | rule | no" in checked
 
 
 def test_folder_comment_requires_account_id():
@@ -76,25 +82,22 @@ def test_folder_comment_requires_account_id():
         folder_comment("infra/a", {"status": "succeeded"}, _artifacts())
 
 
-def test_pending_plan_comment_uses_report_pending_summary_line():
+def test_pending_plan_comment_is_one_line():
     rendered = pending_plan_comment("infra/a", _ACCOUNT, _FULL_SHA, "plan")
-    assert rendered.startswith("<details>")
-    assert "infra/a · Plan ⏳ · Security ⏳" in rendered
-    assert "## openci-tf plan" in rendered
+    assert rendered == "⏳ Planning: `infra/a` at `aaaaaaa`"
 
 
-def test_pending_summary_uses_report_columns_without_account():
+def test_pending_summary_shows_a_busy_folder_as_skipped():
     rendered = pending_summary(
         [{"folder": "infra/a", "account_id": _ACCOUNT}],
         [{"folder": "infra/b", "account_id": "210987654321", "status": "in_progress"}],
     )
-    assert "| Folder | Plan | Security | Cost |" in rendered
-    assert "| Account |" not in rendered
-    assert "| `infra/a` | ⏳ | ⏳ | — |" in rendered
-    assert "| `infra/b` | ⏳ | ⏳ | — |" in rendered
+    assert rendered.startswith("⏳ Planning: 1 folder\n")
+    assert "- ⏳ `infra/a`" in rendered
+    assert "- ⏭️ `infra/b`: skipped, another run holds this folder" in rendered
 
 
-def test_summary_table_uses_report_columns_without_account():
+def test_summary_lists_failures_before_clean_folders():
     rendered = summary(
         [
             _outcome(folder="infra/good"),
@@ -103,11 +106,9 @@ def test_summary_table_uses_report_columns_without_account():
         ],
         {"infra/good": _artifacts()},
     )
-    assert "| Folder | Plan | Security | Cost |" in rendered
-    assert "| Account |" not in rendered
-    assert "| `infra/good` | ✅ no changes |" in rendered
-    assert "| `infra/bad` | ❌ failed |" in rendered
-    assert "| `config` | ❌ failed |" in rendered
+    assert rendered.startswith("## Plan of 3 folders: 2 failed, 1 unchanged")
+    assert rendered.index("- ❌ `infra/bad`: failed") < rendered.index("- ✅ `infra/good`: no resource changes")
+    assert "- ❌ `config`: failed" in rendered
 
 
 def test_bound_comment_preserves_collapsed_summary_and_balanced_details():
@@ -120,8 +121,7 @@ def test_bound_comment_preserves_collapsed_summary_and_balanced_details():
     rendered = bound_comment(body, max_chars=8_000, suffix=f"\n\n{tag}")
     assert len(rendered) <= 8_000
     assert rendered.count(tag) == 1
-    assert rendered.startswith("<details>\n<summary>")
-    assert "infra/a · Plan" in rendered
+    assert rendered.startswith("### Plan for `infra/a`: 1 to add\n")
     assert rendered.count("```") % 2 == 0
     assert rendered.lower().count("<details>") == rendered.lower().count("</details>")
 
@@ -138,7 +138,7 @@ def test_metadata_section_omits_removed_after_acknowledgement_text():
         comments_removed=True,
         account_id=_ACCOUNT,
     )
-    assert "<summary>Metadata</summary>" in block
+    assert "<summary>Run details and files</summary>" in block
     assert "removed after acknowledgement" not in block
     assert "secret-token" not in block
 
@@ -198,7 +198,7 @@ def test_render_placeholder_appends_metadata_with_account(monkeypatch):
         "skipped": [],
     }, None)
     body = comments[0][0]
-    assert "<summary>Metadata</summary>" in body
+    assert "<summary>Run details and files</summary>" in body
     assert "### openci-tf command" not in body
     assert f"- account: `{_ACCOUNT}`" in body
-    assert "infra/a · Plan ⏳ · Security ⏳" in body
+    assert body.startswith("⏳ Planning: `infra/a` at `aaaaaaa`")

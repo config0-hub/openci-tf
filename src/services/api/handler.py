@@ -15,6 +15,7 @@ from urllib.parse import unquote
 from botocore.exceptions import ClientError
 
 from src.core.logging import get_logger
+from src.core.terminal_evidence import redact_and_bound_terminal_evidence
 from src.domain.engine.artifact_limits import (
     ALLOWED_ARTIFACT_CONTENT_TYPES,
     MAX_ARTIFACT_BYTES,
@@ -26,7 +27,10 @@ from src.domain.engine.manifest import (
     validate_manifest_entry_name,
     validate_manifest_schema,
 )
+from src.domain.engine.plan_details import parse_plan_details, redact_plan_text
+from src.domain.engine.plan_summary import parse_plan_summary, public_address
 from src.domain.engine.run_artifact_layout import RunArtifactLayout
+from src.domain.formatters.unmerged_apply import mask_stored_title
 from src.domain.run.api_authorization import (
     ApiAuthorizationError,
     authorize_admin_read,
@@ -75,7 +79,37 @@ from src.services.orchestration.start_run import (
 logger = get_logger(__name__)
 
 _MAX_INLINE_BYTES = 65_536
+_PLAN_TEXT = "tf/plan.out"
+_LINE_NUMBER = re.compile(r"[1-9][0-9]{0,6}", re.ASCII)
 _RUN_ID = re.compile(r"^[A-Za-z0-9._=-]{1,128}$")
+_WITHHELD_REASON = "The folder failed. Your access does not include the error text."
+# Reasons that openci-tf writes itself. Any other stored reason can be a line that the tool printed.
+_OWN_REASON = re.compile(
+    r"(?:nested |engine )?execution failed|infrastructure error|missing map outcome"
+    r"|malformed child execution output|inner execution returned invalid output"
+    r"|step failed with exit code -?[0-9]{1,5}|execution timed out at [0-9]{1,10} seconds"
+    r"|sops_key_expired|codebuild_terminal_result_missing"
+    r"|codebuild_(?:failed|succeeded|timed_out|stopped)_without_result"
+    r"|credential expired before retry"
+    r"|done marker deadline exceeded for [A-Za-z0-9._=-]{1,128}\.[0-9a-f]{12}\.[0-9]{1,3}"
+    r"|malformed done marker(?: error| step_name| step (?:status|output|exit_code|duration_seconds|contains unknown fields))?"
+    r"|done marker (?:trigger_id mismatch|must be an object)"
+    r"|done marker step count (?:exceeds|does not match) engine contract"
+    r"|engine init handler failed|engine acknowledgement unavailable|malformed engine acknowledgement"
+    r"|engine acknowledgement (?:missing status or trigger_id|trigger_id mismatch)"
+    r"|codebuild state machine start missing executionArn"
+    r"|action [a-z_]{1,20} not allowed in [a-z]{1,10} lane; allowed actions: [a-z_]+(?:, [a-z_]+)*"
+    r"|Saved plan denied by repository rules\.|Saved plan checks failed\.",
+    re.ASCII,
+)
+# Step Functions stores the error of a Lambda as JSON, and the registry cuts that JSON.
+_LAMBDA_ERROR = re.compile(r'\{"errorMessage": ?"([^"\\]*)", ?"errorType".*', re.DOTALL)
+_MISSING_ARTIFACT = re.compile(
+    r'(?:\{"errorMessage": ?")?expected artifact missing: (?P<name>[A-Za-z0-9./-]{1,64})'
+    r"(?:; (?:step step-0 exit_code (?P<code>-?[0-9]{1,5}), output tail: |done marker ).*"
+    r'|", ?"errorType".*)?',
+    re.ASCII | re.DOTALL,
+)
 
 
 def _json_safe(value: Any) -> Any:
@@ -102,8 +136,49 @@ def _api_step_index(raw_step_index: object) -> int:
         raise ValueError("stored step_index must be an integer >= 1")
 
 
+def _hide_stored_secrets(record: dict[str, Any]) -> dict[str, Any]:
+    """Redact stored text again, in a copy. A record can be older than the rule that hides its secret."""
+    safe = dict(record)
+    for name in ("notification_error", "failure_reason"):
+        if isinstance(safe.get(name), str):
+            safe[name] = redact_and_bound_terminal_evidence(safe[name])
+    for name in ("outcome", "failure", "failure_details"):
+        if isinstance(safe.get(name), dict):
+            safe[name] = {
+                key: redact_and_bound_terminal_evidence(value) if isinstance(value, str) else value
+                for key, value in safe[name].items()
+            }
+    earlier = safe.get("unmerged_apply")
+    if isinstance(earlier, dict) and isinstance(earlier.get("title"), str):
+        safe["unmerged_apply"] = {**earlier, "title": mask_stored_title(earlier["title"])}
+    if isinstance(safe.get("resource_changes"), list):
+        safe["resource_changes"] = [
+            {**change, "address": public_address(change["address"])}
+            if isinstance(change, dict) and isinstance(change.get("address"), str) else change
+            for change in safe["resource_changes"]
+        ]
+    return safe
+
+
+def _reason_without_output(reason: object) -> str:
+    """Say why a folder failed to a caller who cannot read tool output."""
+    text = reason if isinstance(reason, str) else ""
+    missing = _MISSING_ARTIFACT.fullmatch(text)
+    if missing and (validate_manifest_entry_name(missing["name"]) or missing["name"] == _PLAN_TEXT):
+        step = f"; step step-0 exit_code {missing['code']}" if missing["code"] else ""
+        return f"expected artifact missing: {missing['name']}{step}"
+    wrapped = _LAMBDA_ERROR.fullmatch(text)
+    own = wrapped[1] if wrapped else text
+    return own if _OWN_REASON.fullmatch(own) else _WITHHELD_REASON
+
+
+def _stopped_before_any_folder(row: dict[str, Any]) -> bool:
+    """Resolution failed, so no tool ran. Its reason is the one that the run shows too."""
+    return row.get("folder") == "config" and row.get("status") == "infrastructure_error" and not row.get("account_id")
+
+
 def _run_response_record(record: dict[str, Any]) -> dict[str, Any]:
-    payload = dict(record)
+    payload = _hide_stored_secrets(record)
     if not isinstance(payload.get("pipeline"), str) or not payload.get("pipeline"):
         payload.pop("pipeline", None)
         payload.pop("step_count", None)
@@ -115,12 +190,21 @@ def _folder_response_rows(
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for record in records:
-        row = dict(record)
+        row = _hide_stored_secrets(record)
         row["step_index"] = _api_step_index(row.get("step_index"))
         if not include_plan_text:
             # These addresses come from the plan text, which this caller cannot read.
             row.pop("resource_changes", None)
             row.pop("resource_changes_truncated", None)
+            if isinstance(row.get("failure_details"), dict):
+                # The title, the explanation and the address come from the output too. A title can hold addresses.
+                row["failure_details"] = {
+                    key: value for key, value in row["failure_details"].items()
+                    if key not in {"summary", "detail", "address"}
+                }
+            outcome = row.get("outcome")
+            if isinstance(outcome, dict) and "error" in outcome and not _stopped_before_any_folder(row):
+                row["outcome"] = {**outcome, "error": _reason_without_output(outcome["error"])}
         folder = row.get("folder")
         if isinstance(folder, str):
             row["folder_id"] = encode_folder_id(folder)
@@ -440,7 +524,48 @@ def _get_manifest(event: dict[str, Any]) -> dict[str, Any]:
     refusal = _manifest_error(manifest, run_record, record, run_id, folder, execution_id, layout)
     if refusal is not None:
         return refusal
-    return _response(200, manifest)
+    # The checks above cover the stored manifest. Only this answer is changed, so its digest stays the stored one.
+    answer = _hide_stored_secrets(manifest)
+    if "text" not in policy.artifact_classes and answer.get("failure_reason"):
+        answer["failure_reason"] = _reason_without_output(answer["failure_reason"])
+    return _response(200, answer)
+
+
+def _plan_view(text: str, first_line: int, expires_at: str) -> dict[str, Any]:
+    """Answer one page of redacted plan text. The first page also has the details of each change."""
+    lines = redact_plan_text(text).split("\n")
+    if first_line > len(lines):
+        return _error_response(400, "line is past the end of the plan")
+    page: list[str] = []
+    size = 0
+    for line in lines[first_line - 1:]:
+        encoded = line.encode("utf-8")
+        if size + len(encoded) + 1 > _MAX_INLINE_BYTES:
+            if page:
+                break
+            line = encoded[: _MAX_INLINE_BYTES - 64].decode("utf-8", errors="ignore") + " ... (line cut)"
+            encoded = line.encode("utf-8")
+        page.append(line)
+        size += len(encoded) + 1
+    body: dict[str, Any] = {
+        "view": "plan",
+        "artifact": _PLAN_TEXT,
+        "expires_at": expires_at,
+        "text": "\n".join(page),
+        "first_line": first_line,
+    }
+    if first_line + len(page) <= len(lines):
+        body["next_line"] = first_line + len(page)
+    if first_line == 1:
+        counts = parse_plan_summary(text).registry_fields().get("plan_counts")
+        if counts is not None:
+            body["plan_counts"] = counts
+        details = parse_plan_details(text)
+        if details.changes is not None:
+            body["changes"] = details.changes
+        if details.omitted:
+            body["changes_omitted"] = details.omitted
+    return _response(200, body)
 
 
 def _get_artifact(event: dict[str, Any]) -> dict[str, Any]:
@@ -448,7 +573,13 @@ def _get_artifact(event: dict[str, Any]) -> dict[str, Any]:
     query = _query_params(event)
     run_id, folder_param = params.get("run_id", ""), params.get("folder", "")
     name = query.get("name", "").strip()
-    if not _RUN_ID.fullmatch(run_id) or not validate_manifest_entry_name(name):
+    first_line = query.get("line", "1")
+    plan_view = "view" in query
+    if plan_view:
+        if query["view"] != "plan" or name or not _LINE_NUMBER.fullmatch(first_line):
+            return _error_response(400, "view must be plan, without a name, and line must be a positive integer")
+        name = _PLAN_TEXT
+    if not _RUN_ID.fullmatch(run_id) or not (plan_view or validate_manifest_entry_name(name)):
         return _error_response(400, "invalid run_id, folder, or artifact name")
     run_record = get_run(run_id)
     if not run_record:
@@ -557,6 +688,8 @@ def _get_artifact(event: dict[str, Any]) -> dict[str, Any]:
     if payload is not None:
         return _response(200, payload)
     body = raw.decode("utf-8", errors="replace")
+    if plan_view:
+        return _plan_view(body, int(first_line), str(match["expires_at"]))
     if len(body.encode("utf-8")) > _MAX_INLINE_BYTES:
         return _error_response(413, "artifact exceeds inline bound")
     return _response(200, {"content_type": stored_type.split(";", 1)[0], "body": body})

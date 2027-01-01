@@ -28,7 +28,7 @@ CodeBuild runs `tofu show` against the exact pinned plan artifact downloaded fro
 
 Engine acceptance is authoritative. The inner folder service writes create-only run-registry acceptance fields containing the trigger/execution identity before attempting the CodeBuild progress comment. Later notification updates are conditionally bound to that accepted identity and cannot change its `status`. The returned envelope keeps `submission_status: accepted`; a GitHub/API failure is recorded separately as `notification_status: failed`, `notification_failed: true`, and a compact redacted `notification_error`. Notification failure never turns accepted mutation work into a preparation failure.
 
-Apply and destroy progress comments are transient. They include Step Functions and CodeBuild links while the mutation runs. The hidden `#openci-tf:::status_comment` marker for a run must remain the final non-empty line after any command context or Metadata so terminal render can delete the comment. Terminal apply/destroy success or failure requires that transient progress comment to be gone; a structurally invalid marker placement is not deleted silently.
+Apply and destroy progress comments are transient. They include Step Functions and CodeBuild links while the mutation runs. The hidden `#openci-tf:::status_comment` marker for a run must remain the final non-empty line after any command context or run details so terminal render can delete the comment. Terminal apply/destroy success or failure requires that transient progress comment to be gone; a structurally invalid marker placement is not deleted silently.
 
 ## Commands
 
@@ -80,9 +80,32 @@ state target in the intent comment. The state target is the S3 location
 selected by folder config or the deployment default. Check the repository's
 backend against it. A pipeline prompt covers just the current checkpoint.
 
+A state target longer than 200 characters shows its first 200 characters and a
+short hash, such as `[truncated sha256:0a1b2c3d4e5f]`. Compare the visible part with
+the bucket and key of the folder's backend at the pinned commit. Then read the rest
+in the source: `state_bucket` and `state_key` in the folder's `.openci_tf/config.yaml`,
+or the [default location](ACCOUNTS.md#shared-state-overrides-state_bucket--state_key)
+if they are not set. The bucket and the full key must match the backend. Do not confirm
+from the visible part alone, because two long keys can start the same. The hash tells
+long targets apart. It is taken after the prompt cleans the text for Markdown, for example
+repeated spaces, backticks and `|`, so a hash of the path as you wrote it can differ.
+
+A prompt for many folders can pass the GitHub comment limit. It is then shortened in
+two steps, and a notice above the folder list says so:
+
+1. The repeated advice about deletions, replacements and unknown counts is given once,
+   in the notice.
+2. If that is not enough, the titles of earlier pull requests are left out. Open their
+   links to read them.
+
+Every folder keeps its source execution, account, state target, change counts and
+warning. The links to earlier pull requests, the confirm command and the JSON block
+always stay.
+
 **An ordinary apply can delete or replace resources even when `destroy.allow`
 is false.** The prompt shows counts from the pinned execution's checksum-verified
-plan output. The destroy count includes the delete part of replacements.
+plan output. The destroy count includes the delete part of replacements. A plan with imports
+also shows the number to import.
 Missing, unreadable or unrecognized output gives an unknown-count warning.
 Review the source plan for the exact resources. The warning does not change
 which operations the saved plan performs.
@@ -104,11 +127,13 @@ applied. OpenCI TF warns about it in three places:
 - the apply or destroy prompt, checked again when the prompt is created;
 - the folder on the console run page, as checked when that run finished.
 
-The warning links the earlier pull request with its title, author, and apply
-date. The author opened the pull request and is not necessarily the person who
-applied. The warning blocks nothing and changes no plan, lock, or approval.
+The warning links the earlier pull request and gives the apply date. It adds the
+title and author if GitHub returned them. A
+[shortened prompt](#review-the-intent-before-confirming) can leave the titles out.
+The author opened the pull request and is not necessarily the person who applied.
+The warning blocks nothing and changes no plan, lock, or approval.
 Its destroy count covers only the folders it lists, so it can be lower than the
-total of a pipeline preview. Recognized secrets in the title are redacted.
+total of a pipeline preview. Recognized secrets in a title are redacted.
 
 For an ordinary plan or apply, review the earlier pull request, merge the changes
 that should stay, update the branch, and plan again. For a destroy, merging or
@@ -169,29 +194,121 @@ stop the outer execution to cancel before the folder starts.
 
 ## Terminal mutation comment structure
 
-Successful apply and destroy terminal comments follow the same layout as plan
-comments: a prominent `## openci-tf command` block with **Requested command** and
-**Commit**, then one collapsible per folder (or one aggregate collapsible for
-multi-folder pipeline apply). Structural labels use sentence case (`Plan`,
-`Execution`, `Artifacts`, `Metadata`). Mutation Plan headings are neutral (no
-drift/security icons). Outcomes use explicit text such as `Apply succeeded ✅`
-or `Destroy succeeded ✅` in the folder summary line.
+An apply or destroy ends in one comment that starts with the result. This is a confirmed
+apply of one folder that failed:
 
-Execution links use lowercase `step function` and `codebuild`. Report and plan
-comments may show Step Functions only; apply/destroy show both when present.
-Artifact categories are nested collapsibles (`Run artifacts`, `Plan artifacts`,
-`Apply artifacts` / `Destroy artifacts`). Operational IDs (run ID, source plan
-run ID, triggering and confirmation comment IDs) live only in the collapsed
-Metadata section; confirmation tokens remain redacted.
+```markdown
+## Apply failed ❌: `infra/vpc`
+
+openci-tf stopped while the folders ran.
+
+### ❌ `infra/vpc`
+
+**Completed before it stopped:** 1 created, 0 updated, 0 deleted.
+
+**Not confirmed**
+
+- `aws_vpc.main`: create failed, and may be partly done
+
+**Error during apply:** `creating EC2 VPC: limit exceeded`
+**Where:** `main.tf` line 19
+**Resource:** `aws_vpc.main`
+
+**Next:** do not repeat the apply yet. openci-tf did not roll anything back, ...
+
+openci-tf run failed at RunFoldersSequential. See [Step Functions execution](...).
+
+**Requested command:** `tf apply infra/vpc` · **Commit:** `aaaaaaa`
+Requested by sample-requester. Confirmed by sample-confirmer.
+```
+
+**Run details and files** of that comment has one list for each folder it shows:
+
+```markdown
+**Folder `infra/vpc`**
+
+- Target account: `123456789012`
+- Source plan run ID: `1786000000000.abc12345`
+- [CodeBuild job](...) in hub account `210987654321`. Switch the AWS console to this account first.
+- Run files: [manifest.json](...)
+- Plan files: [plan-show.out](...)
+- Apply files: [apply.out](...)
+```
+
+`plan-show.out` is the full text of the approved plan, and `apply.out` or `destroy.out` is the
+log. Each line appears only when its source is recorded:
+
+- A file is linked only when the run recorded the manifest, the manifest lists the file, and the
+  file still matches its checksum. A file over 256 KiB or one that expired is not linked. Without
+  a manifest that can be trusted there is no file link and no source plan run ID.
+- If the run has no copy of the approved plan, the list links the verified plan text of the
+  source run.
+- A run that ended before openci-tf collected its files has a manifest without files. Then the
+  list has no log link. Read the log in the CodeBuild job.
+- The CodeBuild link comes from the recorded submission of that attempt, or from a search of recent
+  builds for it.
+- If the links are too long for one comment, the list says how many folders it leaves out.
+
+The **Step Functions execution** link is always the way back to the run. In that execution, open
+`RunFoldersSequential` and then the execution of the folder. The output of its `PrepareAndSubmit`
+step has the ID of the CodeBuild build, if openci-tf found it. If the comment has no link, search
+the Step Functions console for the run ID from **Run details and files**. The execution has the
+same name.
+
+| Result | Meaning |
+| --- | --- |
+| `succeeded ✅` | The command finished. The totals are the ones it printed. Without them the comment says that they were not recorded. |
+| `failed ❌` | The command stopped. The comment lists what finished, and what failed or never reported a result. |
+| `result unknown ❔` | No result was recorded, or openci-tf stopped waiting at the deadline. The command may still be running and resources may have changed. Check that it has ended before you plan again. |
+| `not run ⏭️` | The folder was skipped. |
+
+A failed or unconfirmed resource can be partly changed, so the comment never says
+that it was not applied. The error is redacted, and the file, line, and resource
+appear only when Terraform or OpenTofu printed them. Recovery always starts from a
+new plan, because the old plan no longer matches the state.
+
+Logins appear without `@`. They are left out when they were not recorded, and the
+pull request author is never used in their place.
+
+If a run stops before it posts its normal result, one failure comment takes its
+place. It shows each selected folder from its recorded row. A folder without a row
+reads "No result was recorded". If that folder was sent to CodeBuild, the comment says that it
+may still be running and links the build. A long list shows failed and unconfirmed folders first. The comment says that nothing changed only when the
+run stopped before it started a folder.
+
+Each stopped apply or destroy keeps its own failure comment. A later failure, of a
+read-only run or of another apply or destroy, does not replace it. If the same run posts
+its failure again, it replaces only its own comment. A failed read-only run replaces the
+failure comment of the previous failed read-only run.
+
+A pipeline step can stop before it starts, for example because another run holds its
+folder. Then the comment reads `Apply not started ❌` and gives the recorded reason. The
+pipeline comment and its stored step results do not change.
+
+After a success outside a pipeline, the title also names the account. **Show the approved
+plan** holds the pinned plan. It is what was approved, not proof of what was applied. **Run
+details and files** holds the Step Functions link, the CodeBuild link if it was recorded, the
+files, the run IDs, and the comment IDs. Confirmation tokens stay redacted in every comment.
+The files include `plan-show.out`, the full text of the approved plan. If the run has no
+copy of its own, the details link the plan text of the source run. The manifest, the plan text
+and the log are linked only when they can be verified, as in the list above.
+
+The plan text appears only when it matches the checksum in the manifest of its run. Text
+that is missing, changed, or expired is named as not shown or not available. The comment of
+a failed plan, drift check, or report still links the files that its manifest does not list,
+so its logs stay within reach.
 
 Multi-folder pipeline apply and destroy update one stable managed PR comment after
-each checkpoint. The comment shows the pinned plan and confirmation status.
-When another checkpoint remains, it asks for a full `tf plan pipeline <name>`
-or `tf plan --destroy pipeline <name>` before the next numbered step.
-The long IMPORTANT/CAUTION fresh-plan explanation appears only while the current
-checkpoint is waiting for confirmation; terminal checkpoint success or failure omits it.
-Aggregate destroy summaries for ad hoc single-folder destroy still list every folder
-with `Destroy succeeded ✅` (or failed/skipped variants).
+each checkpoint that reaches its normal result. It lists each recorded checkpoint with its result and printed totals, and
+keeps each approved plan one click away. A long plan is cut, and the comment says what is
+not shown. Each update hides the secrets that openci-tf recognizes now in the plans of earlier
+steps too. When another checkpoint remains, it asks for
+a full `tf plan pipeline <name>` or `tf plan --destroy pipeline <name>` before the
+next numbered step. A run that stopped early has its own failure comment and is not
+counted in the pipeline comment. So an earlier confirmed success stays listed after a
+repeat of that step stops. Check for a newer failure comment before you continue. A
+destroy preview leaves the pipeline destroy comment in place. The long IMPORTANT/CAUTION fresh-plan explanation appears only
+while the current checkpoint is waiting for confirmation.
 
 ## PR comment lifecycle
 
@@ -199,6 +316,7 @@ with `Destroy succeeded ✅` (or failed/skipped variants).
    (see [docs/GITHUB_WEBHOOK.md](GITHUB_WEBHOOK.md)). The request comment is
    not deleted yet.
 2. Intent creation posts the intent comment with `tf <action> confirm <token>`.
+   It warns about deletions and replacements separately, without resource names.
    The comment also carries a fenced JSON block with `intent_id`,
    `confirm_token`, `expires_at`, `pipeline`, and `step` so automation can read
    the token as a field (see the machine-readable intent block in
@@ -207,8 +325,8 @@ with `Destroy succeeded ✅` (or failed/skipped variants).
    comment.
 3. `tf apply confirm <token>` is recorded as `accepted` with the token redacted.
    `confirm_handler` consumes the token but deletes nothing on success.
-4. The terminal apply/destroy comment is posted with a command context block.
-   Only then does the render handler delete the request, intent, and
+4. The terminal apply/destroy comment is posted with the requested command under
+   the result. Only then does the render handler delete the request, intent, and
    confirmation comments by id and sweep bot-authored comments that still
    contain the spent token.
 5. If confirmation fails for the current intent, the failure comment is posted
@@ -217,7 +335,9 @@ with `Destroy succeeded ✅` (or failed/skipped variants).
    confirmation comment.
 
 Early mutation failures (before or during confirmation) render a failure comment
-through `RenderPipelineFailure`; the mutation start input initializes
+through `RenderPipelineFailure`. That step posts the failure comment first and then
+deletes the pending comments of its own run, for read-only runs too. Pending comments and
+apply or destroy failures of other runs stay, and so do the comments of people. The mutation start input initializes
 `requested_comment_id`, `requested_comment_body`, `intent_comment_id`, and
 `consumed_confirm_token` to null so that route always has its inputs.
 

@@ -6,11 +6,27 @@ from __future__ import annotations
 from typing import Any
 
 from src.domain.run.request import (
+    GITHUB_LOGIN,
     NotificationTarget,
     RunRequest,
     RunRequestValidationError,
     build_run_request,
 )
+
+
+_REQUEST_SOURCES = {"issue_comment": "comment", "pull_request": "pull_request"}
+
+
+def _actor(info: dict[str, Any], *, confirming: bool) -> dict[str, str]:
+    """Name the account whose repository permission the webhook handler checked.
+
+    It posted the command, or opened or pushed to the pull request for an automatic plan.
+    A confirmation names only who confirmed. The intent knows who asked.
+    """
+    login, source = info.get("username"), _REQUEST_SOURCES.get(str(info.get("event_type")))
+    if source is None or not isinstance(login, str) or not GITHUB_LOGIN.fullmatch(login):
+        return {}
+    return {"confirmed_by" if confirming else "requested_by": login, "request_source": source}
 
 
 def github_run_request(
@@ -74,6 +90,7 @@ def github_run_request(
             "intent_create": intent_create,
             "intent_confirm": intent_confirm,
             "pipeline_step": pipeline_step,
+            **_actor(info, confirming=intent_confirm),
         }.items()
         if value is not None
     }

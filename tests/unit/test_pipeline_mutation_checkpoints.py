@@ -417,9 +417,10 @@ def test_aggregate_comment_uses_total_checkpoint_count_and_cumulative_results():
         ],
     )
 
-    assert "**3 checkpoints** · **1 succeeded** · **0 failed** · **2 pending**" in body
-    assert "| 1/3 | `infra/vpc` |" in body
-    assert "| 2/3 | `infra/rds` |" in body
+    assert "**3 checkpoints** · **1 confirmed succeeded** · **2 without a confirmed result**" in body
+    assert body.startswith("## Pipeline apply `data/primary`: last recorded result is step 2 of 3, Plan ready ⏳")
+    assert "- Step 1/3 · `infra/vpc`: Apply succeeded ✅ · " in body
+    assert "- Step 2/3 · `infra/rds`: Plan ready ⏳ · " in body
 
 
 def test_aggregate_comment_uses_persisted_cumulative_counts_when_rows_are_truncated():
@@ -443,7 +444,7 @@ def test_aggregate_comment_uses_persisted_cumulative_counts_when_rows_are_trunca
         cumulative_failed=3,
     )
 
-    assert "**30 checkpoints** · **25 succeeded** · **3 failed** · **2 pending**" in body
+    assert "**30 checkpoints** · **25 confirmed succeeded** · **3 failed** · **2 without a confirmed result**" in body
 
 
 def _pipeline_mutation_render_event(
@@ -573,7 +574,7 @@ def test_pipeline_mutation_aggregate_handler_counts_add_up_over_checkpoints(monk
         outcomes=[{**outcome, "status": "failed", "succeeded": False}],
         **common,
     )
-    assert "**2 checkpoints** · **0 succeeded** · **1 failed** · **1 pending**" in body
+    assert "**2 checkpoints** · **0 confirmed succeeded** · **1 failed** · **1 without a confirmed result**" in body
     fake_save(comment_id=9001, checkpoint_rows=rows, **identity)
 
     body, rows, _ = _pipeline_mutation_aggregate_body(
@@ -583,7 +584,7 @@ def test_pipeline_mutation_aggregate_handler_counts_add_up_over_checkpoints(monk
         **common,
     )
     assert len(rows) == 1
-    assert "**2 checkpoints** · **1 succeeded** · **0 failed** · **1 pending**" in body
+    assert "**2 checkpoints** · **1 confirmed succeeded** · **1 without a confirmed result**" in body
     fake_save(comment_id=9001, checkpoint_rows=rows, **identity)
 
     event_step2 = _pipeline_mutation_render_event(
@@ -605,8 +606,7 @@ def test_pipeline_mutation_aggregate_handler_counts_add_up_over_checkpoints(monk
         outcomes=[outcome_step2],
         **common_step2,
     )
-    assert "**2 checkpoints** · **2 succeeded** · **0 failed**" in body
-    assert "pending" not in body.split("**2 succeeded** · **0 failed**", 1)[1].split("\n", 1)[0]
+    assert "**2 checkpoints** · **2 confirmed succeeded**\n" in body
 
 
 @pytest.mark.parametrize("action,flag", [("apply", ""), ("destroy", " --destroy")])
@@ -651,11 +651,13 @@ def test_large_checkpoint_post_keeps_commands_and_metadata(monkeypatch, action, 
     plan = f"`tf plan{flag} pipeline data/primary`"
     request = f"`tf {action} pipeline data/primary step 8`"
     assert f"**Requested command:** `tf {action} pipeline data/primary step 7`" in body
-    assert "| 1/10 | `infra/f1` |" in body and "<summary>Step 7/10" in body
-    assert "Comment truncated for GitHub size limits" in body
+    assert "- Step 1/10 · `infra/f1`: " in body and "<summary>Step 7/10" in body
+    # Every stored plan is already cut, so all seven still fit.
+    assert "> Plan output is cut to fit a GitHub comment." in body
+    assert body.count("approved plan</summary>") == 7
     assert len(state["checkpoint_rows"]) == 7
     assert plan in body and request in body
-    assert body.index(plan) < body.index(request) < body.index("<summary>Metadata</summary>")
+    assert body.index(plan) < body.index(request) < body.index("<summary>Run details and files</summary>")
     assert f"- Run ID: `{event['run_id']}`" in body
     assert "- Source plan run ID: `1786000000000.abc12345`" in body
     assert body.endswith(f"comment_object_id: org/repo:::pr-22::{action}:all")

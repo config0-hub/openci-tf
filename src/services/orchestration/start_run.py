@@ -173,6 +173,10 @@ def start_run_from_request(request: RunRequest) -> tuple[str, bool]:
         # Exact correlation between the originating command comment and its
         # run: readers reconcile runs by this id, never by timestamp windows.
         run_record["command_comment_id"] = github_metadata["comment_id"]
+    if isinstance(github_metadata, dict):
+        for key in ("requested_by", "confirmed_by", "request_source"):
+            if github_metadata.get(key):
+                run_record[key] = github_metadata[key]
     run_id, created = claim_idempotent_run(
         request.trigger_id,
         request.idempotency_key,
