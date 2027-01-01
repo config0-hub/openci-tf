@@ -102,14 +102,14 @@ A branch protection rule or ruleset can require a status by its exact name, for 
 - Test that statuses appear before you require one. Without the permission, the rule would block every merge.
 - Copy the exact name from the merge box. GitHub ignores upper and lower case in status names, so some folders
   have a fixed code of 16 characters behind the path, as in `openci-tf/plan: infra/Network [1a2b3c4d5e6f7a8b]`.
-  The code keeps a pass of `infra/network` from hiding a failure of `infra/Network`. A path gets one if it has a
-  capital letter, a character outside plain ASCII or two spaces in a row, or if it already ends like such a code.
-  Every other path is the name as it is.
+  The code keeps a pass of `infra/network` from hiding a failure of `infra/Network`. A path gets a code if it
+  contains a capital letter, a character outside ASCII or two spaces in a row. A path ending in a space
+  followed by one or more hexadecimal digits in brackets also gets a code, even for `infra/a [a]`.
 - The code depends on the path alone. It never changes between plans, but a renamed folder gets a new name.
-- If you required a name from a preview build of this feature, compare it with the merge box after the upgrade. Those
-  builds used a code of 8 characters, or none for a path in lowercase letters outside ASCII. Plan the folder once,
-  then replace the old name in the rule. GitHub waits for a required name that no longer appears, so the rule blocks
-  merges until you replace it. Names without a code are unchanged.
+- After upgrading from a preview build, check **every required plan status**, including names that
+  previously had no code. Some names now have a code for the first time. Earlier codes grew from
+  8 to 16 characters. Plan each affected folder once and compare the name in the merge box with
+  the branch rule. Replace any outdated names in the rule or GitHub will keep waiting and block merges.
 
 ## Credential boundaries
 
