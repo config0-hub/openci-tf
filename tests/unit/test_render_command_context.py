@@ -812,7 +812,8 @@ def test_plain_plan_deletes_no_command_comment(monkeypatch):
     # The placeholder also looks once for skip notices about the folders that it starts.
     assert Counter(call.split()[0] for call in placeholder_calls) == {"GET": 4, "POST": 2}
     # The final render deletes the two placeholder comments and posts the folder result.
-    assert Counter(call.split()[0] for call in final_calls) == {"GET": 3, "DELETE": 2, "POST": 1}
+    # It also looks once for the notices of runs that skipped the folder in the meantime.
+    assert Counter(call.split()[0] for call in final_calls) == {"GET": 4, "DELETE": 2, "POST": 1}
 
 
 @pytest.mark.parametrize("flag", ["placeholder", "pipeline_failure"])

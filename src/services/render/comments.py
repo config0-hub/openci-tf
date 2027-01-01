@@ -10,7 +10,9 @@ from typing import Any, Callable
 
 from src.domain.formatters.artifacts import (
     PENDING_MARK,
+    RUN_DETAILS_OPEN,
     bound_comment,
+    command_commit,
     metadata_section,
     prominent_command_header,
     run_details,
@@ -347,6 +349,38 @@ def _delete_skip_notices(client: GitHubClient, repo: str, pr: int, action: str, 
         for key in (SKIPPED_LIST, *(_skip_notice_key(folder) for folder in folders))
     ]
     rules = [(marker, partial(_has_marker, marker)) for marker in markers]
+    for comment_id in _bot_authored_comment_ids(client, repo, pr, *rules):
+        delete_acknowledged_command_comment(client, repo, comment_id)
+
+
+_ENTRY = re.compile(r"^- (?P<icon>\S+) \[?`(?P<folder>[^`]+)`", re.MULTILINE)
+
+
+def _only_says_skipped(body: str, commit_hash: str, folders: list[str]) -> bool:
+    """Say whether a list holds nothing but skips of these folders on this commit."""
+    entries = _ENTRY.findall(body)
+    return (
+        bool(entries)
+        and len(entries) == len(re.findall(r"^- ", body.split(RUN_DETAILS_OPEN, 1)[0], re.MULTILINE))
+        and all(icon == "⏭️" and folder in folders for icon, folder in entries)
+        and "[!" not in body
+        and command_commit(commit_hash) in body
+    )
+
+
+def _retire_answered_skip_notices(
+    client: GitHubClient, repo: str, pr: int, action: str, folders: list[str], commit_hash: str
+) -> None:
+    """Delete the notices that these folders were skipped, now that this run posted their results.
+
+    Another run wrote the notices while this run held the folders. A notice about another commit stays,
+    because that commit has no result yet. The shared list stays as long as it says anything else.
+    """
+    notices = [_managed_comment_marker(repo, pr, action, _skip_notice_key(folder)) for folder in folders]
+    shared = _managed_comment_marker(repo, pr, action, SKIPPED_LIST)
+    commit = command_commit(commit_hash)
+    rules = [(marker, lambda body, marker=marker: _has_marker(marker, body) and commit in body) for marker in notices]
+    rules.append((shared, lambda body: _has_marker(shared, body) and _only_says_skipped(body, commit_hash, folders)))
     for comment_id in _bot_authored_comment_ids(client, repo, pr, *rules):
         delete_acknowledged_command_comment(client, repo, comment_id)
 

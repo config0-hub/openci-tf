@@ -177,6 +177,7 @@ def test_render_pipeline_plan_focus_posts_single_preview_comment(monkeypatch):
     monkeypatch.setattr(render_handler, "_plan_artifact_metadata", lambda *_, **__: None)
     monkeypatch.setattr(render_handler.run_lock, "release", lambda *_, **__: None)
     monkeypatch.setattr(render_handler, "_delete_generated_comment", lambda *_, **__: None)
+    monkeypatch.setattr(render_handler, "_retire_answered_skip_notices", lambda *_: None)
     monkeypatch.setattr(render_handler, "_delete_transient_status_comment", lambda *_args: [])
     monkeypatch.setattr(
         render_handler,

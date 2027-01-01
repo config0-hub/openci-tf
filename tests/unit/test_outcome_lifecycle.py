@@ -400,8 +400,10 @@ def test_a_busy_run_keeps_the_progress_and_the_result_of_the_owner(
 
     _finish(action, _RUN, ("infra/a", "infra/b"))
     results = [body for body in github.bodies("pat-owner") if "1 to add" in body]
-    # The newer commit was still not planned, so its notice stays next to the finished result.
-    assert any("skipped for `infra/a`" in body for body in github.bodies("pat-owner"))
+    # The result answers the notices about this commit. What the other run says of its own folder stays.
+    assert not any("skipped for `infra/" in body for body in github.bodies("pat-owner"))
+    lists = [body for body in github.bodies("pat-owner") if "Skipped folders have no result" in body]
+    assert len(lists) == (1 if started else 0)
     assert not any("⏳" in body for body in github.bodies("pat-owner"))
 
     _start_partly(action, _OTHER_RUN, started, busy)
@@ -409,6 +411,48 @@ def test_a_busy_run_keeps_the_progress_and_the_result_of_the_owner(
     kept = github.bodies("pat-owner")
     assert all(body in kept for body in results if "`infra/c`" not in body)
     assert sum("skipped for `infra/a`" in body for body in kept) == 1
+
+
+@pytest.mark.parametrize("repeats", [1, 2], ids=["once", "replayed"])
+@pytest.mark.parametrize("action", ["plan", "plan_destroy", "report"])
+def test_a_result_retires_only_the_skip_notices_that_it_answers(github: FakeGitHub, action: str, repeats: int) -> None:
+    newer = {**_event(action)["webhook_info"], "commit_hash": "c" * 40}
+    _start(action, folders=("infra/a",))
+    _finish(action, _OTHER_RUN, (), ("infra/a",))
+    _finish("drift", _OTHER_RUN, (), ("infra/a",))
+    _finish(action, _OTHER_RUN, (), ("infra/b",))
+    for _ in range(repeats):
+        _finish(action, _RUN, ("infra/a",))
+    notices = [body for body in github.bodies("pat-owner") if "skipped for `infra/" in body]
+    assert len(notices) == 2 and any(body.startswith("### ⏭️ Drift check skipped for `infra/a`") for body in notices)
+    assert any("skipped for `infra/b`" in body for body in notices)
+
+    # This commit has no result yet, so its notice is the only thing that says so.
+    _finish(action, _OTHER_RUN, (), ("infra/a",), webhook_info=newer)
+    _finish(action, _RUN, ("infra/a",))
+    assert sum("skipped for `infra/a`" in body and "`ccccccc`" in body for body in github.bodies("pat-owner")) == 1
+
+
+def test_a_failed_result_retires_the_notice_too(github: FakeGitHub) -> None:
+    _start("plan", folders=("infra/a",))
+    _finish("plan", _OTHER_RUN, (), ("infra/a",))
+    failed = {**_done("infra/a"), "status": "failed", "succeeded": False, "error": "sample"}
+    render.handler(_event("plan", folders=["infra/a"], outcomes=[failed], skipped=[]), None)
+    [body] = github.bodies("pat-owner")
+    assert body.startswith("### ❌ Plan failed")
+
+
+def test_a_shared_skip_list_stays_while_it_names_an_open_folder(github: FakeGitHub) -> None:
+    _finish("plan", _OTHER_RUN, (), ("infra/a", "infra/b"))
+    _finish("plan", _RUN, ("infra/a",))
+    lists = [body for body in github.bodies("pat-owner") if "Skipped folders have no result" in body]
+    assert len(lists) == 1 and "`infra/b`" in lists[0]
+
+
+def test_a_result_keeps_the_reason_why_nothing_was_planned(github: FakeGitHub) -> None:
+    render.handler(_event("plan", _OTHER_RUN, outcomes=[], skipped=[], no_op_reason="a folder was removed"), None)
+    _finish("plan", _RUN, ("infra/a",))
+    assert any("a folder was removed" in body for body in github.bodies("pat-owner"))
 
 
 def test_the_next_run_that_starts_the_folder_removes_its_skip_notice(github: FakeGitHub) -> None:

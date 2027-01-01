@@ -196,7 +196,7 @@ def _describe_command_line(
 _AUTO_PLAN_TRIGGER = "Automatic plan of changed folders"
 
 
-_RUN_DETAILS_OPEN = "<details>\n<summary>Run details and files</summary>\n\n"
+RUN_DETAILS_OPEN = "<details>\n<summary>Run details and files</summary>\n\n"
 
 
 _DETAILS_END = "\n\n</details>"
@@ -204,10 +204,10 @@ _DETAILS_END = "\n\n</details>"
 
 def split_run_details(body: str) -> tuple[str, str]:
     """Return the body without its closing run details block, and the lines of that block."""
-    start = body.rfind(_RUN_DETAILS_OPEN)
+    start = body.rfind(RUN_DETAILS_OPEN)
     if start == -1 or not body.endswith(_DETAILS_END):
         return body, ""
-    lines = body[start + len(_RUN_DETAILS_OPEN) : -len(_DETAILS_END)]
+    lines = body[start + len(RUN_DETAILS_OPEN) : -len(_DETAILS_END)]
     if "<details>" in lines:
         return body, ""
     return body[:start].rstrip(), lines
@@ -216,7 +216,12 @@ def split_run_details(body: str) -> tuple[str, str]:
 def run_details(*blocks: str) -> str:
     """Put links, files and run ids in one closing disclosure."""
     text = "\n\n".join(block for block in blocks if block)
-    return f"{_RUN_DETAILS_OPEN}{text}{_DETAILS_END}" if text else ""
+    return f"{RUN_DETAILS_OPEN}{text}{_DETAILS_END}" if text else ""
+
+
+def command_commit(commit_hash: str) -> str:
+    """Return how the command line of a comment names the commit of its run."""
+    return f"**Commit:** `{_short_hash(commit_hash)}`"
 
 
 def prominent_command_header(
@@ -257,7 +262,7 @@ def prominent_command_header(
         label = "Command"
     line = f"**{label}:** `{command_line}`" if command_line else f"**{label}:** {_AUTO_PLAN_TRIGGER}"
     if commit_hash:
-        line += f" · **Commit:** `{_short_hash(commit_hash)}`"
+        line += f" · {command_commit(commit_hash)}"
     return f"{line}\n{actors}" if actors else line
 
 

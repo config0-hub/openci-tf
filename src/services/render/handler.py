@@ -26,6 +26,7 @@ from src.domain.formatters.artifacts import (
     _MAX_COMMENT_CHARS,
     PRINTED_ARTIFACTS,
     checkpoint_plan,
+    command_commit,
     folder_comment,
     folders_started,
     mutation_confirmed_comment,
@@ -97,6 +98,7 @@ from src.services.render.comments import (
     _delete_transient_status_comment,
     _legacy_suffix_for_managed_comment,
     _managed_comment_marker as _comments_managed_comment_marker,
+    _retire_answered_skip_notices,
     _run_list_key,
     _skip_notice_key,
     _with_command_context,
@@ -1458,6 +1460,9 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 else:
                     # Another run holds a busy folder, so its comment stays.
                     busy = outcome.get("status") == "in_progress"
+                    if busy and action == "report":
+                        # A report comment has no command line, and the notice has to name its commit.
+                        folder_body += f"\n\n{command_commit(commit_hash)}"
                     comment_id = _delete_and_repost(
                         client,
                         repo,
@@ -1567,6 +1572,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         )
     # A configuration stop has its own comment. The shared list may hold the results of another run.
     elif not config_stop and _should_post_final_summary(action, render_items):
+        commit_line = f"\n\n{command_commit(commit_hash)}" if skipped_run and action == "report" else ""
         _delete_and_repost(
             client,
             repo,
@@ -1583,7 +1589,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                     steps=event.get("steps") if isinstance(event.get("steps"), list) else None,
                     pipeline=pipeline,
                     run_succeeded=run_succeeded,
-                ),
+                ) + commit_line,
                 run_id=run_id,
                 comments_removed=True,
                 include_account=False,
@@ -1606,6 +1612,9 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         )
     if skipped_run:
         _delete_generated_comment(client, repo, pr, action, _run_list_key(run_id))
+    finished = [str(item["folder"]) for item in outcomes if not is_config_failure(item) and item.get("status") != "in_progress"]
+    if finished and action not in MUTATION_ACTIONS:
+        _retire_answered_skip_notices(client, repo, pr, action, finished, commit_hash)
     if action in MUTATION_ACTIONS:
         # A run that started before an upgrade can have progress comments in the older layout.
         _delete_pending_comments(client, repo, pr, run_id)
