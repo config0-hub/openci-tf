@@ -337,7 +337,7 @@ def test_bound_comment_leaves_normal_bodies_unchanged():
 
 def test_render_delete_and_repost_retains_marker_when_body_exceeds_github_limit(monkeypatch):
     from src.domain.formatters.artifacts import _MAX_COMMENT_CHARS
-    from src.domain.github.comment_object_id import format_comment_object_marker
+    from src.domain.github.comment_object_id import format_comment_object_marker, hidden_line
 
     class Client:
         def __init__(self):
@@ -350,7 +350,7 @@ def test_render_delete_and_repost_retains_marker_when_body_exceeds_github_limit(
 
     client = Client()
     monkeypatch.setattr(render_handler, "get_github_token", lambda _: "token")
-    marker = format_comment_object_marker("<REPO_ORG>/<REPO_NAME>", 1, "plan", "infra/a")
+    marker = hidden_line(format_comment_object_marker("<REPO_ORG>/<REPO_NAME>", 1, "plan", "infra/a"))
     huge = "z" * (_MAX_COMMENT_CHARS + 5_000)
     comment_id = render_handler._delete_and_repost(
         client, "<REPO_ORG>/<REPO_NAME>", 1, huge, "plan", "infra/a"

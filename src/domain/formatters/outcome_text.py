@@ -15,8 +15,15 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from src.core.terminal_evidence import MAX_TERMINAL_EVIDENCE_ITEMS
 from src.domain.engine.plan_details import read_masked_details, redact_plan_text
-from src.domain.engine.plan_summary import DESTRUCTIVE_ACTIONS, read_plan_totals
+from src.domain.engine.plan_summary import (
+    DESTRUCTIVE_ACTIONS,
+    planned_lines,
+    public_address,
+    read_heading,
+    read_plan_totals,
+)
 from src.domain.formatters.command_text import redact_confirm_token, sanitize_command_line
 from src.domain.formatters.tfsec_findings import _strip_ansi
 from src.domain.run.limits import MAX_FOLDERS_PER_REQUEST
@@ -133,7 +140,9 @@ def _removal_line(change: Mapping[str, Any]) -> str:
     if forced:
         details.append(f"forced by {', '.join(inline_code(path) for path in forced[:3])}")
     if change.get("reason"):
-        details.append(f"reason {inline_code(change['reason'])}")
+        # The plan starts most of its reasons with this word itself.
+        before, because, cause = str(change["reason"]).partition("because ")
+        details.append(f"because {inline_code(cause)}" if because and not before else inline_code(change["reason"]))
     return f"- {inline_code(change['address'])}" + (f": {', '.join(details)}" if details else "")
 
 
@@ -181,17 +190,45 @@ def _shown_change(change: Mapping[str, Any]) -> Mapping[str, Any]:
     return {**change, "fields": forced}
 
 
+def outline_facts(text: str) -> PlanFacts:
+    """Read the totals and the resource headings of one plan, and skip every resource body.
+
+    It masks nothing but the names it returns, so many large plans are quick to read. It names the first
+    ``MAX_LISTED_RESOURCES`` deletions and the first as many replacements. Later ones have an empty address.
+    """
+    clean = _strip_ansi(text)
+    if not clean.strip() or clean.startswith(_REJECTED):
+        return PlanFacts(None)
+    planned = planned_lines(clean.splitlines())
+    changes: list[Mapping[str, Any]] = []
+    named = dict.fromkeys(DESTRUCTIVE_ACTIONS, 0)
+    recognized = planned is not None
+    for action, address in filter(None, map(read_heading, planned or [])):
+        recognized = recognized and bool(action)
+        if action in DESTRUCTIVE_ACTIONS:
+            named[action] += 1
+            shown = public_address(address) if named[action] <= MAX_LISTED_RESOURCES else ""
+            changes.append({"action": action, "address": shown})
+        elif action:
+            changes.append(_ONLY_ACTION[action])
+    return _plan_facts(clean, tuple(changes), listed_all=recognized)
+
+
 def _facts(clean: str, masked: str) -> PlanFacts:
-    counts = read_plan_totals(clean).counts
     details = read_masked_details(masked)
     changes = tuple(_shown_change(change) for change in details.changes or ())
+    return _plan_facts(clean, changes, listed_all=details.changes is not None and not details.omitted)
+
+
+def _plan_facts(clean: str, changes: tuple[Mapping[str, Any], ...], *, listed_all: bool) -> PlanFacts:
+    counts = read_plan_totals(clean).counts
     actions = [change["action"] for change in changes]
     replaced = actions.count("replace")
     listed = (actions.count("create") + replaced, actions.count("update"), actions.count("delete") + replaced)
     return PlanFacts(
         counts=counts,
         changes=changes,
-        complete=details.changes is not None and not details.omitted and listed == (counts or (0, 0, 0)),
+        complete=listed_all and listed == (counts or (0, 0, 0)),
         matches_configuration=counts == (0, 0, 0) and re.search(r"^No changes\.", clean, re.MULTILINE) is not None,
         outputs_only=counts is None and _OUTPUTS_ONLY.search(clean) is not None,
     )
@@ -254,16 +291,36 @@ def unfinished_lines(result: object) -> list[str]:
     return lines
 
 
-def cause_lines(details: object) -> list[str]:
-    """Show the redacted first error and where it is. Source lines are never shown."""
-    if not isinstance(details, Mapping) or not details.get("summary"):
-        return []
-    lines = [f"**Error during {inline_code(details.get('stage')).strip('`')}:** {inline_code(details['summary'])}"]
-    if details.get("file"):
-        line = f" line {details['line']}" if type(details.get("line")) is int else ""
-        lines.append(f"**Where:** {inline_code(details['file'])}{line}")
-    if details.get("address"):
-        lines.append(f"**Resource:** {inline_code(details['address'])}")
-    if details.get("detail"):
-        lines.append(f"**Detail:** {inline_code(details['detail'])}")
+def _error_lines(title: str, error: Mapping[str, Any]) -> list[str]:
+    lines = [f"{title} {inline_code(error['summary'])}"]
+    if error.get("file"):
+        line = f" line {error['line']}" if type(error.get("line")) is int else ""
+        lines.append(f"**Where:** {inline_code(error['file'])}{line}")
+    if error.get("address"):
+        lines.append(f"**Resource:** {inline_code(error['address'])}")
+    if error.get("detail"):
+        lines.append(f"**Detail:** {inline_code(error['detail'])}")
     return lines
+
+
+def cause_text(details: object, *, limit: int = MAX_TERMINAL_EVIDENCE_ITEMS) -> str:
+    """Show up to ``limit`` recorded errors, each with its place, and say how many are left out.
+
+    The record is redacted already. Source lines are never in it.
+    """
+    if not isinstance(details, Mapping) or not details.get("summary"):
+        return ""
+    stored = details.get("errors")
+    errors = [item for item in stored if isinstance(item, Mapping) and item.get("summary")] if isinstance(stored, list) else []
+    # A row of an older release has only one error, but it counted them all.
+    shown = (errors or [details])[:limit]
+    count = details.get("error_count")
+    total = max(count, len(errors)) if type(count) is int else len(shown)
+    stage = inline_code(details.get("stage")).strip("`")
+    if total == 1:
+        return "  \n".join(_error_lines(f"**Error during {stage}:**", shown[0]))
+    parts = [f"**{total} errors during {stage}:**"]
+    parts += ["  \n".join(_error_lines(f"**Error {number}:**", error)) for number, error in enumerate(shown, start=1)]
+    if more := total - len(shown):
+        parts.append(f"{more} more error{' is' if more == 1 else 's are'} not shown here. The run files have the full output.")
+    return "\n\n".join(parts)

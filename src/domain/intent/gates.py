@@ -58,6 +58,21 @@ def _folder_config_allows(action: str, config: FolderConfig) -> bool:
     raise ValueError(f"unsupported intent action: {action}")
 
 
+def disabled_gates(action: str, folder: str, config: FolderConfig, account: AccountAlias) -> dict[str, str]:
+    """Name each setting that refuses this action on every plan of the folder, with the text of the refusal."""
+    refused = {}
+    if not account.enable_apply:
+        refused["account_disabled"] = f"apply/destroy not enabled for account {config.account_alias} ({account.account_id})"
+    elif not account.poweruser_role_name:
+        refused["account_role_missing"] = (
+            f"Register poweruser_role_name for account {config.account_alias} "
+            f"({account.account_id}) before requesting tf {action}."
+        )
+    if not _folder_config_allows(action, config):
+        refused["folder_not_allowed"] = f"folder {folder!r} does not declare {action}.allow: true in .openci_tf/config.yaml"
+    return refused
+
+
 def _plan_after_prior_checkpoint(
     *,
     plan_created_at: int,
@@ -109,28 +124,10 @@ def evaluate_intent_gates(
                 continue
             account_by_alias[config.account_alias] = account
         account_by_folder[folder] = account
-        if not account.enable_apply:
-            failures.append(
-                IntentGateFailure(
-                    f"apply/destroy not enabled for account {config.account_alias} ({account.account_id})",
-                    folder=folder,
-                )
-            )
-        elif not account.poweruser_role_name:
-            failures.append(
-                IntentGateFailure(
-                    f"Register poweruser_role_name for account {config.account_alias} "
-                    f"({account.account_id}) before requesting tf {action}.",
-                    folder=folder,
-                )
-            )
-        if not _folder_config_allows(action, config):
-            failures.append(
-                IntentGateFailure(
-                    f"folder {folder!r} does not declare {action}.allow: true in .openci_tf/config.yaml",
-                    folder=folder,
-                )
-            )
+        failures += [
+            IntentGateFailure(message, folder=folder)
+            for message in disabled_gates(action, folder, config, account).values()
+        ]
 
     if settings.require_approval:
         if approval_client is None:

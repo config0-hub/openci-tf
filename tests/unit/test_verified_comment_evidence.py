@@ -90,6 +90,8 @@ def registry(monkeypatch: pytest.MonkeyPatch, stored: FakeS3) -> dict[tuple[str,
     rows: dict[tuple[str, str], dict[str, Any]] = {}
     monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
     monkeypatch.setattr(run_registry, "get_folder_record", lambda run, folder: rows.get((run, folder)))
+    monkeypatch.setattr(run_registry, "get_run_review_only", lambda _run: {})
+    monkeypatch.setattr(run_registry, "get_run_busy_folder", lambda _run: {})
     monkeypatch.setattr(run_registry, "list_folder_records", lambda run: [row for key, row in rows.items() if key[0] == run])
     monkeypatch.setattr(run_registry, "get_run", lambda _run: {})
     monkeypatch.setattr(run_registry, "get_folder_submission", lambda *_: None)

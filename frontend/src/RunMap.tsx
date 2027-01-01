@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Config0, Inc.
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import { useId, useLayoutEffect, useRef, useState, type MouseEvent } from "react";
-import { Age, Copy, executionWord, Icon, Result, RunIcon, RunLink, RunStateEvidence, Source, Status, utc, verb } from "./Activity";
+import { Age, Copy, executionWord, Icon, listWord, Result, RunIcon, RunLink, RunStateEvidence, Source, Status, utc, verb } from "./Activity";
 import { execution, type Row } from "./registry";
 
 export const needsAttention = (r: Row) =>
@@ -96,7 +96,7 @@ function Branch({ repo, rows, now }: { repo: string; rows: Row[]; now?: number }
   const outcomes = rows.map((row) =>
     execution(row.run) === "Failed" ? "Failed" : (row.result ?? execution(row.run)),
   );
-  const summary = outcomes.join(", ");
+  const summary = outcomes.map((word, i) => listWord(rows[i].run, word)).join(", ");
   return (
     <section className="branch" aria-label={repo}>
       <h3>

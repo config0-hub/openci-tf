@@ -41,7 +41,7 @@ def _parse_block(body: str) -> dict:
 
 def test_pipeline_intent_comment_json_block_round_trips_every_field() -> None:
     record = _record(pipeline="data/primary", step_index=2, step_count=3)
-    body = intent_success_comment(record, plan_summaries=["- `infra/vpc`: pinned plan from execution `run-1`"])
+    body = intent_success_comment(record, reviews=[])
     parsed = _parse_block(body)
     assert parsed == {
         "intent_id": record.intent_id,
@@ -51,13 +51,13 @@ def test_pipeline_intent_comment_json_block_round_trips_every_field() -> None:
         "step": record.step_index,
     }
     # The human-readable text stays; the block is additive.
-    assert "## tf apply intent created" in body
+    assert body.startswith("## Confirm this apply: pipeline `data/primary` step 2 of 3, `infra/vpc`\n")
     assert f"tf apply confirm {record.token}" in body
 
 
 def test_non_pipeline_intent_comment_json_block_has_null_pipeline_and_step() -> None:
     record = _record(action="destroy")
-    body = intent_success_comment(record, plan_summaries=[])
+    body = intent_success_comment(record, reviews=[])
     parsed = _parse_block(body)
     assert parsed["intent_id"] == record.intent_id
     assert parsed["confirm_token"] == record.token

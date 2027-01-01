@@ -26,6 +26,9 @@ RUNTIME_PERMISSIONS = {
     "pull_requests": "write",
 }
 WEBHOOK_PERMISSIONS = {"metadata": "read", "repository_hooks": "write"}
+# Never part of RUNTIME_PERMISSIONS: GitHub refuses the whole token when one permission was not
+# granted, and an App that was installed before this one existed must keep working.
+STATUS_PERMISSIONS = {"metadata": "read", "statuses": "write"}
 
 _FIELDS = frozenset({"app_id", "installation_id", "private_key", "repository"})
 _POSITIVE_ID = re.compile(r"[1-9][0-9]{0,19}")
@@ -131,12 +134,12 @@ def create_installation_token(
     return token
 
 
-def resolve_github_token(raw: str) -> str:
+def resolve_github_token(raw: str, *, permissions: dict[str, str] = RUNTIME_PERMISSIONS) -> str:
     """Return the personal access token as stored, or a new installation token."""
     credential = parse_app_credential(raw)
     if credential is None:
         return raw.strip()
-    return create_installation_token(credential)
+    return create_installation_token(credential, permissions=permissions)
 
 
 def require_repository(credential: GitHubAppCredential, repo: str) -> None:

@@ -12,6 +12,7 @@ from src.domain.engine.outer_map_state import merge_map_item
 from src.platform.aws import s3
 from src.services.render import handler as render
 from src.services.resolve import validate_and_resolve as resolve
+from tests.helpers.comment_client import CommentClient
 
 _CLONE_TOKEN = "/openci-tf/clone-token/test"
 @pytest.fixture(autouse=True)
@@ -24,7 +25,7 @@ _FULL_SHA = "a" * 40
 
 
 def _noop_render_client():
-    return SimpleNamespace(delete_comment=lambda *_, **__: None)
+    return CommentClient()
 
 
 def _managed_comment_slot(action: str, folder: str, *, report_all: bool = False) -> str:
@@ -82,6 +83,8 @@ def test_resolve_consumes_parse_preserved_settings_contract_and_builds_inner_map
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
     gate_observations: list[dict[str, object]] = []
+    review_only: list[dict[str, list[str]]] = []
+    monkeypatch.setattr(resolve, "put_run_review_only", lambda _run, folders: review_only.append(folders))
     monkeypatch.setattr(
         resolve,
         "put_folder_gate_observations",
@@ -93,7 +96,7 @@ def test_resolve_consumes_parse_preserved_settings_contract_and_builds_inner_map
     monkeypatch.setattr(resolve, "cleanup_clone", lambda _: None)
     monkeypatch.setattr(resolve, "validate_reserved_package_names", lambda _: None)
     monkeypatch.setattr(resolve, "resolve_outer_state", lambda *_, **__: {"folder_configs": {"infra/a": {"account_alias": "target"}}, "upstream_urls": {"tofu": "https://example/tofu"}})
-    monkeypatch.setattr(resolve, "load_account_alias", lambda _: SimpleNamespace(account_id="123456789012", role_name="target", poweruser_role_name=None, external_id="openci-tf-6be00970ed31c57d", max_ttl=3600))
+    monkeypatch.setattr(resolve, "load_account_alias", lambda _: SimpleNamespace(account_id="123456789012", role_name="target", poweruser_role_name=None, external_id="openci-tf-6be00970ed31c57d", max_ttl=3600, enable_apply=True))
     monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_, **__: None)
     monkeypatch.setattr(resolve, "set_run_deadline", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(resolve, "set_run_pipeline_metadata", lambda *_args, **_kwargs: None)
@@ -123,6 +126,8 @@ def test_resolve_projects_folder_gate_flags_before_observation_writes(monkeypatc
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
     gate_observations: list[dict[str, object]] = []
+    review_only: list[dict[str, list[str]]] = []
+    monkeypatch.setattr(resolve, "put_run_review_only", lambda _run, folders: review_only.append(folders))
     monkeypatch.setattr(
         resolve,
         "put_folder_gate_observations",
@@ -157,6 +162,7 @@ def test_resolve_projects_folder_gate_flags_before_observation_writes(monkeypatc
             poweruser_role_name=None,
             external_id="openci-tf-6be00970ed31c57d",
             max_ttl=3600,
+            enable_apply=True,
         ),
     )
     monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_, **__: None)
@@ -168,6 +174,9 @@ def test_resolve_projects_folder_gate_flags_before_observation_writes(monkeypatc
     resolve.handler(event, None)
 
     assert len(gate_observations) == 1
+    assert review_only == [
+        {"infra/a": ["account_role_missing", "folder_not_allowed"], "infra/b": ["account_role_missing"]}
+    ]
     folder_configs = gate_observations[0]["folder_configs"]
     assert folder_configs == {
         "infra/a": {"apply": False, "destroy": False},
@@ -204,6 +213,7 @@ def test_resolve_rejects_malformed_folder_gate_flags(monkeypatch):
             poweruser_role_name=None,
             external_id="openci-tf-6be00970ed31c57d",
             max_ttl=3600,
+            enable_apply=True,
         ),
     )
     monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_, **__: None)
@@ -268,7 +278,64 @@ def test_resolve_confirmed_pipeline_apply_uses_intent_step_index(monkeypatch):
     assert result["steps"] == []
 
 
-def test_resolve_held_lock_is_skipped_with_reply(monkeypatch):
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+def test_resolve_tells_each_folder_how_long_the_next_one_waits(monkeypatch, action):
+    """The comment shows a folder until the next one is sent, so it has to know the wait of the next one."""
+    folders = {"infra/a": 20, "infra/b": 0, "infra/c": 45}
+    monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
+    monkeypatch.setattr(
+        resolve.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _: object())
+    )
+    monkeypatch.setattr(resolve, "get_github_token", lambda _: "token")
+    monkeypatch.setattr(resolve, "shallow_clone", lambda *_args, **_kwargs: "clone")
+    monkeypatch.setattr(resolve, "cleanup_clone", lambda _: None)
+    monkeypatch.setattr(resolve, "validate_reserved_package_names", lambda _: None)
+    monkeypatch.setattr(
+        resolve,
+        "resolve_outer_state",
+        lambda *_args, **_kwargs: {
+            "folder_configs": {
+                folder: {"account_alias": "target", action: {"allow": True, "grace_seconds": wait}}
+                for folder, wait in folders.items()
+            },
+            "upstream_urls": {"tofu": "https://example/tofu"},
+        },
+    )
+    monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_, **__: None)
+    binding = {
+        "account_id": "123456789012",
+        "readonly_role_name": "openci-tf-executor-readonly",
+        "poweruser_role_name": "openci-tf-executor-poweruser",
+        "external_id": "openci-tf-6be00970ed31c57d",
+        "max_ttl": 3600,
+    }
+    event = _safe_event()
+    event.update(
+        {
+            "action": action,
+            "folders": list(folders),
+            "intent_confirmed": True,
+            "folder_pins": {
+                folder: {"source_run_id": "plan-run", "account_id": "123456789012", "account_binding": binding}
+                for folder in folders
+            },
+            "source_plan_run_id": "plan-run",
+            "webhook_info": _webhook_for_run_id(),
+        }
+    )
+
+    result = resolve.handler(event, None)
+
+    items = result["map_items"]
+    assert [item["grace_seconds"] for item in items] == [20, 0, 45]
+    contexts = [item["command_context"] for item in items]
+    assert [context.get("next_grace_seconds") for context in contexts] == [0, 45, None]
+    assert [(context["folder_number"], context["folder_count"]) for context in contexts] == [(1, 3), (2, 3), (3, 3)]
+    assert result["folders"] == list(folders)
+
+
+@pytest.mark.parametrize("holder", ["", "1787000000000.abc12345"], ids=["unknown-holder", "known-holder"])
+def test_resolve_held_lock_is_skipped_with_reply(monkeypatch, holder):
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setattr(resolve.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _: object()))
     monkeypatch.setattr(resolve, "get_github_token", lambda _: "token")
@@ -276,11 +343,13 @@ def test_resolve_held_lock_is_skipped_with_reply(monkeypatch):
     monkeypatch.setattr(resolve, "cleanup_clone", lambda _: None)
     monkeypatch.setattr(resolve, "validate_reserved_package_names", lambda _: None)
     monkeypatch.setattr(resolve, "resolve_outer_state", lambda *_, **__: {"folder_configs": {"infra/a": {"account_alias": "target"}}, "upstream_urls": {"tofu": "https://example/tofu"}})
-    monkeypatch.setattr(resolve, "load_account_alias", lambda _: SimpleNamespace(account_id="123456789012", role_name="target", poweruser_role_name=None, external_id="openci-tf-6be00970ed31c57d", max_ttl=3600))
-    monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_: (_ for _ in ()).throw(LockHeldError("run already in progress (exec other)")))
+    monkeypatch.setattr(resolve, "load_account_alias", lambda _: SimpleNamespace(account_id="123456789012", role_name="target", poweruser_role_name=None, external_id="openci-tf-6be00970ed31c57d", max_ttl=3600, enable_apply=True))
+    held = LockHeldError("run already in progress (exec other)", folder="infra/a", holder_run_id=holder)
+    monkeypatch.setattr(resolve.run_lock, "acquire", lambda *_: (_ for _ in ()).throw(held))
     result = resolve.handler(_safe_event(), None)
     assert result["map_items"] == []
-    assert result["skipped"] == [{"folder": "infra/a", "account_id": "123456789012", "status": "in_progress", "reply": "Run already in progress (exec other)."}]
+    known = {"holder_run_id": holder} if holder else {}
+    assert result["skipped"] == [{"folder": "infra/a", "account_id": "123456789012", "status": "in_progress", "reply": "Run already in progress (exec other).", **known}]
 
 
 def test_affected_selection_with_no_matches_is_successful_no_op(monkeypatch):
@@ -642,8 +711,8 @@ def test_render_placeholder_delete_and_reposts_two_folders_without_lock_release_
     ("action", "needle"),
     [
         ("plan", "⏳ Planning: `"),
-        ("drift", "⏳ Drift check running: `"),
-        ("report", "⏳ Report running: `"),
+        ("drift", "⏳ Checking for drift: `"),
+        ("report", "⏳ Preparing a report: `"),
     ],
 )
 def test_render_placeholder_copy_for_each_safe_verb(monkeypatch, action, needle):
@@ -756,7 +825,7 @@ def test_render_placeholder_uses_same_markers_as_final_render(monkeypatch):
     ]
 
 
-def test_render_final_cleanup_deletes_only_matching_run_status_after_delete_and_reposts(monkeypatch):
+def test_render_final_cleanup_deletes_only_the_status_of_an_older_release_for_this_run(monkeypatch):
     """Transient status cleanup is run-scoped: prior failed runs keep their status comments."""
     from src.domain.engine.invocation_id import derive_run_id
     from src.domain.formatters.artifacts import status_comment_marker_prefix
@@ -771,30 +840,11 @@ def test_render_final_cleanup_deletes_only_matching_run_status_after_delete_and_
     monkeypatch.setattr(render, "list_text_prefix", lambda *_: {})
     monkeypatch.setattr(render, "_plan_artifact_metadata", lambda *_, **__: None)
     monkeypatch.setattr(render.run_lock, "release", lambda *_, **__: None)
-    upsert_order: list[str] = []
-    deleted: list[int] = []
-
-    class Client:
-        def token_login(self):
-            return "openci-bot"
-
-        def find_comments_by_body_substring(self, repo, pr, tag):
-            if tag == marker:
-                return [(9001, "openci-bot")]
-            if tag.startswith("#openci-tf:::status_comment\tother-run"):
-                return [(9002, "openci-bot")]
-            return []
-
-        def get_comment_body(self, repo, comment_id):
-            if comment_id == 9001:
-                return f"status\n\n{marker}1700003600"
-            return "status\n\n#openci-tf:::status_comment\tother-run\t1700003600"
-
-        def delete_comment(self, repo, comment_id):
-            deleted.append(comment_id)
-
-    monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
-    monkeypatch.setattr(render, "_delete_and_repost", _capture_delete_and_repost(upsert_order))
+    client = CommentClient({
+        9001: f"status\n\n{marker}1700003600",
+        9002: "status\n\n#openci-tf:::status_comment\tother-run\t1700003600",
+    })
+    monkeypatch.setattr(render, "GitHubClient", lambda _: client)
     render.handler({
         "action": "apply",
         "webhook_info": webhook,
@@ -802,8 +852,8 @@ def test_render_final_cleanup_deletes_only_matching_run_status_after_delete_and_
         "outcomes": [{"folder": "infra/a", "account_id": "123456789012", "execution_id": "run.abc.0", "succeeded": True}],
         "skipped": [],
     }, None)
-    assert upsert_order == ["folder-infra/a"]
-    assert deleted == [9001, 42]
+    assert client.deleted == [9001, 42]
+    assert len(client.posted) == 1 and "Apply succeeded" in client.posted[0]
 
 
 def test_render_config_error_cleanup_uses_derived_run_id(monkeypatch):
@@ -821,19 +871,10 @@ def test_render_config_error_cleanup_uses_derived_run_id(monkeypatch):
     monkeypatch.setattr(render, "_plan_artifact_metadata", lambda *_, **__: None)
     monkeypatch.setattr(render.run_lock, "release", lambda *_: pytest.fail("config error has no launched lock"))
 
-    class Client:
-        def token_login(self):
-            return "openci-bot"
-
+    class Client(CommentClient):
         def find_comments_by_body_substring(self, repo, pr, tag):
             deleted_tags.append(tag)
-            return [(555, "openci-bot")] if tag == status_comment_marker_prefix(run_id) else []
-
-        def get_comment_body(self, *_args):
-            return f"status\n\n{status_comment_marker_prefix(run_id)}1700003600"
-
-        def delete_comment(self, *_args):
-            return None
+            return super().find_comments_by_body_substring(repo, pr, tag)
 
     monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
     monkeypatch.setattr(render, "_delete_and_repost", lambda *_args, **_kwargs: 1)
@@ -848,6 +889,9 @@ def test_render_config_error_cleanup_uses_derived_run_id(monkeypatch):
 
 
 def test_render_cleanup_failure_fails_loud(monkeypatch):
+    from src.domain.engine.invocation_id import derive_run_id
+    from src.domain.formatters.artifacts import status_comment_marker_prefix
+
     webhook = _webhook_for_run_id()
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
@@ -858,23 +902,12 @@ def test_render_cleanup_failure_fails_loud(monkeypatch):
     monkeypatch.setattr(render.run_lock, "release", lambda *_, **__: None)
     monkeypatch.setattr(render, "_delete_and_repost", lambda *_args, **_kwargs: 1)
 
-    class Client:
-        def token_login(self):
-            return "openci-bot"
-
-        def find_comments_by_body_substring(self, *_args):
-            return [(1, "openci-bot")]
-
-        def get_comment_body(self, *_args):
-            from src.domain.engine.invocation_id import derive_run_id
-            from src.domain.formatters.artifacts import status_comment_marker_prefix
-
-            return f"status\n\n{status_comment_marker_prefix(derive_run_id(webhook))}1700003600"
-
+    class Client(CommentClient):
         def delete_comment(self, *_args):
             raise RuntimeError("github delete failed")
 
-    monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
+    status = f"status\n\n{status_comment_marker_prefix(derive_run_id(webhook))}1700003600"
+    monkeypatch.setattr(render, "GitHubClient", lambda _: Client({1: status}))
     with pytest.raises(RuntimeError, match="github delete failed"):
         render.handler({
             "action": "apply",
@@ -1052,7 +1085,7 @@ def test_terminal_mutation_delete_and_repost_is_markerless_history(action):
 def test_replaceable_terminal_actions_still_carry_markers_and_replace(
     action, comment_type
 ):
-    from src.domain.github.comment_object_id import format_comment_object_marker
+    from src.domain.github.comment_object_id import format_comment_object_marker, hidden_line
     from src.platform.github.client import GitHubClient
 
     class Client:
@@ -1087,7 +1120,7 @@ def test_replaceable_terminal_actions_still_carry_markers_and_replace(
     client = Client()
     typed_client = cast(GitHubClient, client)
     repo, pr, folder = "org/repo", 7, "infra/a"
-    marker = format_comment_object_marker(repo, pr, comment_type, folder)
+    marker = hidden_line(format_comment_object_marker(repo, pr, comment_type, folder))
 
     first_id = render._delete_and_repost(typed_client, repo, pr, "first", action, folder)
     second_id = render._delete_and_repost(typed_client, repo, pr, "second", action, folder)
@@ -1095,52 +1128,6 @@ def test_replaceable_terminal_actions_still_carry_markers_and_replace(
     assert client.deleted == [first_id]
     assert list(client.store) == [second_id]
     assert client.store[second_id].endswith(marker)
-
-
-def test_apply_placeholder_still_carries_replace_marker(monkeypatch):
-    from src.domain.formatters.artifacts import status_comment_marker_prefix
-    from src.domain.github.comment_object_id import format_comment_object_marker
-
-    class Client:
-        def __init__(self):
-            self.bodies: list[str] = []
-
-        def delete_comment(self, *_args):
-            raise AssertionError("placeholder has no existing managed comments")
-
-        def create_comment(self, _repo, _pr, body):
-            self.bodies.append(body)
-            return len(self.bodies)
-
-    client = Client()
-    repo, pr, folder = "org/repo", 7, "infra/a"
-    run_id = "1700000000000.deadbeef"
-    marker = format_comment_object_marker(repo, pr, "apply", folder)
-    monkeypatch.setenv("AWS_REGION", "us-east-1")
-    monkeypatch.setattr(render, "get_github_token", lambda _: "token")
-    monkeypatch.setattr(render, "GitHubClient", lambda _: client)
-
-    render.handler(
-        {
-            "placeholder": True,
-            "action": "apply",
-            "run_id": run_id,
-            "execution_arn": "arn:aws:states:us-east-1:123456789012:execution:openci-tf-apply:run",
-            "webhook_info": {
-                "repo_name": repo,
-                "pr_number": pr,
-                "commit_hash": _FULL_SHA,
-            },
-            "settings": {"ssm_openci_tf_github_token": _CLONE_TOKEN},
-            "map_items": [{"folder": folder, "account_id": "123456789012"}],
-            "skipped": [],
-        },
-        None,
-    )
-
-    folder_body = next(body for body in client.bodies if "## ⏳ Apply in progress" in body)
-    assert marker in folder_body
-    assert status_comment_marker_prefix(run_id) in folder_body
 
 
 def test_pipeline_resolution_lock_failure_releases_all_acquired_locks(monkeypatch):
@@ -1172,6 +1159,7 @@ def test_pipeline_resolution_lock_failure_releases_all_acquired_locks(monkeypatc
             poweruser_role_name=None,
             external_id="openci-tf-6be00970ed31c57d",
             max_ttl=3600,
+            enable_apply=True,
         ),
     )
     acquired: list[str] = []
@@ -1221,6 +1209,7 @@ def test_non_pipeline_read_only_lock_failure_still_skips_without_release_all(mon
             poweruser_role_name=None,
             external_id="openci-tf-6be00970ed31c57d",
             max_ttl=3600,
+            enable_apply=True,
         ),
     )
     monkeypatch.setattr(

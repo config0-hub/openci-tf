@@ -11,7 +11,7 @@ import pytest
 
 from src.domain.formatters.artifacts import folder_comment
 from src.domain.formatters.console_urls import step_functions_execution_url
-from src.domain.github.comment_object_id import format_comment_object_marker
+from src.domain.github.comment_object_id import format_comment_object_marker, hidden_line
 from src.services.render import handler as render
 
 _ACCOUNT = "123456789012"
@@ -183,7 +183,7 @@ def test_failed_plan_seam_marker_and_bounded_markdown_stay_intact(monkeypatch):
         None,
     )
 
-    marker = format_comment_object_marker(_REPO, _PR, "plan", "infra/a")
+    marker = hidden_line(format_comment_object_marker(_REPO, _PR, "plan", "infra/a"))
     assert len(created) == 1
     body = created[0]
     assert body.endswith(marker)

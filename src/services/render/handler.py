@@ -23,15 +23,19 @@ from src.domain.engine.artifact_limits import (
 from src.domain.engine.execution_id import compose_execution_id
 from src.domain.formatters.artifacts import (
     PENDING_MARK,
+    _MAX_COMMENT_CHARS,
     PRINTED_ARTIFACTS,
     checkpoint_plan,
+    command_commit,
     folder_comment,
     folders_started,
+    mutation_confirmed_comment,
+    mutation_result_comment,
     mutation_state,
-    mutation_status_comment_in_progress,
     mutation_terminal_comment,
     pending_plan_comment,
     pending_summary,
+    busy_folder_comment,
     pipeline_failure_comment,
     pipeline_plan_preview_comment,
     pipeline_mutation_aggregate_comment,
@@ -61,16 +65,18 @@ from src.domain.engine.summary import (
 from src.platform.aws.intent_registry import get_intent_record
 from src.domain.engine.artifact_paths import pr_pointer_key
 from src.platform.aws.s3 import UNVERIFIED_TEXT, list_text_prefix
-from src.platform.aws.ssm import get_github_token
+from src.platform.aws.ssm import get_commit_status_token, get_github_token
+from src.services.commit_status import CommitStatusPublisher
 from src.platform.github.client import GitHubClient, comment_url
 from src.platform.github.command_comment_cleanup import (
     delete_acknowledged_command_comment,
     delete_acknowledged_command_comments,
     delete_stale_confirm_token_comments,
-    own_comment_id,
 )
 from src.domain.github.comment_object_id import (
     body_is_confirm_intent_comment,
+    format_mutation_run_marker,
+    format_read_run_marker,
     should_emit_comment_object_marker,
 )
 from src.services.render.artifact_access import (
@@ -88,12 +94,13 @@ from src.services.render.comments import (
     _delete_generated_comment,
     _delete_managed_comment,
     _delete_pending_comments,
+    _delete_shared_aggregate,
     _delete_skip_notices,
     _delete_transient_status_comment,
-    _failure_suffix,
     _legacy_suffix_for_managed_comment,
     _managed_comment_marker as _comments_managed_comment_marker,
-    _upsert_managed_comment,
+    _folders_answered_since,
+    _retire_answered_skip_notices,
     _run_list_key,
     _skip_notice_key,
     _with_command_context,
@@ -109,9 +116,13 @@ from src.services.render.registry_update import (
     _terminal_status,
     _update_run_registry,
 )
+from src.services.mutation_comment import MutationComment
 from src.services.unmerged_apply import UnmergedApplyLookup
 
+MUTATION_ACTIONS = frozenset({"apply", "destroy"})
 MANAGED_COMMENT_ACTIONS = frozenset({"plan", "plan_destroy", "drift", "report", "apply", "destroy"})
+# The hidden line that names the run, and the warning that a later stop adds.
+_RUN_MARKER_RESERVE = 600
 _TERMINAL_CLEANUP_ATTEMPTS = 3
 _TERMINAL_CLEANUP_RETRY_SECONDS = 0.25
 
@@ -120,6 +131,16 @@ logger = get_logger(__name__)
 # Re-exported for existing unit tests that pin the render/registry seam.
 _managed_comment_marker = _comments_managed_comment_marker
 _run_drift_detected = _registry_run_drift_detected
+
+
+def _mutation_comment(client: GitHubClient, event: dict[str, Any]) -> MutationComment:
+    """Return the one comment of this apply or destroy run. It starts as the confirmation prompt."""
+    webhook = event["webhook_info"]
+    prompt_id = event.get("intent_comment_id")
+    return MutationComment(
+        client, webhook["repo_name"], webhook["pr_number"], _resolve_run_id(event),
+        prompt_id if type(prompt_id) is int else None,
+    )
 
 
 def _summary_uses_report_all(action: str) -> bool:
@@ -429,7 +450,7 @@ def _pipeline_mutation_aggregate_body(
         artifacts=artifacts,
     )
     prior_rows: list[dict[str, Any]] = []
-    existing_comment_id: int | None = None
+    prior_comment_id: int | None = None
     cumulative_succeeded: int | None = None
     cumulative_failed: int | None = None
     identity = _pipeline_aggregate_identity(event, action)
@@ -445,7 +466,7 @@ def _pipeline_mutation_aggregate_body(
                     stored_checkpoint_row(row) for row in state["checkpoint_rows"] if isinstance(row, dict)
                 ]
             if type(state.get("comment_id")) is int:
-                existing_comment_id = state["comment_id"]
+                prior_comment_id = state["comment_id"]
             if type(state.get("cumulative_succeeded")) is int:
                 cumulative_succeeded = state["cumulative_succeeded"]
             if type(state.get("cumulative_failed")) is int:
@@ -458,7 +479,7 @@ def _pipeline_mutation_aggregate_body(
         cumulative_failed=cumulative_failed,
     )
     header = _with_command_context(event, "", include_metadata=False)
-    marker = _managed_comment_marker(webhook["repo_name"], webhook["pr_number"], action, "all")
+    marker = format_mutation_run_marker(_resolve_run_id(event), finished=True)
     body = pipeline_mutation_aggregate_comment(
         action=action,
         pipeline=pipeline,
@@ -475,13 +496,31 @@ def _pipeline_mutation_aggregate_body(
         current_step=step_index,
     )
     visible, details = split_run_details(body)
-    return "\n\n".join([visible, header, run_details(details)]), checkpoint_rows, existing_comment_id
+    return "\n\n".join([visible, header, run_details(details)]), checkpoint_rows, prior_comment_id
 
 
-def _append_footer(body: str, footer: str | None) -> str:
-    if footer is None:
-        return body
-    return f"{body}\n\n{footer}"
+def _mutation_result_body(
+    event: dict[str, Any],
+    results: list[tuple[dict[str, Any], str]],
+    source_plan_run_ids: dict[str, str | None],
+) -> str:
+    """Build the one result of an apply or destroy. Several folders share it."""
+    run_id = _resolve_run_id(event)
+    if len(results) == 1:
+        [(outcome, body)] = results
+        account_id = outcome.get("account_id")
+        return _with_command_context(
+            event, body, run_id=run_id, comments_removed=True,
+            account_id=account_id if isinstance(account_id, str) else None,
+            source_plan_run_id=source_plan_run_ids.get(outcome["folder"]),
+        )
+
+    def with_context(text: str) -> str:
+        return _with_command_context(event, text, run_id=run_id, comments_removed=True, include_account=False)
+
+    overview = summary([outcome for outcome, _ in results], action=str(event["action"]))
+    room = _MAX_COMMENT_CHARS - len(with_context("")) - _RUN_MARKER_RESERVE
+    return with_context(mutation_result_comment(overview, results, max_chars=room))
 
 
 def _mutation_folder_comment(
@@ -679,33 +718,22 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
         }
     token = get_github_token(event["settings"]["ssm_openci_tf_github_token"])
     client = GitHubClient(token)
-    if _is_pipeline_mutation(event, action):
-        return {
-            "placeholder_rendered": False,
-            "placeholder_skipped": (
-                "pipeline mutation aggregate is the status surface until CodeBuild progress"
-            ),
-        }
+    if action in MUTATION_ACTIONS:
+        waits = [(item["folder"], _mutation_grace_seconds(item, action)) for item in folders]
+        body = mutation_confirmed_comment(action=action, waits=waits, console_url=console_url)
+        _mutation_comment(client, event).show_progress(
+            _with_command_context(event, body, run_id=run_id, include_account=False)
+        )
+        return {"placeholder_rendered": True}
     pipeline_plan_focus = _pipeline_plan_focus_enabled(event)
-    if folders and action not in {"apply", "destroy"}:
+    if folders:
         _delete_skip_notices(client, repo, pr, action, [item["folder"] for item in folders])
     for item in folders:
         folder = item["folder"]
-        if action in {"apply", "destroy"} and console_url and run_id:
-            grace_seconds = _mutation_grace_seconds(item, action)
-            body = mutation_status_comment_in_progress(
-                action=action,
-                folder=folder,
-                commit_hash=commit_hash,
-                grace_seconds=grace_seconds,
-                console_url=console_url,
-                run_id=run_id,
-            )
-        else:
-            # A report comment has no run details, so its first line names the run.
-            body = pending_plan_comment(
-                folder, item["account_id"], commit_hash, action, run_id=run_id if action == "report" else ""
-            )
+        # A report comment has no run details, so its first line names the run.
+        body = pending_plan_comment(
+            folder, item["account_id"], commit_hash, action, run_id=run_id or "" if action == "report" else ""
+        )
         if not pipeline_plan_focus:
             _delete_and_repost(
                 client,
@@ -753,7 +781,7 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
             _with_command_context(
                 event,
                 pending_summary(
-                    folders, skipped, action=action, run_id=run_id if action == "report" else ""
+                    folders, skipped, action=action, run_id=run_id or "" if action == "report" else ""
                 ),
                 run_id=run_id,
                 include_account=False,
@@ -881,6 +909,7 @@ def _cleanup_terminal_mutation_comments_once(
     pr: int,
     event: dict[str, Any],
 ) -> None:
+    """Delete the request and the confirmation. The prompt is now the comment of the run."""
     webhook = event.get("webhook_info")
     if not isinstance(webhook, dict):
         raise TypeError("mutation cleanup requires webhook_info")
@@ -894,7 +923,6 @@ def _cleanup_terminal_mutation_comments_once(
         event.get("requested_comment_id")
         if isinstance(event.get("requested_comment_id"), int)
         else None,
-        own_comment_id(client, repo, event.get("intent_comment_id")),
     ]
     delete_acknowledged_command_comments(client, repo, explicit_ids)
     stale_token = _confirm_token_from_event(event)
@@ -1076,13 +1104,30 @@ def _post_run_failure(
         links=links,
         submitted=submitted,
     )
-    _delete_and_repost_unmanaged(
-        client,
-        webhook["repo_name"],
-        webhook["pr_number"],
-        _with_command_context(event, body, run_id=run_id, comments_removed=action in {"apply", "destroy"}),
-        _failure_suffix(action, run_id),
+    mutation = action in MUTATION_ACTIONS
+    body = _with_command_context(event, body, run_id=run_id, comments_removed=mutation)
+    if mutation:
+        _mutation_comment(client, event).show_stop(body)
+    else:
+        _delete_and_repost_unmanaged(client, webhook["repo_name"], webhook["pr_number"], body)
+
+
+def _publish_stopped_statuses(event: dict[str, Any], action: str, rows: list[dict[str, Any]]) -> None:
+    """Report the folders that this run started. Another run may hold the others and reports them itself."""
+    webhook, run_id = event["webhook_info"], _resolve_run_id(event)
+    statuses = CommitStatusPublisher(
+        repo_name=webhook["repo_name"], commit_hash=webhook.get("commit_hash") or "", action=action, run_id=run_id,
+        read_token=lambda: get_commit_status_token(event["settings"]["ssm_openci_tf_github_token"]),
     )
+    recorded = {row["folder"] for row in rows if not is_config_failure(row)}
+    for folder in event.get("folders") or []:
+        try:
+            started = folder in recorded or bool(_folder_submission(run_id, folder, None))
+        except (BotoCoreError, ClientError) as error:
+            logger.warning("folder submission not read: %s", type(error).__name__, extra={"run_id": run_id})
+            return
+        if started:
+            statuses.publish_stopped(folder)
 
 
 def _render_pipeline_failure(event: dict[str, Any]) -> dict[str, Any]:
@@ -1112,19 +1157,22 @@ def _render_pipeline_failure(event: dict[str, Any]) -> dict[str, Any]:
         repo, pr = webhook["repo_name"], webhook["pr_number"]
         token = get_github_token(event["settings"]["ssm_openci_tf_github_token"])
         client = GitHubClient(token)
+        rows = _load_folder_rows(event)
         _post_run_failure(
             client,
             event,
             action=event_action,
             failed_step=failed_step,
             failure_label=failure_label,
-            rows=_load_folder_rows(event),
+            rows=rows,
             reason=_recorded_stop_reason(event),
         )
         if event_action in MANAGED_COMMENT_ACTIONS:
             _delete_pending_comments(client, repo, pr, run_id)
         _delete_transient_status_comment(client, repo, pr, run_id)
         _cleanup_terminal_mutation_comments(client, repo, pr, event)
+        if rows is not None and folders_started(failed_step) and event_action in {"plan", "plan_destroy"}:
+            _publish_stopped_statuses(event, event_action, rows)
     return {"pipeline_failure_rendered": True, "failed_step": failed_step}
 
 
@@ -1296,6 +1344,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     artifacts_by_folder: dict[str, dict[str, str]] = {}
     folder_urls: dict[str, str] = {}
     table = cast(Any, boto3.resource("dynamodb")).Table(os.environ["LOCKS_TABLE_NAME"])
+    evidence = format_read_run_marker(run_id, commit_hash)
     pipeline_plan_focus = _pipeline_plan_focus_enabled(event)
     pipeline_mutation = _is_pipeline_mutation(event, action)
     pipeline = webhook.get("pipeline") if isinstance(webhook.get("pipeline"), str) else None
@@ -1309,9 +1358,14 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         pr_number=pr,
         read_token=lambda: token,
     )
+    statuses = CommitStatusPublisher(
+        repo_name=repo, commit_hash=commit_hash, action=action, run_id=run_id,
+        read_token=lambda: get_commit_status_token(event["settings"]["ssm_openci_tf_github_token"]),
+    )
     unmerged: dict[str, UnmergedApply] = {}
     unmerged_findings: list[UnmergedApplyFinding] = []
     source_plan_run_ids: dict[str, str | None] = {}
+    mutation_results: list[tuple[dict[str, Any], str]] = []
     for outcome in render_items:
         folder = outcome["folder"]
         warning = ""
@@ -1386,53 +1440,70 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             )
             source_plan_run_ids[folder] = source_plan_run_id
             if not pipeline_plan_focus and not pipeline_mutation:
-                # Another run holds a busy folder, so its comment stays.
-                busy = outcome.get("status") == "in_progress"
-                comment_id = _delete_and_repost(
-                    client,
-                    repo,
-                    pr,
-                    _with_command_context(
-                        event,
-                        _append_footer(
-                            _render_folder_body(
-                                folder,
-                                outcome,
-                                artifacts,
-                                action=action,
-                                commit_hash=commit_hash,
-                                console_url=console_url,
-                                run_id=run_id,
-                                repo=repo,
-                                source_plan_run_id=source_plan_run_id,
-                                pr_number=scoped_pr,
-                                existing_names=existing_names,
-                                approved_plan_pointer_key=approved_plan_pointer_key,
-                                manifest=manifest,
-                                warning=warning,
-                                pipeline=pipeline,
-                                run_succeeded=run_succeeded,
-                            ),
-                            pipeline_footer,
-                        ),
-                        run_id=run_id,
-                        comments_removed=True,
-                        account_id=str(outcome.get("account_id") or "")
-                        if isinstance(outcome.get("account_id"), str)
-                        else None,
-                        source_plan_run_id=source_plan_run_id,
-                    ),
-                    action,
-                    _skip_notice_key(folder)
-                    if busy
-                    else _folder_comment_key(action, folder, config_failed=is_config_failure(outcome)),
-                    emit_marker=busy or should_emit_comment_object_marker(action, terminal=True),
+                folder_body = _render_folder_body(
+                    folder,
+                    outcome,
+                    artifacts,
+                    action=action,
+                    commit_hash=commit_hash,
+                    console_url=console_url,
+                    run_id=run_id,
+                    repo=repo,
+                    source_plan_run_id=source_plan_run_id,
+                    pr_number=scoped_pr,
+                    existing_names=existing_names,
+                    approved_plan_pointer_key=approved_plan_pointer_key,
+                    manifest=manifest,
+                    warning=warning,
+                    pipeline=pipeline,
+                    run_succeeded=run_succeeded,
                 )
-                folder_urls[folder] = comment_url(repo, pr, comment_id)
+                if action in MUTATION_ACTIONS:
+                    mutation_results.append((outcome, folder_body))
+                else:
+                    # Another run holds a busy folder, so its comment stays.
+                    busy = outcome.get("status") == "in_progress"
+                    if busy and action == "report":
+                        # A report comment has no command line, and the reader has to see the commit.
+                        folder_body += f"\n\n{command_commit(commit_hash)}"
+                    comment_id = _delete_and_repost(
+                        client,
+                        repo,
+                        pr,
+                        _with_command_context(
+                            event,
+                            folder_body,
+                            run_id=run_id,
+                            comments_removed=True,
+                            account_id=str(outcome.get("account_id") or "")
+                            if isinstance(outcome.get("account_id"), str)
+                            else None,
+                        ),
+                        action,
+                        _skip_notice_key(folder)
+                        if busy
+                        else _folder_comment_key(action, folder, config_failed=is_config_failure(outcome)),
+                        evidence=evidence,
+                    )
+                    folder_urls[folder] = comment_url(repo, pr, comment_id)
+            statuses.publish(
+                outcome, plan_text=_human_plan_text(action, artifacts), verified=manifest is not None,
+                target_url=folder_urls.get(folder),
+            )
         finally:
             _release_folder_lock(table, repo, event, outcome)
-    if pipeline_mutation and config_stop:
-        # No step ran, so the pipeline comment, its stored results and the preview stay as they are.
+    busy = next((item["busy"] for item in outcomes if item.get("busy")), None)
+    if action in MUTATION_ACTIONS and busy:
+        # No folder started, so the stored pipeline results and the preview stay as they are.
+        body = busy_folder_comment(
+            busy, action=action, folders=[str(folder) for folder in event.get("folders") or []],
+            pipeline=pipeline, pipeline_step=webhook.get("pipeline_step_index"), console_url=console_url,
+        )
+        _mutation_comment(client, event).show_result(
+            _with_command_context(event, body, run_id=run_id, comments_removed=True, include_account=False)
+        )
+    elif pipeline_mutation and config_stop:
+        # No step ran, so the stored results of the pipeline and the preview stay as they are.
         _post_run_failure(
             client,
             event,
@@ -1443,7 +1514,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             reason=next(str(item.get("error")) for item in outcomes if is_config_failure(item)),
         )
     elif pipeline_mutation:
-        aggregate_body, checkpoint_rows, existing_comment_id = _pipeline_mutation_aggregate_body(
+        aggregate_body, checkpoint_rows, prior_comment_id = _pipeline_mutation_aggregate_body(
             event,
             action=action,
             outcomes=outcomes,
@@ -1453,17 +1524,9 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         )
         identity = _pipeline_aggregate_identity(event, action)
         _delete_pipeline_plan_preview_placeholder(client, repo, pr, action)
-        comment_id = _upsert_managed_comment(
-            client,
-            repo,
-            pr,
-            aggregate_body,
-            action,
-            "all",
-            report_all=False,
-            existing_comment_id=existing_comment_id,
-            emit_marker=True,
-        )
+        # Each step is its own run with its own comment. The comments of earlier steps stay as history.
+        comment_id = _mutation_comment(client, event).show_result(aggregate_body)
+        _delete_shared_aggregate(client, repo, pr, action, prior_comment_id)
         if identity is not None and os.environ.get("RUN_REGISTRY_TABLE_NAME"):
             from src.platform.aws.run_registry.pipeline_aggregate import (
                 save_pipeline_aggregate_state,
@@ -1474,6 +1537,10 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 comment_id=comment_id,
                 checkpoint_rows=checkpoint_rows,
             )
+    elif action in MUTATION_ACTIONS:
+        _mutation_comment(client, event).show_result(
+            _mutation_result_body(event, mutation_results, source_plan_run_ids)
+        )
     elif pipeline_plan_focus:
         steps = event.get("steps") if isinstance(event.get("steps"), list) else None
         preview_warning = unmerged_apply_warning(repo, unmerged_findings, action)
@@ -1506,29 +1573,28 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             "all",
             report_all=_summary_uses_report_all(action),
             emit_marker=should_emit_comment_object_marker(action, terminal=True),
+            evidence=evidence,
         )
     # A configuration stop has its own comment. The shared list may hold the results of another run.
     elif not config_stop and _should_post_final_summary(action, render_items):
+        commit_line = f"\n\n{command_commit(commit_hash)}" if skipped_run and action == "report" else ""
         _delete_and_repost(
             client,
             repo,
             pr,
             _with_command_context(
                 event,
-                _append_footer(
-                    summary(
-                        render_items,
-                        artifacts_by_folder,
-                        action=action,
-                        folder_urls=folder_urls,
-                        commit_hash=commit_hash,
-                        console_url=console_url,
-                        steps=event.get("steps") if isinstance(event.get("steps"), list) else None,
-                        pipeline=pipeline,
-                        run_succeeded=run_succeeded,
-                    ),
-                    pipeline_footer,
-                ),
+                summary(
+                    render_items,
+                    artifacts_by_folder,
+                    action=action,
+                    folder_urls=folder_urls,
+                    commit_hash=commit_hash,
+                    console_url=console_url,
+                    steps=event.get("steps") if isinstance(event.get("steps"), list) else None,
+                    pipeline=pipeline,
+                    run_succeeded=run_succeeded,
+                ) + commit_line,
                 run_id=run_id,
                 comments_removed=True,
                 include_account=False,
@@ -1538,6 +1604,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             SKIPPED_LIST if skipped_run else "all",
             report_all=_summary_uses_report_all(action) and not skipped_run,
             emit_marker=should_emit_comment_object_marker(action, terminal=True),
+            evidence=evidence,
         )
     # A run that stopped or skipped a folder did not post the shared list, so it may not delete it.
     elif not skipped_run and not config_stop:
@@ -1549,11 +1616,22 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             "all",
             report_all=_summary_uses_report_all(action),
         )
+    answered = [str(item["folder"]) for item in outcomes if not is_config_failure(item) and item.get("status") != "in_progress"]
     if skipped_run:
+        busy_folders = [str(item["folder"]) for item in render_items if item.get("status") == "in_progress"]
+        answered += _folders_answered_since(
+            client, repo, pr, action, {folder: _folder_comment_key(action, folder) for folder in busy_folders},
+            commit_hash, run_id=run_id,
+            command_comment_id=webhook.get("comment_id") if type(webhook.get("comment_id")) is int else None,
+            holders={str(item["folder"]): str(item["holder_run_id"]) for item in skipped_items if item.get("holder_run_id")},
+        )
         _delete_generated_comment(client, repo, pr, action, _run_list_key(run_id))
-    # Only apply and destroy post a status comment.
-    if action in {"apply", "destroy"}:
-        _delete_transient_status_comment(client, repo, pr, _resolve_run_id(event))
+    if answered and action not in MUTATION_ACTIONS:
+        _retire_answered_skip_notices(client, repo, pr, action, answered, commit_hash)
+    if action in MUTATION_ACTIONS:
+        # A run that started before an upgrade can have progress comments in the older layout.
+        _delete_pending_comments(client, repo, pr, run_id)
+        _delete_transient_status_comment(client, repo, pr, run_id)
         _cleanup_terminal_mutation_comments(client, repo, pr, event)
     _update_run_registry(event, outcomes, action, skipped=skipped_items, unmerged=unmerged)
     terminal = _terminal_status(outcomes, skipped_items)

@@ -186,8 +186,39 @@ then deletions, replacements, and high findings, then other changes. Folders wit
 changes are in a closed section at the end. A folder that another run holds is
 skipped. It has no result and nothing is pending, so comment again after that run ends.
 The skip notice and the list of a run that skipped a folder are separate comments. They
-never replace the progress or the results of the other run. The next run of the same kind
-that starts the folder removes its notice.
+never replace the progress or the results of the other run. When the other run posts the result of
+the same action and commit, the notice of that folder goes. It does not matter which of the two runs
+ends first. The list then says "skipped, another run posted its result" for that folder and no longer
+asks for another run of it. A list that holds nothing but such folders goes too.
+
+A notice stays in these cases:
+
+- It is about another commit, because that commit has no result yet. openci-tf compares the full commit,
+  which a hidden line of each result, notice and list holds.
+- Your command is newer than the result. The command asked for a new plan, so the notice says to ask again.
+- The other run ended before the first comment of this run, and openci-tf could not read which run held the folder.
+- The comment comes from a release without the hidden line.
+
+The next run of the same kind that starts the folder also removes its notice.
+
+If an apply or destroy of the folder is turned off, the comment says so first and shows no command
+for it:
+
+```markdown
+**Review only:** openci-tf refuses an apply of this folder, because `apply.allow: true` is not set in its `.openci_tf/config.yaml`.
+```
+
+The other reasons are that the account does not allow apply or destroy, or has no role for them. A
+pipeline preview says it when one of its folders is turned off, because then the whole pipeline is
+refused. The comment shows the settings at the time of the plan. The
+[checks of an apply](APPLY.md#ask-if-tree-step-1) read them again.
+
+If openci-tf cannot read those recorded settings, the comment says **Settings not read**. It shows no apply or
+destroy command, because it does not know whether the settings refuse it. Plan again to see it. The plan itself
+is not affected, and nothing about who or what may be applied changes.
+
+A failed folder shows every recorded error with its file and line, up to 16, and says how many are
+left out.
 
 The **Next** line shows a command only when the webhook accepts it and it means exactly that
 action on exactly those folders. Some folders cannot be named on their own in a command: `all`,
@@ -226,8 +257,8 @@ comments of an apply or destroy [stay](APPLY.md#terminal-mutation-comment-struct
 ## Durable audit comment
 
 Every `tf` comment from an authorized user is recorded in one bot comment per
-pull request before anything else happens. The comment carries the marker
-`comment_object_id: <repo>:::pr-<n>::commands-run`, a usage line, and a table
+pull request before anything else happens. The comment carries the hidden marker
+`<!-- comment_object_id: <repo>:::pr-<n>::commands-run -->`, a usage line, and a table
 of `| Time | Command | Status |` rows. Status is `accepted` or `not supported`.
 Each row ends with a hidden `<!-- d:<github-delivery-id> -->` so a redelivered
 webhook does not append a second row. Command cells are truncated at 200
@@ -259,9 +290,10 @@ no run. Other GitHub or SSM errors while reading the pull request return `502`.
 ## Command comment cleanup
 
 For read-lane commands the user's comment is deleted right after the audit row
-exists. For `apply` and `destroy` the request, intent, and confirmation comments
-stay on the PR until the terminal apply/destroy comment is posted; the render
-handler then deletes those exact comment ids and sweeps only bot-authored
+exists. For `apply` and `destroy` the request and confirmation comments
+stay on the PR until the result is there. The prompt is the comment that becomes the
+result, so it stays. The render
+handler then deletes those exact comment ids and sweeps only other bot-authored
 comments that still contain the spent `confirm <token>`. Human comments are
 never deleted by content match. Result comments name the triggering command under the
 result, with the token redacted. They also name who requested and who confirmed it when

@@ -12,11 +12,11 @@ import pytest
 import requests
 from botocore.exceptions import ClientError
 
-from src.domain.formatters.artifacts import status_comment_marker
 from src.domain.formatters.command_audit import append_audit_row
-from src.domain.github.comment_object_id import format_comment_object_marker
+from src.domain.github.comment_object_id import format_comment_object_marker, format_intent_marker
 from src.services.render import handler as render
 from src.services.render.comments import _delete_generated_comment, _with_command_context
+from tests.helpers.comment_client import CommentClient
 
 _FULL_SHA = "a" * 40
 _CLONE_TOKEN = "/openci-tf/github-token"
@@ -169,7 +169,7 @@ def test_report_placeholder_omits_command_metadata(monkeypatch):
     assert len(posted) == 2
     for body in posted:
         _assert_report_body_omits_command_metadata(body)
-    assert posted[1].startswith("⏳ Report running: 1 folder")
+    assert posted[1].startswith("⏳ Preparing a report: 1 folder")
 
 
 def test_plan_render_appends_metadata(monkeypatch):
@@ -213,6 +213,7 @@ def test_render_replays_winning_checks_before_plan_text(monkeypatch, focused):
     monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
     monkeypatch.setattr(run_registry, "get_folder_record", lambda run, folder: winner)
+    monkeypatch.setattr(run_registry, "get_run_review_only", lambda _run: {})
     monkeypatch.setattr(run_registry, "put_folder_record", lambda **kw: writes.append(kw))
     monkeypatch.setattr(run_registry, "update_run_status", lambda *_, **__: None)
     monkeypatch.setattr(render, "get_github_token", lambda _: "token")
@@ -233,13 +234,6 @@ def test_render_replays_winning_checks_before_plan_text(monkeypatch, focused):
     winner["attempt"] = 2
     with pytest.raises(ValueError, match="winning folder attempt"):
         render.handler(event, None)
-
-
-class _OwnComments:
-    """A client whose token wrote every stored bot comment."""
-
-    def owns_comment(self, _repo, _comment_id):
-        return True
 
 
 def test_generated_marker_cleanup_deletes_only_bot_comments():
@@ -331,17 +325,8 @@ def test_terminal_apply_recovers_metadata_and_deletes_request_intent_and_confirm
     deleted_batches: list[list[int | None]] = []
     swept_tokens: list[str | None] = []
 
-    class Client(_OwnComments):
-        def delete_comment(self, *_args):
-            return None
-
-        def token_login(self):
-            return "openci-bot"
-
-        def find_comments_by_body_substring(self, _repo, _pr, needle):
-            assert "confirm deadbeef" in needle
-            return [(99, "openci-bot")]
-
+    prompt = f"## Confirm this apply\n{format_intent_marker('apply', 'deadbeef')}"
+    client = CommentClient({11: prompt})
     monkeypatch.setattr(
         render,
         "delete_acknowledged_command_comments",
@@ -352,7 +337,7 @@ def test_terminal_apply_recovers_metadata_and_deletes_request_intent_and_confirm
         "delete_stale_confirm_token_comments",
         lambda _client, _repo, _pr, token, **kwargs: swept_tokens.append(token) or [],
     )
-    monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
+    monkeypatch.setattr(render, "GitHubClient", lambda _: client)
 
     event = _plan_event(
         action="apply",
@@ -381,8 +366,10 @@ def test_terminal_apply_recovers_metadata_and_deletes_request_intent_and_confirm
     result = render.handler(event, None)
 
     assert result["rendered"] is True
-    assert deleted_batches == [[55, 10, 11]]
+    # The prompt is now the result of the run, so only the two commands go.
+    assert deleted_batches == [[55, 10]]
     assert swept_tokens == ["deadbeef"]
+    assert list(client.comments) == [11] and "Apply succeeded" in client.comments[11]
 
 
 def test_terminal_apply_recovery_ignores_foreign_pr_token_and_deletes_current_confirm_only(monkeypatch):
@@ -403,11 +390,7 @@ def test_terminal_apply_recovery_ignores_foreign_pr_token_and_deletes_current_co
     )
     deleted_ids: list[int] = []
 
-    class Client:
-        pass
-
-    monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
-    monkeypatch.setattr(render, "_delete_and_repost_unmanaged", lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr(render, "GitHubClient", lambda _: CommentClient())
     monkeypatch.setattr(render, "_delete_transient_status_comment", lambda *_args: [])
     monkeypatch.setattr(
         render,
@@ -459,11 +442,7 @@ def test_terminal_destroy_recovery_ignores_apply_token_and_deletes_current_confi
     )
     deleted_ids: list[int] = []
 
-    class Client:
-        pass
-
-    monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
-    monkeypatch.setattr(render, "_delete_and_repost_unmanaged", lambda *_args, **_kwargs: 1)
+    monkeypatch.setattr(render, "GitHubClient", lambda _: CommentClient())
     monkeypatch.setattr(render, "_delete_transient_status_comment", lambda *_args: [])
     monkeypatch.setattr(
         render,
@@ -516,7 +495,10 @@ def test_render_cleanup_failure_raises(monkeypatch):
             return [(1, "openci-bot")]
 
         def get_comment_body(self, *_args):
-            return f"status body\n\n{status_comment_marker('1700000000000.deadbeef')}"
+            return "status body\n\n#openci-tf:::status_comment\t1700000000000.deadbeef\t1700003600"
+
+        def create_comment(self, *_args):
+            return 2
 
         def delete_comment(self, _repo, comment_id):
             if comment_id == 1:
@@ -532,8 +514,7 @@ def test_terminal_mutation_cleanup_retries_then_raises(monkeypatch):
     monkeypatch.setattr(render.time, "sleep", lambda _seconds: None)
     attempts = 0
 
-    class Client(_OwnComments):
-        pass
+    client = CommentClient()
 
     def fail_cleanup_once(_client, _repo, _ids):
         nonlocal attempts
@@ -544,7 +525,7 @@ def test_terminal_mutation_cleanup_retries_then_raises(monkeypatch):
 
     with pytest.raises(requests.RequestException, match="delete failed"):
         render._cleanup_terminal_mutation_comments(
-            Client(),
+            client,
             "org/repo",
             7,
             _plan_event(
@@ -574,19 +555,13 @@ def test_pipeline_failure_deletes_mutation_command_comments_and_sweeps_token(mon
             "intent_comment_id": 11,
         },
     )
-    posted: list[str] = []
     deleted_batches: list[list[int | None]] = []
     swept: list[tuple[str, set[int]]] = []
 
-    class Client(_OwnComments):
-        pass
+    client = CommentClient()
+    posted = client.posted
 
-    monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
-    monkeypatch.setattr(
-        render,
-        "_delete_and_repost_unmanaged",
-        lambda _client, _repo, _pr, body, _suffix: posted.append(body) or 1,
-    )
+    monkeypatch.setattr(render, "GitHubClient", lambda _: client)
     monkeypatch.setattr(render, "_delete_transient_status_comment", lambda *_args: [])
     monkeypatch.setattr(
         render,
@@ -621,8 +596,8 @@ def test_pipeline_failure_deletes_mutation_command_comments_and_sweeps_token(mon
     )
 
     assert result["pipeline_failure_rendered"] is True
-    assert deleted_batches == [[55, 10, 11]]
-    assert swept == [("deadbeef", {55, 10, 11})]
+    assert deleted_batches == [[55, 10]]
+    assert swept == [("deadbeef", {55, 10})]
     assert posted[0].endswith("</details>") or "<summary>Run details and files</summary>" in posted[0]
     assert "**Requested command:** `tf apply infra/a`" in posted[0]
 
@@ -645,10 +620,9 @@ def test_render_pr_list_text_prefix_failure_fallback_posts_and_cleans_mutation_c
     monkeypatch.setattr(render, "_delete_and_repost", lambda *_args, **_kwargs: 1)
     monkeypatch.setattr(render, "_delete_generated_comment", lambda *_, **__: None)
 
-    class Client(_OwnComments):
-        pass
+    client = CommentClient()
 
-    monkeypatch.setattr(render, "GitHubClient", lambda _: Client())
+    monkeypatch.setattr(render, "GitHubClient", lambda _: client)
 
     terminal_event = _plan_event(
         action="apply",
@@ -678,15 +652,10 @@ def test_render_pr_list_text_prefix_failure_fallback_posts_and_cleans_mutation_c
     with pytest.raises(ClientError):
         render.handler(terminal_event, None)
 
-    posted: list[str] = []
+    posted = client.posted
     deleted_batches: list[list[int | None]] = []
     swept: list[tuple[str, set[int]]] = []
 
-    monkeypatch.setattr(
-        render,
-        "_delete_and_repost_unmanaged",
-        lambda _client, _repo, _pr, body, _suffix: posted.append(body) or 2,
-    )
     monkeypatch.setattr(render, "_delete_transient_status_comment", lambda *_args: [])
     monkeypatch.setattr(
         render,
@@ -713,8 +682,8 @@ def test_render_pr_list_text_prefix_failure_fallback_posts_and_cleans_mutation_c
 
     assert result["pipeline_failure_rendered"] is True
     assert posted and "openci-tf run failed at RenderPR" in posted[0]
-    assert deleted_batches == [[55, 10, 11]]
-    assert swept == [("deadbeef", {55, 10, 11})]
+    assert deleted_batches == [[55, 10]]
+    assert swept == [("deadbeef", {55, 10})]
 
 
 def test_read_only_pipeline_failure_does_not_delete_command_comments(monkeypatch):
@@ -843,7 +812,8 @@ def test_plain_plan_deletes_no_command_comment(monkeypatch):
     # The placeholder also looks once for skip notices about the folders that it starts.
     assert Counter(call.split()[0] for call in placeholder_calls) == {"GET": 4, "POST": 2}
     # The final render deletes the two placeholder comments and posts the folder result.
-    assert Counter(call.split()[0] for call in final_calls) == {"GET": 3, "DELETE": 2, "POST": 1}
+    # It also looks once for the notices of runs that skipped the folder in the meantime.
+    assert Counter(call.split()[0] for call in final_calls) == {"GET": 4, "DELETE": 2, "POST": 1}
 
 
 @pytest.mark.parametrize("flag", ["placeholder", "pipeline_failure"])

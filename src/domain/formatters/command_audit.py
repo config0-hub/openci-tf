@@ -18,6 +18,7 @@ from src.domain.formatters.command_text import (
 from src.domain.github.comment_object_id import (
     body_has_commands_run_audit_marker,
     find_commands_run_marker,
+    hidden_line,
 )
 
 _TABLE_HEADER = "| Time | Command | Status |"
@@ -358,7 +359,7 @@ def format_command_audit_comment(
             suffix = ""
         lines.append(f"| {time_value} | `{cell}` | {status} |{suffix}")
     lines.append("")
-    lines.append(format_commands_run_marker(repo_name, pr_number))
+    lines.append(hidden_line(format_commands_run_marker(repo_name, pr_number)))
     return "\n".join(lines)
 
 

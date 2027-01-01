@@ -22,11 +22,18 @@ class CallerPolicy:
     binary_plan: bool
     read_classes: frozenset[str]
 
+    @property
+    def reads_mutation_history(self) -> bool:
+        return _MUTATION_HISTORY in self.read_classes
+
 
 _ALLOWED_POLICY_KEYS = frozenset(
     {"trigger_ids", "actions", "artifact_classes", "binary_plan", "read_classes"}
 )
-_ALLOWED_READ_CLASSES = frozenset({"admin"})
+_MUTATION_HISTORY = "mutation_history"
+_ALLOWED_READ_CLASSES = frozenset({"admin", _MUTATION_HISTORY})
+# No caller can start these here. Their recorded results need the mutation_history read class.
+MUTATION_ACTIONS = frozenset({"apply", "destroy"})
 _ALLOWED_ACTIONS = frozenset({"plan", "drift", "report"})
 _STS_ASSUMED_ROLE = re.compile(
     r"^arn:aws:sts::(?P<account>\d{12}):assumed-role/(?P<role>[^/]+)/.+$"
@@ -152,6 +159,14 @@ def authorize_read_run(event: dict[str, Any], *, trigger_id: str, action: str | 
     if trigger_id not in policy.trigger_ids:
         raise ApiAuthorizationError("caller is not authorized for this repository")
     if action is not None and action.casefold() not in policy.actions:
+        raise ApiAuthorizationError("caller is not authorized for this action")
+    return policy
+
+
+def authorize_mutation_history(event: dict[str, Any], *, trigger_id: str) -> CallerPolicy:
+    """Authorize the recorded result of one apply or destroy. It opens no manifest, artifact or plan."""
+    policy = authorize_read_run(event, trigger_id=trigger_id)
+    if not policy.reads_mutation_history:
         raise ApiAuthorizationError("caller is not authorized for this action")
     return policy
 

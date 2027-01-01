@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Callable
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -35,24 +36,31 @@ _CHECKED_ACTIONS = frozenset({"plan", "report", "plan_destroy"})
 
 def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]], action: str) -> None:
     """Join checks and recorded results locally, never through a Map outcome or a repository file."""
-    from src.platform.aws.run_registry import get_folder_record
+    from src.platform.aws import run_registry
 
+    review_only = _comment_fact(event, run_registry.get_run_review_only) if action in _CHECKED_ACTIONS else {}
     for outcome in outcomes:
-        for name in ("checks", "apply_result", "failure_details"):
+        for name in ("checks", "apply_result", "failure_details", "busy", "review_only", "review_unread"):
             outcome.pop(name, None)
         if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
             continue
         if is_config_failure(outcome):
             outcome["error"] = _recorded_stop_reason(event) or outcome.get("error")
+            if busy := _comment_fact(event, run_registry.get_run_busy_folder):
+                outcome["busy"] = busy
             continue
         verified = bool(outcome.get("manifest_sha256"))
         failed = outcome.get("succeeded") is not True
+        if review_only is None:
+            outcome["review_unread"] = True
+        elif outcome["folder"] in review_only:
+            outcome["review_only"] = review_only[outcome["folder"]]
         # A success without a manifest digest has nothing that could match its row.
         if not verified and not failed:
             continue
         checks_required = verified and action in _CHECKED_ACTIONS
         try:
-            winner = get_folder_record(_resolve_run_id(event), outcome["folder"])
+            winner = run_registry.get_folder_record(_resolve_run_id(event), outcome["folder"])
         except (BotoCoreError, ClientError) as error:
             if checks_required:
                 raise
@@ -70,6 +78,20 @@ def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]],
                 raise ValueError("plan checks do not match the winning folder attempt")
             outcome["checks"] = winner["checks"]
         _attach_result(outcome, winner, verified=verified and same_attempt)
+
+
+def _comment_fact(event: dict[str, Any], read: Callable[[str], dict[str, Any]]) -> dict[str, Any] | None:
+    """Return what resolution recorded for the comment alone. None means that it is not readable.
+
+    Empty means that there was nothing to record, or that an older release started the run.
+    """
+    if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+        return {}
+    try:
+        return read(_resolve_run_id(event))
+    except (BotoCoreError, ClientError) as error:
+        logger.warning("recorded fact of a run not read: %s", type(error).__name__, extra={"run_id": _resolve_run_id(event)})
+        return None
 
 
 def _attach_result(outcome: dict[str, Any], winner: dict[str, Any], *, verified: bool) -> None:

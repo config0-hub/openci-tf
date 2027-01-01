@@ -46,12 +46,17 @@ from src.domain.engine.outer_map_state import (
     validate_folder_config_outer_size,
 )
 from src.domain.formatters.command_text import normalized_command_context_line
+from src.domain.intent.gates import disabled_gates
 from src.domain.locks import run_lock
 from src.domain.run.limits import MAX_FOLDERS_PER_REQUEST
+from src.domain.run.pr_context import pr_number_from_run_record
+from src.platform.aws.run_registry import get_run
 from src.platform.aws.run_registry import set_run_deadline
 from src.platform.aws.run_registry import set_run_failure
 from src.platform.aws.run_registry import set_run_pipeline_metadata
 from src.platform.aws.run_registry import put_folder_gate_observations
+from src.platform.aws.run_registry import put_run_busy_folder
+from src.platform.aws.run_registry import put_run_review_only
 from src.platform.aws.ssm import get_github_token
 from src.platform.git.clone import cleanup_clone, resolve_rules, shallow_clone
 from src.platform.git.origin import validate_clone_source
@@ -293,10 +298,36 @@ def _failure_reason(error: Exception) -> str:
     return "a value in the request or the configuration could not be read"
 
 
+def _busy_folder(run_id: str, error: Exception) -> dict[str, Any] | None:
+    """Name the folder that another run holds, and that run as far as its record is readable."""
+    held = error.__cause__
+    # A repeated attempt can meet the lock of this same run. Nobody else holds the folder then.
+    if not isinstance(held, LockHeldError) or not held.folder or held.holder_run_id == run_id:
+        return None
+    busy: dict[str, Any] = {"folder": held.folder}
+    if not held.holder_run_id:
+        return busy
+    busy["run_id"] = held.holder_run_id
+    try:
+        holder = get_run(held.holder_run_id)
+    except (BotoCoreError, ClientError) as failure:
+        logger.warning("holder of a busy folder not read: %s", type(failure).__name__, extra={"run_id": run_id})
+        return busy
+    if holder and isinstance(holder.get("action"), str):
+        busy["action"] = holder["action"]
+    if number := pr_number_from_run_record(holder):
+        busy["pr_number"] = number
+    return busy
+
+
 def _record_failure(run_id: str, error: Exception) -> None:
     """Keep the reason for the pull request comment. The state machine drops it."""
+    busy = _busy_folder(run_id, error)
+    summary = f"another run holds folder {busy['folder']!r}, so nothing was started" if busy else _failure_reason(error)
     try:
-        set_run_failure(run_id, stage="resolve", summary=_failure_reason(error))
+        set_run_failure(run_id, stage="resolve", summary=summary)
+        if busy:
+            put_run_busy_folder(run_id, busy)
     except (BotoCoreError, ClientError) as failure:
         logger.warning("run failure not recorded: %s", type(failure).__name__, extra={"run_id": run_id})
 
@@ -415,6 +446,7 @@ def _resolve(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     candidates: list[dict[str, Any]] = []
     folder_windows: list[tuple[int, int]] = []
     account_by_alias: dict[str, AccountAlias] = {}
+    review_only: dict[str, list[str]] = {}
     for folder in folders:
         raw = configs.get(folder)
         if not isinstance(raw, dict):
@@ -442,6 +474,10 @@ def _resolve(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 account = load_account_alias(config.account_alias)
                 account_by_alias[config.account_alias] = account
             binding = account_binding_from_alias(account)
+            if action != "drift" and os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+                change = "destroy" if action == "plan_destroy" else "apply"
+                if refused := disabled_gates(change, folder, config, account):
+                    review_only[folder] = list(refused)
         account_id = binding.account_id
         budget = default_budget_for_action(action, config.timeout)
         try:
@@ -488,10 +524,18 @@ def _resolve(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             item["source_plan_run_id"] = source_plan_run_id
             grace_seconds = config.resolved_grace_seconds(action)
             item["grace_seconds"] = grace_seconds
-            item["command_context"] = _mutation_command_context(event)
+            item["command_context"] = {
+                **_mutation_command_context(event),
+                "folder_number": len(candidates) + 1,
+                "folder_count": len(folders),
+            }
         folder_windows.append((budget, grace_seconds))
         validate_folder_config_outer_size(raw)
         candidates.append(item)
+    if action in _MUTATION_ACTIONS:
+        # While a folder waits, the comment still shows the folder before it, so that one names the wait.
+        for item, following in zip(candidates, candidates[1:]):
+            item["command_context"]["next_grace_seconds"] = following["grace_seconds"]
     deadline_at = compute_deadline_at(
         action, folder_windows, resolved_at=now
     )
@@ -533,6 +577,8 @@ def _resolve(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             },
             observed_at=now,
         )
+        if review_only:
+            put_run_review_only(run_id, review_only)
     items: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
     acquired: list[tuple[str, str]] = []
@@ -561,11 +607,14 @@ def _resolve(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                     raise ConfigResolutionError(
                         f"folder {folder!r} is locked during ordered mutation"
                     ) from error
+                # The held lock names the run whose result can answer this skip.
+                holder = {"holder_run_id": error.holder_run_id} if error.holder_run_id else {}
                 skipped.append({
                     "folder": folder,
                     "account_id": item["account_id"],
                     "status": "in_progress",
                     "reply": run_lock.in_progress_reply(str(error).removeprefix("run already in progress (exec ").removesuffix(")")),
+                    **holder,
                 })
                 continue
             acquired.append((folder, execution_id))

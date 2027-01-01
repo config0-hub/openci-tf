@@ -25,6 +25,7 @@ from src.domain.config.folder_config import (
     parse_folder_config,
 )
 from src.domain.config.pipeline import Pipeline, Step
+from src.domain.github.comment_object_id import format_intent_marker
 from src.domain.intent.plan_lookup import PlanLookupResult
 from src.domain.intent.gates import evaluate_confirm_gates, evaluate_intent_gates
 from src.domain.intent.models import FolderPlanPin, IntentGateFailure, IntentRecord
@@ -43,6 +44,7 @@ from src.services.intent.registry import (
 from src.platform.aws.run_registry import RunRegistryError
 from src.platform.github.client import GitHubClient, PullRequestState
 from src.services.render.handler import _pipeline_mutation_footer
+from tests.helpers.comment_client import CommentClient
 from tests.helpers.fake_locks_table import FakeLocksTable
 
 
@@ -1595,10 +1597,9 @@ def test_create_handler_failure_posts_context_before_deleting_command(
     assert result["intent_failed"] is True
     assert deleted == [44]
     assert len(posted) == 1
-    assert "### openci-tf command" in posted[0]
-    assert "- command: `tf apply infra/vpc`" in posted[0]
-    assert "- triggering comment id: `44` (removed after acknowledgement)" in posted[0]
-    assert "## tf apply refused" in posted[0]
+    assert posted[0].startswith("## tf apply refused\n")
+    assert "**Requested command:** `tf apply infra/vpc` · **Commit:** `aaaaaaa`" in posted[0]
+    assert "44" not in posted[0]
 
 
 @pytest.mark.parametrize("action", ["apply", "destroy"])
@@ -1694,13 +1695,11 @@ def test_create_handler_success_keeps_requested_command_until_terminal_render(
     assert metadata_updates == [{"intent_comment_id": 9001}]
     assert deleted == []
     assert (
-        "- triggering comment: [44](https://github.com/o/r/pull/1#issuecomment-44)"
+        "- Requested command: `tf apply infra/vpc` ([comment](https://github.com/o/r/pull/1#issuecomment-44))"
         in posted[0]
     )
-    assert "cleanup deferred to terminal comment" in posted[0]
-    assert "removed after acknowledgement" not in posted[0]
-    assert f"Pinned commit `{'a' * 40}`" in posted[0]
-    assert "- commit: `aaaaaaa" in posted[0]
+    assert f"- Pinned commit: `{'a' * 40}`" in posted[0]
+    assert "Commit `aaaaaaa`." in posted[0]
 
 
 def test_create_handler_success_terminalizes_run_after_comment_metadata(monkeypatch):
@@ -2100,15 +2099,8 @@ def test_intent_post_comment_bounds_large_command_context(monkeypatch):
     monkeypatch.setattr(intent_handler, "get_github_token", lambda _path: "token")
     monkeypatch.setattr(intent_handler, "GitHubClient", Client)
     huge_command = "tf " + (" " * 65_520) + "apply a"
-    body = intent_handler._with_intent_command_context(
-        {
-            "repo_name": "o/r",
-            "pr_number": 1,
-            "comment_id": 44,
-            "comment_body": huge_command,
-        },
-        "apply",
-        "## confirm",
+    body = intent_handler._refusal(
+        {"comment_body": huge_command}, "apply", [IntentGateFailure("not allowed")]
     )
 
     comment_id = intent_handler._post_comment(
@@ -2469,14 +2461,11 @@ def test_confirm_handler_unreadable_pr_ignores_without_consuming_token(monkeypat
     ]
 
 
-@pytest.mark.parametrize(("owned", "deleted"), [(True, [55, 11, 10]), (False, [55, None, 10])])
-def test_confirm_handler_failure_deletes_confirmation_intent_and_requested_comments(
-    monkeypatch, owned, deleted,
-):
-    monkeypatch.setattr(
-        "src.services.intent.handler._PullRequest.client",
-        SimpleNamespace(owns_comment=lambda _repo, comment_id: owned and comment_id == 11),
-    )
+@pytest.mark.parametrize("owned", [True, False])
+def test_confirm_handler_failure_answers_in_the_prompt_and_deletes_the_commands(monkeypatch, owned):
+    prompt = f"## Confirm this apply\n{format_intent_marker('apply', 'abc123')}"
+    client = CommentClient({11: prompt} if owned else {})
+    monkeypatch.setattr("src.services.intent.handler._PullRequest.client", client)
     monkeypatch.setattr(
         "src.services.intent.handler._current_pr_head_sha",
         lambda *_args, **_kwargs: "a" * 40,
@@ -2501,22 +2490,6 @@ def test_confirm_handler_failure_deletes_confirmation_intent_and_requested_comme
             intent_comment_id=11,
         ),
     )
-    deleted_batches: list[list[int | None]] = []
-    stale_tokens: list[str | None] = []
-    monkeypatch.setattr(
-        "src.services.intent.handler._post_comment",
-        lambda *_args, **_kwargs: 9001,
-    )
-    monkeypatch.setattr(
-        "src.services.intent.handler._delete_comments_after_replacement",
-        lambda _pull_request, comment_ids: deleted_batches.append(
-            list(comment_ids)
-        ),
-    )
-    monkeypatch.setattr(
-        "src.services.intent.handler._delete_stale_confirm_token_comments_after_replacement",
-        lambda _pull_request, token, **kwargs: stale_tokens.append(token),
-    )
 
     event = {
         "action": "apply",
@@ -2535,8 +2508,11 @@ def test_confirm_handler_failure_deletes_confirmation_intent_and_requested_comme
 
     assert result["intent_failed"] is True
     assert result["confirm_token"] is None
-    assert deleted_batches == [deleted]
-    assert stale_tokens == ["abc123"]
+    # A prompt of another login stays, and then the refusal is a new comment.
+    assert len(client.posted) == (0 if owned else 1)
+    [refusal] = client.comments.values()
+    assert "token already used" in refusal and "abc123" not in refusal
+    assert client.deleted == [55, 10]
 
 
 def test_confirm_handler_foreign_pr_token_deletes_only_current_confirmation(

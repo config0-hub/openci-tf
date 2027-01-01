@@ -21,6 +21,7 @@ from src.services import unmerged_apply
 from src.services.orchestration import finalize_run
 from src.services.render import handler as render
 from src.services.resolve import validate_and_resolve as resolve
+from tests.helpers.comment_client import CommentClient
 
 RUN_ID = "1787660208876.7e34ddd6"
 ACCOUNT = "123456789012"
@@ -92,6 +93,10 @@ class ReadRun:
         self.rows: dict[str, dict[str, Any]] = {}
         self.run: dict[str, Any] = {"status": "running"}
         self.comments: dict[str, str] = {}
+        self.review_only: dict[str, list[str]] = {}
+        self.busy: dict[str, Any] = {}
+        # An apply or destroy writes its one comment here.
+        self.github = CommentClient()
         self._action = ""
         self._wire(monkeypatch)
 
@@ -99,12 +104,13 @@ class ReadRun:
         for name in ("LOCKS_TABLE_NAME", "RUN_REGISTRY_TABLE_NAME", "TMP_BUCKET_NAME"):
             monkeypatch.setenv(name, name.lower())
         tables = SimpleNamespace(Table=lambda _name: object())
-        alias = SimpleNamespace(
+        self.alias = SimpleNamespace(
             account_id=ACCOUNT,
             role_name="openci-tf-executor-readonly",
             poweruser_role_name=None,
             external_id="openci-tf-0123456789abcdef",
             max_ttl=3600,
+            enable_apply=False,
         )
         fakes: dict[Any, dict[str, Any]] = {
             resolve: {
@@ -113,12 +119,15 @@ class ReadRun:
                 "resolve_rules": lambda *_, **__: (None, None),
                 "shallow_clone": lambda *_, **__: str(self.clone),
                 "cleanup_clone": lambda *_: None,
-                "load_account_alias": lambda *_: alias,
+                "load_account_alias": lambda *_: self.alias,
                 "_changed_files_for_pinned_pr": lambda *_: self.changed_files,
                 "set_run_deadline": lambda *_: None,
                 "set_run_failure": lambda _run, **failure: self.run.update(failure=failure),
                 "set_run_pipeline_metadata": lambda *_, **fields: self.run.update(fields),
                 "put_folder_gate_observations": lambda **_: None,
+                "put_run_busy_folder": lambda _run, busy: self.busy.update(busy),
+                "get_run": lambda _run: None,
+                "put_run_review_only": lambda _run, folders: self.review_only.update(folders),
             },
             resolve.boto3: {"resource": lambda *_: tables},
             resolve.run_lock: {
@@ -128,13 +137,13 @@ class ReadRun:
             },
             render: {
                 "get_github_token": lambda *_: "token",
-                "GitHubClient": lambda *_: object(),
+                "GitHubClient": lambda *_: self.github,
                 "_artifact_list_prefix": lambda **scope: scope["folder"],
                 "list_text_prefix": self._artifacts,
                 "_plan_artifact_metadata": lambda *_, **__: None,
                 "_delete_and_repost": self._comment,
-                "_delete_and_repost_unmanaged": lambda _c, _r, _p, body, kind: self._comment(
-                    None, None, None, body, kind, ""
+                "_delete_and_repost_unmanaged": lambda _c, _r, _p, body: self._comment(
+                    None, None, None, body, "pipeline-failure", ""
                 ),
                 "_delete_generated_comment": lambda *_, **__: None,
                 "_delete_transient_status_comment": lambda *_: [],
@@ -144,6 +153,8 @@ class ReadRun:
             run_registry: {
                 "put_folder_record": self._put_row,
                 "get_folder_record": lambda _run, folder: self.rows.get(folder),
+                "get_run_review_only": lambda _run: self.review_only,
+                "get_run_busy_folder": lambda _run: self.busy,
                 "list_folder_records": lambda _run: list(self.rows.values()),
                 "get_run": lambda _run: self.run,
                 "find_latest_successful_pipeline_checkpoint": lambda **_: None,
@@ -165,7 +176,11 @@ class ReadRun:
 
     def _acquire(self, _table: Any, _repo: str, folder: str, execution_id: str, *_: Any) -> None:
         if folder in self.locks:
-            raise LockHeldError(f"run already in progress (exec {self.locks[folder]})")
+            # An execution id is the run id, a digest of the folder and the attempt.
+            run_id, *rest = self.locks[folder].rsplit(".", 2)
+            raise LockHeldError(
+                f"run already in progress (exec {self.locks[folder]})", folder=folder, holder_run_id=run_id if rest else ""
+            )
         self.locks[folder] = execution_id
 
     def _release(self, _table: Any, _repo: str, folder: str, execution_id: str) -> None:

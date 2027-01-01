@@ -12,23 +12,26 @@ import requests
 
 from src.domain.formatters.artifacts import (
     PENDING_MARK,
+    answer_skipped_folders,
     bound_comment,
-    ensure_trailing_status_comment_marker,
     metadata_section,
+    only_answered_skips,
     prominent_command_header,
     run_details,
     split_run_details,
     status_comment_marker_prefix,
 )
-from src.domain.formatters.outcome_text import actors_line
+from src.domain.formatters.outcome_text import actors_line, inline_code
 from src.domain.github.comment_object_id import (
     body_has_legacy_opaque_tag,
     body_has_status_comment_marker_prefix,
     body_has_trailing_managed_marker,
     comment_type_for_action,
+    find_read_run_marker,
     find_trailing_comment_object_marker,
     folder_value_for_comment,
     format_comment_object_marker,
+    hidden_line,
     legacy_folder_suffix,
     legacy_opaque_tag,
     legacy_summary_suffix,
@@ -94,10 +97,8 @@ def _command_context_from_event(
         return metadata_section(
             action=action,
             requested_comment_body=requested_comment_body,
-            requested_comment_id=requested_comment_id if isinstance(requested_comment_id, int) else None,
             requested_comment_link=requested_link,
             confirmation_comment_body=confirmation_body,
-            confirmation_comment_id=comment_id if isinstance(comment_id, int) else None,
             confirmation_comment_link=comment_link,
             run_id=resolved_run_id,
             commit_hash=commit_hash if isinstance(commit_hash, str) else None,
@@ -113,7 +114,6 @@ def _command_context_from_event(
         all_flag=all_flag,
         affected_flag=affected_flag,
         comment_body=webhook.get("comment_body") if isinstance(webhook.get("comment_body"), str) else None,
-        comment_id=comment_id if isinstance(comment_id, int) else None,
         comment_link=comment_link,
         run_id=resolved_run_id,
         commit_hash=commit_hash if isinstance(commit_hash, str) else None,
@@ -185,10 +185,7 @@ def _with_command_context(
             _, metadata_lines = split_run_details(metadata)
             metadata = run_details(details, metadata_lines)
     parts = [visible, header, metadata or run_details(details)]
-    composed = "\n\n".join(part for part in parts if part)
-    if run_id and status_comment_marker_prefix(run_id) in composed:
-        composed = ensure_trailing_status_comment_marker(composed, run_id)
-    return composed
+    return "\n\n".join(part for part in parts if part)
 
 
 def _bot_authored_comment_ids(
@@ -208,28 +205,16 @@ _READ_FAILURE = "pipeline-failure"
 _MUTATION_COMMAND_LINE = re.compile(r"^\*\*Requested command:\*\* ", re.MULTILINE)
 
 
-def _failure_suffix(action: str, run_id: str) -> str:
-    """Give each stopped apply or destroy its own comment. Only read failures replace each other."""
-    return f"{_READ_FAILURE}-{run_id}" if action in {"apply", "destroy"} else _READ_FAILURE
-
-
-def _delete_and_repost_unmanaged(
-    client: GitHubClient, repo: str, pr: int, body: str, suffix: str
-) -> int:
-    tag = legacy_opaque_tag(repo, pr, suffix)
+def _delete_and_repost_unmanaged(client: GitHubClient, repo: str, pr: int, body: str) -> int:
+    """Post why a read-only run stopped, in place of what an earlier one posted."""
+    tag = legacy_opaque_tag(repo, pr, _READ_FAILURE)
 
     def is_replaced(old: str) -> bool:
-        kept = suffix == _READ_FAILURE and _MUTATION_COMMAND_LINE.search(old)
-        return body_has_legacy_opaque_tag(old, tag) and not kept
+        return body_has_legacy_opaque_tag(old, tag) and not _MUTATION_COMMAND_LINE.search(old)
 
-    for comment_id in _bot_authored_comment_ids(
-        client,
-        repo,
-        pr,
-        (tag, is_replaced),
-    ):
+    for comment_id in _bot_authored_comment_ids(client, repo, pr, (tag, is_replaced)):
         client.delete_comment(repo, comment_id)
-    return client.create_comment(repo, pr, bound_comment(body, suffix=f"\n\n#{tag}"))
+    return client.create_comment(repo, pr, bound_comment(body, suffix=f"\n\n{hidden_line(f'#{tag}')}"))
 
 
 def _managed_comment_marker(
@@ -298,7 +283,9 @@ def _delete_and_repost(
     *,
     report_all: bool = False,
     emit_marker: bool = True,
+    evidence: str = "",
 ) -> int:
+    """Replace the managed comment. ``evidence`` is the hidden line that names the run and its commit."""
     marker = _managed_comment_marker(repo, pr, action, folder, report_all=report_all)
     _delete_managed_comment(
         client,
@@ -310,47 +297,9 @@ def _delete_and_repost(
         ),
         preview=action == "plan_destroy",
     )
-    suffix = f"\n\n{marker}" if emit_marker else ""
+    hidden = [line for line in (evidence, hidden_line(marker)) if line]
+    suffix = "\n\n" + "\n".join(hidden) if emit_marker else ""
     return client.create_comment(repo, pr, bound_comment(body, suffix=suffix))
-
-
-def _upsert_managed_comment(
-    client: GitHubClient,
-    repo: str,
-    pr: int,
-    body: str,
-    action: str,
-    folder: str,
-    *,
-    report_all: bool = False,
-    existing_comment_id: int | None = None,
-    emit_marker: bool = True,
-) -> int:
-    marker = _managed_comment_marker(repo, pr, action, folder, report_all=report_all)
-    suffix = f"\n\n{marker}" if emit_marker else ""
-    bounded = bound_comment(body, suffix=suffix)
-    # The stored id outlives a change of token, and a comment belongs to who wrote it.
-    if (
-        isinstance(existing_comment_id, int)
-        and existing_comment_id > 0
-        and client.owns_comment(repo, existing_comment_id)
-    ):
-        try:
-            client.update_comment(repo, existing_comment_id, bounded)
-            return existing_comment_id
-        except requests.HTTPError as error:
-            if error.response is None or error.response.status_code != 404:
-                raise
-    _delete_managed_comment(
-        client,
-        repo,
-        pr,
-        marker,
-        legacy_suffix=_legacy_suffix_for_managed_comment(
-            action, folder, report_all=report_all
-        ),
-    )
-    return client.create_comment(repo, pr, bounded)
 
 
 def _delete_generated_comment(
@@ -375,6 +324,17 @@ def _delete_generated_comment(
     )
 
 
+def _delete_shared_aggregate(client: GitHubClient, repo: str, pr: int, action: str, comment_id: int | None) -> None:
+    """Delete the one comment that an older release kept for all steps of a pipeline.
+
+    The comment of the current step has the same rows. A comment of this release names its run and stays.
+    """
+    if comment_id is None or not client.owns_comment(repo, comment_id):
+        return
+    if _has_marker(_managed_comment_marker(repo, pr, action, "all"), client.get_comment_body(repo, comment_id) or ""):
+        delete_acknowledged_command_comment(client, repo, comment_id)
+
+
 # No discovered folder starts with "./", so these never name the comment of a real folder.
 SKIPPED_LIST = "./skipped"
 
@@ -397,6 +357,104 @@ def _delete_skip_notices(client: GitHubClient, repo: str, pr: int, action: str, 
     rules = [(marker, partial(_has_marker, marker)) for marker in markers]
     for comment_id in _bot_authored_comment_ids(client, repo, pr, *rules):
         delete_acknowledged_command_comment(client, repo, comment_id)
+
+
+def _folders_answered_since(
+    client: GitHubClient,
+    repo: str,
+    pr: int,
+    action: str,
+    folders: dict[str, str],
+    commit_hash: str,
+    *,
+    run_id: str,
+    command_comment_id: int | None,
+    holders: dict[str, str],
+) -> list[str]:
+    """Return the skipped folders whose result another run posted while this run was going.
+
+    ``folders`` maps each folder to the key of its comment. Only a finished result of the same action and
+    the same full commit counts, and only one that is newer than the command of this run, or than its
+    progress list when it has no command. GitHub numbers comments in the order they are posted.
+
+    ``holders`` maps each folder to the run that held it. That run can post its result after this run was
+    refused the folder and before this run posts its first comment, so its result counts at any place. A
+    command that is newer than the result asks for another one, so there the order still decides.
+    """
+    if not callable(getattr(client, "token_login", None)):
+        return []
+    commit = commit_hash.lower()
+    progress = _managed_comment_marker(repo, pr, action, _run_list_key(run_id))
+    whole_run = _managed_comment_marker(repo, pr, action, "all")
+    results = {folder: _managed_comment_marker(repo, pr, action, key) for folder, key in folders.items()}
+
+    def answers(folder: str, body: str) -> bool:
+        if _has_marker(results[folder], body):
+            return True
+        # The preview of a pipeline is one comment for all its folders, with a line for each.
+        line = rf"^- Step \d+/\d+ · \S+ {re.escape(inline_code(folder))}: (?!no result recorded$)"
+        return _has_marker(whole_run, body) and re.search(line, body, re.MULTILINE) is not None
+
+    rules = [
+        (marker, lambda body, marker=marker: _has_marker(marker, body))
+        for marker in (progress, whole_run, *results.values())
+    ]
+    found = find_bot_comments(client, repo, pr, *rules)
+    started = command_comment_id or next((item["id"] for item in found if _has_marker(progress, item["body"])), None)
+    # A progress comment names no commit, so only finished results are left here.
+    finished = [(item, run) for item in found if (run := find_read_run_marker(item["body"])) and run["commit"] == commit]
+
+    def counts(folder: str, comment_id: int, run: str) -> bool:
+        if started is not None and comment_id > started:
+            return True
+        return command_comment_id is None and holders.get(folder) == run
+
+    return [
+        folder for folder in folders
+        if any(counts(folder, item["id"], run["run_id"]) and answers(folder, item["body"]) for item, run in finished)
+    ]
+
+
+def _retire_answered_skip_notices(
+    client: GitHubClient, repo: str, pr: int, action: str, folders: list[str], commit_hash: str
+) -> None:
+    """Remove what runs said about skipping these folders, now that the results of the folders are posted.
+
+    The run that posts a result calls this, and so does a run that skipped the folder and ends later. Each
+    posts first and looks after that, so one of the two always sees the other. A notice about another
+    commit stays, because that commit has no result yet. Commits are compared in full. A notice that does
+    not name its full commit stays too, and so does a list that says more than the skips.
+    """
+    notices = [_managed_comment_marker(repo, pr, action, _skip_notice_key(folder)) for folder in folders]
+    shared = _managed_comment_marker(repo, pr, action, SKIPPED_LIST)
+    commit = commit_hash.lower()
+
+    def is_answered(marker: str, body: str) -> bool:
+        run = find_read_run_marker(body)
+        return run is not None and run["commit"] == commit and _has_marker(marker, body)
+
+    if not callable(getattr(client, "token_login", None)):
+        return
+    rules = [(marker, partial(is_answered, marker)) for marker in (*notices, shared)]
+    for comment in find_bot_comments(client, repo, pr, *rules):
+        body = comment["body"]
+        if _has_marker(shared, body):
+            settled = answer_skipped_folders(body, folders)
+            if settled == body:
+                continue
+            if not only_answered_skips(settled):
+                _update_if_there(client, repo, comment["id"], settled)
+                continue
+        delete_acknowledged_command_comment(client, repo, comment["id"])
+
+
+def _update_if_there(client: GitHubClient, repo: str, comment_id: int, body: str) -> None:
+    """Edit a comment that another run may delete at the same time."""
+    try:
+        client.update_comment(repo, comment_id, body)
+    except requests.HTTPError as error:
+        if error.response is None or error.response.status_code != 404:
+            raise
 
 
 def _has_marker(marker: str, body: str) -> bool:

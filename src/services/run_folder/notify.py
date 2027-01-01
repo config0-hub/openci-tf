@@ -10,7 +10,6 @@ from botocore.exceptions import BotoCoreError, ClientError
 from requests.exceptions import RequestException
 
 from src.core.terminal_evidence import redact_and_bound_terminal_evidence
-from src.core.models import FolderConfig
 from src.platform.aws import engine
 from src.platform.aws.run_registry import record_folder_submission_notification
 
@@ -73,7 +72,6 @@ def _notification_failure(
 def _notify_after_acceptance(
     *,
     event: dict,
-    config: FolderConfig,
     lane_mode: str,
     result: dict[str, object],
 ) -> dict[str, object]:
@@ -106,13 +104,6 @@ def _notify_after_acceptance(
         publish_codebuild_link,
     )
 
-    try:
-        grace_seconds = int(
-            event.get("grace_seconds")
-            or config.resolved_grace_seconds(str(event["action"]))
-        )
-    except (ValueError, TypeError, KeyError) as error:
-        return _notification_failure(event=event, result=result, error=error)
     command_context = event.get("command_context")
     try:
         publication = publish_codebuild_link(
@@ -121,11 +112,12 @@ def _notify_after_acceptance(
             folder=str(event["folder"]),
             action=str(event["action"]),
             commit_hash=str(event["commit_hash"]),
-            grace_seconds=grace_seconds,
+            account_id=str(event.get("account_id") or ""),
             codebuild_project=project_name,
             codebuild_build_id=codebuild_build_id,
             ssm_github_token_path=str(event["ssm_openci_tf_github_token"]),
             command_context=command_context if isinstance(command_context, dict) else None,
+            run_folders=event.get("run_folders"),
         )
     except _NOTIFICATION_ERRORS as error:
         return _notification_failure(event=event, result=result, error=error)

@@ -7,12 +7,12 @@ from __future__ import annotations
 import html
 import json
 import re
-import time
 from dataclasses import dataclass, replace
 from difflib import SequenceMatcher
 from typing import Any
 
 from src.core.terminal_evidence import (
+    MAX_TERMINAL_EVIDENCE_ITEMS,
     redact_and_bound_terminal_evidence,
     redact_output_text,
     redact_text,
@@ -32,7 +32,6 @@ from src.domain.formatters.comment_bounds import (  # noqa: F401  (re-exported)
     _TRUNCATION_NOTE,
     bound_comment,
 )
-from src.domain.github.comment_object_id import body_has_status_comment_marker_prefix
 from src.domain.run.outcome import is_config_failure
 from src.domain.formatters.command_text import (
     normalized_command_context_line,
@@ -45,7 +44,7 @@ from src.domain.formatters.outcome_text import (
     MAX_LISTED_RESOURCES,
     PlanFacts,
     applied_words,
-    cause_lines,
+    cause_text,
     completed_words,
     inline_code,
     plan_facts,
@@ -62,10 +61,8 @@ _MAX_CONFIGURATION_ERROR_CHARS = 465
 _ACCOUNT_ID = re.compile(r"^\d{12}$")
 _COMMENT_OBJECT_ID_LINE = re.compile(r"\bcomment_object_id\s*:", re.IGNORECASE)
 _HIDDEN_AUDIT_ROW_ID = re.compile(r"<!--\s*[dl]:[^\s>]+\s*-->")
-_HIDDEN_DELIVERY_ID_LINE = re.compile(
-    r"^\s*<!--\s*openci-tf:[^>]*\bdelivery:[^>]+-->\s*$"
-)
-_LEGACY_COMMENT_ID_LINE = re.compile(r"^\s*#openci-tf:::(?:tag::|status_comment\b).*$")
+_HIDDEN_ID_LINE = re.compile(r"<!--\s*#?openci-tf:")
+_LEGACY_COMMENT_ID_LINE = re.compile(r"^\s*(?:<!--\s*)?#?openci-tf:::(?:tag::|status_comment\b).*$")
 _IDENTITY_LINE_PLACEHOLDER = "[identity-line-removed]"
 
 
@@ -81,7 +78,7 @@ def _is_comment_identity_line(line: str) -> bool:
     return (
         _COMMENT_OBJECT_ID_LINE.search(line) is not None
         or _HIDDEN_AUDIT_ROW_ID.search(line) is not None
-        or _HIDDEN_DELIVERY_ID_LINE.match(line) is not None
+        or _HIDDEN_ID_LINE.search(line) is not None
         or _LEGACY_COMMENT_ID_LINE.match(line) is not None
     )
 
@@ -117,11 +114,12 @@ def _require_account_id(outcome: dict[str, Any], folder: str) -> str:
 def _running_label(action: str) -> str:
     return {
         "plan": "Planning",
-        "drift": "Drift check running",
-        "report": "Report running",
-        "apply": "Apply running",
-        "destroy": "Destroy running",
-    }.get(action, f"{action.title()} running")
+        "plan_destroy": "Planning a destroy",
+        "drift": "Checking for drift",
+        "report": "Preparing a report",
+        "apply": "Applying",
+        "destroy": "Destroying",
+    }[action]
 
 
 def _wrap_collapsed(summary_line: str, body: str) -> str:
@@ -195,28 +193,11 @@ def _describe_command_line(
     return normalized_command_context_line(" ".join(parts))
 
 
-def _triggering_comment_line(
-    comment_id: int | None,
-    *,
-    comment_link: str | None = None,
-    removed: bool = False,
-    live_suffix: str | None = None,
-) -> str | None:
-    if comment_id is None:
-        return None
-    if removed or not comment_link:
-        return (
-            f"- triggering comment id: `{comment_id}` (removed after acknowledgement)"
-        )
-    suffix = f" ({live_suffix})" if live_suffix else ""
-    return f"- triggering comment: [{comment_id}]({comment_link}){suffix}"
-
-
 # No comment started the run, so there is no command to show or repeat.
 _AUTO_PLAN_TRIGGER = "Automatic plan of changed folders"
 
 
-_RUN_DETAILS_OPEN = "<details>\n<summary>Run details and files</summary>\n\n"
+RUN_DETAILS_OPEN = "<details>\n<summary>Run details and files</summary>\n\n"
 
 
 _DETAILS_END = "\n\n</details>"
@@ -224,10 +205,10 @@ _DETAILS_END = "\n\n</details>"
 
 def split_run_details(body: str) -> tuple[str, str]:
     """Return the body without its closing run details block, and the lines of that block."""
-    start = body.rfind(_RUN_DETAILS_OPEN)
+    start = body.rfind(RUN_DETAILS_OPEN)
     if start == -1 or not body.endswith(_DETAILS_END):
         return body, ""
-    lines = body[start + len(_RUN_DETAILS_OPEN) : -len(_DETAILS_END)]
+    lines = body[start + len(RUN_DETAILS_OPEN) : -len(_DETAILS_END)]
     if "<details>" in lines:
         return body, ""
     return body[:start].rstrip(), lines
@@ -236,7 +217,12 @@ def split_run_details(body: str) -> tuple[str, str]:
 def run_details(*blocks: str) -> str:
     """Put links, files and run ids in one closing disclosure."""
     text = "\n\n".join(block for block in blocks if block)
-    return f"{_RUN_DETAILS_OPEN}{text}{_DETAILS_END}" if text else ""
+    return f"{RUN_DETAILS_OPEN}{text}{_DETAILS_END}" if text else ""
+
+
+def command_commit(commit_hash: str) -> str:
+    """Return how the command line of a comment names the commit of its run."""
+    return f"**Commit:** `{_short_hash(commit_hash)}`"
 
 
 def prominent_command_header(
@@ -277,64 +263,13 @@ def prominent_command_header(
         label = "Command"
     line = f"**{label}:** `{command_line}`" if command_line else f"**{label}:** {_AUTO_PLAN_TRIGGER}"
     if commit_hash:
-        line += f" · **Commit:** `{_short_hash(commit_hash)}`"
+        line += f" · {command_commit(commit_hash)}"
     return f"{line}\n{actors}" if actors else line
 
 
-def command_context_block(
-    *,
-    action: str,
-    folders: list[str] | None = None,
-    all_flag: bool = False,
-    affected_flag: bool = False,
-    comment_body: str | None = None,
-    comment_id: int | None = None,
-    comment_link: str | None = None,
-    run_id: str | None = None,
-    commit_hash: str | None = None,
-    comment_removed: bool = False,
-    triggering_comment_live_suffix: str | None = None,
-    pipeline: str | None = None,
-    pipeline_step: int | None = None,
-) -> str:
-    """Concise command-scoped header for bot PR comments."""
-    command_line = _describe_command_line(
-        action,
-        folders=folders,
-        all_flag=all_flag,
-        affected_flag=affected_flag,
-        comment_body=comment_body,
-        pipeline=pipeline,
-        pipeline_step=pipeline_step,
-    )
-    lines = ["### openci-tf command", "", f"- command: `{command_line}`"]
-    trigger_line = _triggering_comment_line(
-        comment_id,
-        comment_link=comment_link,
-        removed=comment_removed,
-        live_suffix=triggering_comment_live_suffix,
-    )
-    if trigger_line:
-        lines.append(trigger_line)
-    if run_id:
-        lines.append(f"- run id: `{run_id}`")
-    if commit_hash:
-        lines.append(f"- commit: `{_short_hash(commit_hash)}`")
-    return "\n".join(lines)
-
-
-def _metadata_comment_line(
-    comment_id: int | None,
-    *,
-    label: str,
-    comment_link: str | None = None,
-    comments_removed: bool = False,
-) -> str | None:
-    if comment_id is None:
-        return None
-    if comments_removed or not comment_link:
-        return f"- {label} ID: `{comment_id}`"
-    return f"- {label}: [{comment_id}]({comment_link})"
+def _comment_link_line(label: str, link: str | None, *, removed: bool) -> str | None:
+    """Link a source comment. One that is removed leaves nothing to open."""
+    return None if removed or not link else f"- [{label}]({link})"
 
 
 def metadata_section(
@@ -344,7 +279,6 @@ def metadata_section(
     all_flag: bool = False,
     affected_flag: bool = False,
     comment_body: str | None = None,
-    comment_id: int | None = None,
     comment_link: str | None = None,
     run_id: str | None = None,
     commit_hash: str | None = None,
@@ -352,10 +286,8 @@ def metadata_section(
     pipeline: str | None = None,
     pipeline_step: int | None = None,
     requested_comment_body: str | None = None,
-    requested_comment_id: int | None = None,
     requested_comment_link: str | None = None,
     confirmation_comment_body: str | None = None,
-    confirmation_comment_id: int | None = None,
     confirmation_comment_link: str | None = None,
     account_id: str | None = None,
     source_plan_run_id: str | None = None,
@@ -366,6 +298,7 @@ def metadata_section(
     if action == "report":
         return ""
     lines: list[str] = []
+    sources: tuple[tuple[str, str | None], ...] = (("Command comment", comment_link),)
     if action in {"apply", "destroy"}:
         confirmation_line = (
             normalized_command_context_line(confirmation_comment_body)
@@ -373,42 +306,17 @@ def metadata_section(
             else f"tf {action} confirm <redacted>"
         )
         lines.append(f"- Confirmation command: `{confirmation_line}`")
-        requested_line = _metadata_comment_line(
-            requested_comment_id,
-            label="Requested comment",
-            comment_link=requested_comment_link,
-            comments_removed=comments_removed,
-        )
-        if requested_line:
-            lines.append(requested_line)
-        confirmation_line_item = _metadata_comment_line(
-            confirmation_comment_id,
-            label="Confirmation comment",
-            comment_link=confirmation_comment_link,
-            comments_removed=comments_removed,
-        )
-        if confirmation_line_item:
-            lines.append(confirmation_line_item)
-    else:
-        trigger_line = _metadata_comment_line(
-            comment_id,
-            label="Triggering comment",
-            comment_link=comment_link,
-            comments_removed=comments_removed,
-        )
-        if trigger_line:
-            lines.append(trigger_line)
+        sources = (("Requested comment", requested_comment_link), ("Confirmation comment", confirmation_comment_link))
+    for label, link in sources:
+        if line := _comment_link_line(label, link, removed=comments_removed):
+            lines.append(line)
     if run_id:
         lines.append(f"- Run ID: `{run_id}`")
     if include_source_plan_run_id and source_plan_run_id:
-        source_label = (
-            "source destroy-plan run id"
-            if action == "destroy"
-            else "source plan run id"
-        )
+        source_label = "Source destroy plan run ID" if action == "destroy" else "Source plan run ID"
         lines.append(f"- {source_label}: `{source_plan_run_id}`")
     if include_account and account_id:
-        lines.append(f"- account: `{account_id}`")
+        lines.append(f"- Account: `{account_id}`")
     if not lines:
         return ""
     return run_details("\n".join(lines))
@@ -556,6 +464,9 @@ _MUTATION_GROUPS = (
 )
 
 
+_MUTATION_ICONS = {state: icon for state, icon, _, _ in _MUTATION_GROUPS}
+
+
 def _mutation_entry(outcome: dict[str, Any], state: str) -> str:
     """Say what one folder recorded. Without recorded totals the entry gives none."""
     result = outcome.get("apply_result")
@@ -593,16 +504,11 @@ def _mutation_summary(
 def invalid_command_rejection_comment(
     *,
     parse_error: str,
-    comment_id: int | None = None,
     comment_link: str | None = None,
     comment_body: str | None = None,
 ) -> str:
     """Bot comment when a PR command fails grammar validation."""
-    trigger = (
-        f"[comment {comment_id}]({comment_link})"
-        if comment_id is not None and comment_link
-        else (f"comment `{comment_id}`" if comment_id is not None else "your comment")
-    )
+    trigger = f"[your comment]({comment_link})" if comment_link else "your comment"
     detail = ""
     if comment_body and comment_body.strip():
         redacted = normalized_command_context_line(comment_body)
@@ -612,16 +518,11 @@ def invalid_command_rejection_comment(
 
 def closed_pr_rejection_comment(
     *,
-    comment_id: int | None = None,
     comment_link: str | None = None,
     comment_body: str | None = None,
 ) -> str:
     """Bot comment when a command is ignored because the PR is closed or merged."""
-    trigger = (
-        f"[comment {comment_id}]({comment_link})"
-        if comment_id is not None and comment_link
-        else (f"comment `{comment_id}`" if comment_id is not None else "your comment")
-    )
+    trigger = f"[your comment]({comment_link})" if comment_link else "your comment"
     detail = ""
     if comment_body and comment_body.strip():
         redacted = normalized_command_context_line(comment_body)
@@ -841,7 +742,7 @@ class _ReportRow:
         if self.failed:
             return f"failed: {inline_code(self.cause)}" if self.cause else "failed"
         if self.busy:
-            return "skipped, another run holds this folder"
+            return _BUSY_WORDS
         if self.status == "skipped":
             return "not run"
         if self.result_unknown:
@@ -1132,7 +1033,7 @@ def _artifact_lines(
 
     lines = []
     if approved_plan_pointer_key:
-        lines.append(f"- Approved plan: {link(approved_plan_pointer_key.rsplit('/', 1)[-1], approved_plan_pointer_key)}")
+        lines.append(f"- Plan pointer: {link(approved_plan_pointer_key.rsplit('/', 1)[-1], approved_plan_pointer_key)}")
     for group_name, members in group_specs:
         links = [
             link(
@@ -1173,6 +1074,58 @@ def _execution_lines(
     return "\n".join(lines)
 
 
+def _review_only_reason(outcome: dict[str, Any], action: str) -> str:
+    """Say which settings refuse the change of this folder. Empty when none is recorded."""
+    account, verb = inline_code(outcome.get("account_id") or "unknown"), "destroy" if action == "plan_destroy" else "apply"
+    words = {
+        "account_disabled": f"account {account} does not allow apply or destroy",
+        "account_role_missing": f"account {account} has no role for apply and destroy",
+        "folder_not_allowed": f"`{verb}.allow: true` is not set in its `.openci_tf/config.yaml`",
+    }
+    return " and ".join(text for code, text in words.items() if code in (outcome.get("review_only") or []))
+
+
+def _review_only_folder(outcome: dict[str, Any], action: str) -> str:
+    """Say up front that openci-tf refuses the change that this plan shows, and why."""
+    verb = "a destroy" if action == "plan_destroy" else "an apply"
+    reason = _review_only_reason(outcome, action)
+    return f"**Review only:** openci-tf refuses {verb} of this folder, because {reason}." if reason else ""
+
+
+def _review_only_lines(outcomes: list[dict[str, Any]], action: str, *, whole_pipeline: bool = False) -> str:
+    """Say the same for several folders. Folders with the same reason share a line."""
+    verb = "a destroy" if action == "plan_destroy" else "an apply"
+    groups: dict[str, list[str]] = {}
+    for item in outcomes:
+        if reason := _review_only_reason(item, action):
+            groups.setdefault(reason, []).append(str(item.get("folder")))
+    if not groups:
+        return ""
+    what = f"openci-tf refuses {verb} of some folders."
+    if whole_pipeline:
+        what = f"openci-tf refuses {verb} of the whole pipeline while one of its folders does not allow it."
+    return "\n".join([f"**Review only:** {what}", "", *(f"- {_some_names(names)}: {reason}." for reason, names in groups.items())])
+
+
+def _review_unread_notice(outcomes: list[dict[str, Any]], action: str, *, whole_pipeline: bool = False) -> str:
+    """Say that the settings of these folders could not be read, so nobody takes the plan for an allowed change."""
+    names = [str(item.get("folder")) for item in outcomes if item.get("review_unread")]
+    if not names:
+        return ""
+    verb = "a destroy" if action == "plan_destroy" else "an apply"
+    what = "the whole pipeline" if whole_pipeline else _some_names(names)
+    return (
+        f"**Settings not read:** openci-tf could not read whether the settings allow {verb} of {what}, so this comment "
+        "names no command for it. That changes no setting, and a request still gets the normal checks."
+    )
+
+
+def _review_unread_step(action: str, again: str) -> str:
+    """Name the plan that reads the settings again. It never names the change that may be refused."""
+    verb = "a destroy" if action == "plan_destroy" else "an apply"
+    return f"**Next:** review the plan. To see whether {verb} is allowed, {again}."
+
+
 def _next_step(
     row: _ReportRow, outcome: dict[str, Any], *, plan_file: bool, pipeline: str | None, run_succeeded: bool
 ) -> str:
@@ -1192,8 +1145,12 @@ def _next_step(
         return ""
     if any(check.get("status") in {"deny", "error"} for check in outcome.get("checks") or []):
         return f"**Next:** resolve the failed plan checks, then {_ask_again(row.action, [folder], pipeline)}."
+    if outcome.get("review_only"):
+        return ""
     if row.action == "report":
         return f"**Next:** a report cannot be applied. To prepare an apply, {_ask('plan', [folder])}."
+    if outcome.get("review_unread"):
+        return _review_unread_step(row.action, _ask_again(row.action, [folder], pipeline))
     verb = "destroy" if row.action == "plan_destroy" else "apply"
     if _needs_whole_run(outcome, run_succeeded):
         return _whole_run_step(row.action, [folder])
@@ -1256,6 +1213,8 @@ def _report_folder_comment(
     details = run_details(_execution_lines(console_url=console_url), files)
     parts = [
         headline,
+        _review_only_folder(outcome, action) if row.changes_detected else "",
+        _review_unread_notice([outcome], action) if row.changes_detected else "",
         plan_check_section([outcome]),
         row.facts.native_totals() if not row.is_drift_check else "",
         removals,
@@ -1301,6 +1260,47 @@ def _summary_title(rows: list[_ReportRow], action: str) -> str:
     return f"## {_ACTION_NAMES[action]} of {_folder_count(len(rows))}: {words}"
 
 
+# The list of a run that skipped a folder says this until another run posts the result of the folder.
+_BUSY_WORDS = "skipped, another run holds this folder"
+_ANSWERED_WORDS = "skipped, another run posted its result"
+_BUSY_ENTRY = re.compile(rf"^- ⏭️ \[?(?P<name>`[^`]+`)(?:\]\([^)\n]*\))?: {_BUSY_WORDS}$", re.MULTILINE)
+_BUSY_ADVICE = "Skipped folders have no result and nothing is pending. After the other run ends, "
+_OPEN_ADVICE = (
+    "The other skipped folders have no result and nothing is pending. Each has its own comment that says how to run it again."
+)
+
+
+def answer_skipped_folders(body: str, folders: list[str]) -> str:
+    """Return a posted list once another run has posted the results of these folders.
+
+    The list still says that its run skipped them. The link to the deleted notice and the advice to run
+    them again go. No text gets longer, so the list still fits its comment.
+    """
+    visible, opening, details = body.partition(RUN_DETAILS_OPEN)
+    answered = {inline_code(folder) for folder in folders}
+
+    def entry(found: re.Match[str]) -> str:
+        return f"- ⏭️ {found['name']}: {_ANSWERED_WORDS}" if found["name"] in answered else found[0]
+
+    shown = _BUSY_ENTRY.sub(entry, visible)
+    if shown == visible:
+        return body
+    advice = _OPEN_ADVICE if _BUSY_ENTRY.search(shown) else None
+    parts = [
+        advice if part.startswith((_BUSY_ADVICE, _OPEN_ADVICE)) else part for part in shown.split("\n\n")
+    ]
+    return "\n\n".join(part for part in parts if part is not None) + opening + details
+
+
+def only_answered_skips(body: str) -> bool:
+    """Say whether a list holds nothing but folders whose results another run has posted."""
+    visible = body.partition(RUN_DETAILS_OPEN)[0]
+    entries = re.findall(r"^- .*$", visible, re.MULTILINE)
+    return bool(entries) and "[!" not in body and all(
+        entry.startswith("- ⏭️ ") and entry.endswith(f": {_ANSWERED_WORDS}") for entry in entries
+    )
+
+
 def _summary_next_step(
     rows: list[_ReportRow], outcomes: list[dict[str, Any]], action: str, *, pipeline: str | None, run_succeeded: bool
 ) -> str:
@@ -1308,18 +1308,28 @@ def _summary_next_step(
     lines = []
     if busy:
         retry = _ask_again(action, busy, pipeline)
-        lines.append(f"Skipped folders have no result and nothing is pending. After the other run ends, {retry}.")
+        lines.append(f"{_BUSY_ADVICE}{retry}.")
     if action == "drift" and any(row.changes_detected for row in rows):
         lines.append("This check changed nothing, and openci-tf does not repair drift.")
     blocked = {
         str(item.get("folder")) for item in outcomes
         if any(check.get("status") in {"deny", "error"} for check in item.get("checks") or [])
     }
-    ready = sorted(row.folder for row in rows if not row.failed and not row.not_run and row.changes_detected and row.folder not in blocked)
+    changed = [row.folder for row in rows if not row.failed and not row.not_run and row.changes_detected]
+    review_only = [item for item in outcomes if item.get("review_only") and item.get("folder") in changed]
+    unread = [item for item in outcomes if item.get("review_unread") and item.get("folder") in changed]
+    blocked |= {str(item["folder"]) for item in (*review_only, *unread)}
+    ready = sorted(folder for folder in changed if folder not in blocked)
     held = {str(item.get("folder")) for item in outcomes if _needs_whole_run(item, run_succeeded)}
     if action in {"plan", "plan_destroy"} and (waiting := [folder for folder in ready if folder in held]):
         lines.append(_whole_run_step(action, waiting))
         ready = [folder for folder in ready if folder not in held]
+    if review_only:
+        lines.append(_review_only_lines(review_only, action))
+    if unread:
+        lines.append(_review_unread_notice(unread, action))
+        if action != "report":
+            lines.append(_review_unread_step(action, _ask_again(action, [str(item["folder"]) for item in unread], pipeline)))
     confirm = "openci-tf then asks for a separate confirmation."
     if action == "plan" and ready:
         lines.append(f"**Next:** review each plan. To request an apply, {_ask('apply', ready)}. {confirm}")
@@ -1364,98 +1374,83 @@ def _report_summary(
     return "\n".join(lines)
 
 
-def status_comment_marker(run_id: str, *, now: int | None = None) -> str:
-    """Run-specific hidden marker for transient in-progress CI status comments."""
-    expire_epoch = str((now if now is not None else int(time.time())) + 3600)
-    return f"#openci-tf:::status_comment\t{run_id}\t{expire_epoch}"
-
-
 def status_comment_marker_prefix(run_id: str) -> str:
     """Prefix that uniquely identifies one run's transient status comment."""
     return f"#openci-tf:::status_comment\t{run_id}\t"
 
 
-def ensure_trailing_status_comment_marker(body: str, run_id: str) -> str:
-    """Keep this run's transient status marker as the final non-empty line."""
-    prefix = status_comment_marker_prefix(run_id)
-    marker: str | None = None
-    kept: list[str] = []
-    for line in body.splitlines():
-        stripped = line.strip()
-        if stripped.startswith(prefix):
-            marker = stripped
-            continue
-        kept.append(line)
-    if marker is None:
-        return body
-    while kept and not kept[-1].strip():
-        kept.pop()
-    kept.extend(["", marker])
-    return "\n".join(kept)
+def _progress_note(console_url: str | None, *, stoppable: bool) -> str:
+    """Say what comes next. Only a folder that still waits can be stopped before it starts."""
+    note = "openci-tf replaces this text with the result of the run."
+    if not stoppable:
+        return note
+    execution = f"[Step Functions execution]({console_url})" if console_url else "Step Functions execution"
+    return (
+        f"{note} To stop the run before a folder starts, stop the {execution} during the wait of that folder. "
+        "openci-tf cannot update this comment after that."
+    )
 
 
-def bound_status_progress_comment(
-    body: str, run_id: str, *, max_chars: int = _MAX_COMMENT_CHARS
-) -> str:
-    """Bound a mutation progress body while preserving the run status marker as a suffix."""
-    prefix = status_comment_marker_prefix(run_id)
-    if not body_has_status_comment_marker_prefix(body, prefix):
-        raise ValueError(
-            f"mutation progress body missing trailing status marker for run {run_id}"
-        )
-    marker: str | None = None
-    kept: list[str] = []
-    for line in body.splitlines():
-        stripped = line.strip()
-        if stripped.startswith(prefix):
-            if marker is not None:
-                raise ValueError(
-                    "mutation progress body must contain exactly one status marker "
-                    f"for run {run_id}"
-                )
-            marker = stripped
-            continue
-        kept.append(line)
-    if marker is None:
-        raise ValueError(
-            f"mutation progress body missing status marker for run {run_id}"
-        )
-    while kept and not kept[-1].strip():
-        kept.pop()
-    visible = "\n".join(kept)
-    return bound_comment(visible, max_chars=max_chars, suffix=f"\n\n{marker}")
+def _wait_words(seconds: int) -> str:
+    return f"starts after a wait of {seconds} second{'' if seconds == 1 else 's'}" if seconds else "starts next"
 
 
-def mutation_status_comment_in_progress(
+def mutation_confirmed_comment(*, action: str, waits: list[tuple[str, int]], console_url: str | None) -> str:
+    """Show an accepted confirmation. ``waits`` has each folder in run order, with its wait in seconds."""
+    only = inline_code(waits[0][0]) if len(waits) == 1 else _folder_count(len(waits))
+    lines = [f"## {PENDING_MARK} {_ACTION_NAMES[action]} confirmed: {only}", ""]
+    lines += [f"- {PENDING_MARK} {inline_code(folder)}: {_wait_words(seconds)}" for folder, seconds in waits]
+    if len(waits) > 1:
+        lines += ["", "The folders run one after the other. A failure stops the folders after it."]
+    return "\n".join([*lines, "", _progress_note(console_url, stoppable=any(seconds for _, seconds in waits))])
+
+
+def mutation_progress_comment(
     *,
     action: str,
     folder: str,
-    commit_hash: str,
-    grace_seconds: int,
-    console_url: str,
-    run_id: str,
-    codebuild_url: str | None = None,
+    account_id: str,
+    number: int,
+    count: int,
+    finished: list[dict[str, Any]],
+    console_url: str | None,
+    codebuild_url: str | None,
     codebuild_account_id: str | None = None,
-    now: int | None = None,
+    next_folder: str | None = None,
+    next_wait: int | None = None,
 ) -> str:
-    """In-progress comment for apply/destroy with grace period and execution links."""
-    verb = action.title()
-    lines = [
-        f"## {PENDING_MARK} {verb} in progress — {inline_code(folder)}",
-        "",
-        f"- commit: `{commit_hash[:7] if commit_hash else 'unknown'}`",
-        f"- grace period: {grace_seconds}s — stop the outer Step Functions execution during this wait to abort before CodeBuild starts",
-        f"- [Step Functions execution]({console_url})",
-    ]
-    if codebuild_url:
-        account_note = (
-            f" — hub account `{codebuild_account_id}`; switch the AWS console to this account first"
-            if codebuild_account_id
-            else ""
-        )
-        lines.append(f"- [CodeBuild job]({codebuild_url}){account_note}")
-    lines.extend(["- status: in_progress", "", status_comment_marker(run_id, now=now)])
-    return "\n".join(lines)
+    """Show the folder that was sent to CodeBuild, and what the folders before it recorded.
+
+    Nothing updates the comment while the next folder waits, and by then this folder has ended. So as long
+    as a folder follows, the text says what was sent and never what runs. ``next_wait`` is None when unknown.
+    """
+    waiting = count - number
+    name = inline_code(folder)
+    if waiting:
+        title = f"{_ACTION_NAMES[action]} in progress: {number} of {count} folders sent to CodeBuild"
+        state_words = "sent to CodeBuild. Its result appears here when the next folder starts or the run ends"
+    else:
+        title = f"{_running_label(action)} {name}" + (f" (folder {number} of {count})" if count > 1 else "")
+        state_words = "sent to CodeBuild, no result yet"
+    lines = [f"## {PENDING_MARK} {title}", ""]
+    for row in finished:
+        state = _row_state(row)
+        lines.append(f"- {_MUTATION_ICONS[state]} {inline_code(row.get('folder', 'unknown'))}: {_mutation_entry(row, state)}")
+    account = f" in account {inline_code(account_id)}" if account_id else ""
+    lines.append(f"- {PENDING_MARK} {name}{account}: {state_words}")
+    if waiting and next_folder and next_wait is not None:
+        after = f"{next_wait} second{'' if next_wait == 1 else 's'}" if next_wait else "directly"
+        lines.append(f"- {PENDING_MARK} {inline_code(next_folder)}: starts {after} after {name} succeeds")
+        waiting -= 1
+        if waiting:
+            lines.append(f"- {_folder_count(waiting)} to start after that")
+    elif waiting:
+        lines.append(f"- {_folder_count(waiting)} still to start")
+    lines += ["", _progress_note(console_url, stoppable=number < count and next_wait != 0)]
+    links = _execution_lines(
+        console_url=console_url, codebuild_url=codebuild_url, codebuild_account_id=codebuild_account_id
+    )
+    return "\n\n".join(["\n".join(lines), run_details(links)]).rstrip()
 
 
 def _result_block(outcome: dict[str, Any], state: str) -> list[str]:
@@ -1562,8 +1557,8 @@ def mutation_terminal_comment(
     elif state != "skipped":
         parts += _result_block(outcome, state)
     if state != "succeeded":
-        if cause := cause_lines(failure_details):
-            parts.append("  \n".join(cause))
+        if cause := cause_text(failure_details):
+            parts.append(cause)
         elif error:
             bounded_error = redact_and_bound_terminal_evidence(error)
             if not isinstance(bounded_error, str):
@@ -1625,7 +1620,7 @@ def _pinned_plan_block(text: str, *, full_plan: bool) -> str:
     if not view.text:
         return ""
     full = "The full plan is in the run files." if full_plan else ""
-    return _wrap_collapsed("Show the approved plan", _plan_fence(view, full_plan=full))
+    return _wrap_collapsed(_PLAN_TITLE, _plan_fence(view, full_plan=full))
 
 
 _NO_FOLDER_STARTED = frozenset(
@@ -1726,7 +1721,49 @@ def _stopped_links_block(links: dict[str, str]) -> str:
     return run_details(*shown)
 
 
-def _failed_folder_lines(folder: str, row: dict[str, Any] | None, action: str, *, submitted: bool) -> list[str]:
+_PLAN_TITLE = "Show the approved plan"
+_PLAN_LEFT_OUT = "The approved plan is left out to fit this comment. Open the run files to read it."
+
+
+def mutation_result_comment(overview: str, folders: list[tuple[dict[str, Any], str]], *, max_chars: int) -> str:
+    """Join the folder results of one run. The list of all results comes first and is never cut.
+
+    ``folders`` has each outcome with its own result text. Failures come before successes. When the room
+    ends, a folder first loses its plan text and then its section, and the comment says so.
+    """
+    order = {state: rank for rank, (state, *_) in enumerate(_MUTATION_GROUPS)}
+    parts, links, left_out = [overview], {}, 0
+    texts = []
+    for outcome, body in sorted(folders, key=lambda item: order[mutation_state(item[0])]):
+        visible, details = split_run_details(body)
+        folder = str(outcome.get("folder") or "unknown")
+        if details:
+            links[folder] = f"**Folder {inline_code(folder)}**\n\n{details}"
+        texts.append((outcome, folder, visible))
+    linked = _stopped_links_block(links)
+    room = max_chars - len(overview) - len(linked) - 200
+    for outcome, folder, visible in texts:
+        plain = visible.split(f"<details>\n<summary>{_PLAN_TITLE}</summary>", 1)[0].rstrip()
+        for text in dict.fromkeys((visible, f"{plain}\n\n{_PLAN_LEFT_OUT}")):
+            section = (
+                _wrap_collapsed(f"{_MUTATION_ICONS['succeeded']} {inline_code(folder)}", text)
+                if mutation_state(outcome) == "succeeded"
+                else text
+            )
+            if len(section) + 2 <= room:
+                parts.append(section)
+                room -= len(section) + 2
+                break
+        else:
+            left_out += 1
+    if left_out:
+        parts.append(f"The details of {_folder_count(left_out)} are left out to fit this comment. The list above has every result.")
+    return "\n\n".join(part for part in [*parts, linked] if part)
+
+
+def _failed_folder_lines(
+    folder: str, row: dict[str, Any] | None, action: str, *, submitted: bool, max_errors: int
+) -> list[str]:
     """Show one folder of a stopped mutation from its recorded row."""
     name = inline_code(folder)
     if row is None and submitted:
@@ -1740,9 +1777,8 @@ def _failed_folder_lines(folder: str, row: dict[str, Any] | None, action: str, *
         return [f"### ✅ {name}", f"{_ACTION_NAMES[action]} succeeded: {totals}."]
     title = {"failed": "❌", "unknown": "❔", "skipped": "⏭️"}[state]
     lines = [f"### {title} {name}", *_result_block(row, state)]
-    cause = cause_lines(row.get("failure_details"))
-    if cause:
-        lines.append("  \n".join(cause))
+    if cause := cause_text(row.get("failure_details"), limit=max_errors):
+        lines.append(cause)
     elif outcome.get("error"):
         lines.append(_error_block("**Error**", _format_error(outcome)))
     return lines
@@ -1800,13 +1836,17 @@ def pipeline_failure_comment(
         if rows is None:
             parts.append("The recorded results could not be read, so what changed is unknown.")
         shown = shown_stopped_folders(names, rows) if rows is not None else []
+        failed = sum(bool(by_folder.get(folder, {}).get("failure_details")) for folder in shown)
+        max_errors = MAX_TERMINAL_EVIDENCE_ITEMS if failed == 1 else _MAX_ERRORS_OF_SEVERAL_FOLDERS
         for folder in shown:
-            parts += _failed_folder_lines(folder, by_folder.get(folder), action, submitted=folder in submitted)
+            parts += _failed_folder_lines(
+                folder, by_folder.get(folder), action, submitted=folder in submitted, max_errors=max_errors
+            )
         if len(names) > len(shown) and rows is not None:
             parts.append(f"{_folder_count(len(names) - len(shown))} more not shown. Check the run.")
-    # A result that could not be posted may already be in the pipeline comment.
+    # A result that could not be posted may already be stored with the results of the pipeline.
     if mutation and started and pipeline and failed_step != "RenderPR":
-        parts.append("This run is not counted in the pipeline comment, if there is one. That comment lists confirmed results only.")
+        parts.append("This run is not counted in the results of other steps. Their comments list confirmed results only.")
     if mutation:
         unresolved = [folder for folder in names if by_folder.get(folder, {}).get("status") != "succeeded"]
         if not started:
@@ -1834,6 +1874,8 @@ def pipeline_failure_comment(
 
 
 _MAX_FAILED_FOLDERS = 10
+# Ten failed folders share one comment, so each shows fewer errors than a folder alone.
+_MAX_ERRORS_OF_SEVERAL_FOLDERS = 3
 
 
 def _format_error(outcome: dict[str, Any]) -> str:
@@ -1878,7 +1920,7 @@ def pending_summary(
     lines = [f"{title}{_pending_run(run_id)}", ""]
     lines += [f"- {PENDING_MARK} {inline_code(item.get('folder', 'unknown'))}" for item in folders]
     lines += [
-        f"- ⏭️ {inline_code(item.get('folder', 'unknown'))}: skipped, another run holds this folder"
+        f"- ⏭️ {inline_code(item.get('folder', 'unknown'))}: {_BUSY_WORDS}"
         for item in skipped or []
     ]
     return "\n".join(lines)
@@ -1909,6 +1951,42 @@ def plan_check_section(outcomes: list[dict[str, Any]], *, max_chars: int = _MAX_
     return f"### Saved plan checks\n\n<pre>{body}</pre>"
 
 
+def busy_folder_comment(
+    busy: dict[str, Any], *, action: str, folders: list[str], pipeline: str | None,
+    pipeline_step: int | None = None, console_url: str | None,
+) -> str:
+    """Say that a run stopped before its first folder because another run holds one of them.
+
+    ``busy`` is the record of the run. It names the folder, and the other run only as far as it was readable.
+    """
+    folder = str(busy["folder"])
+    number, other = busy.get("pr_number"), _ACTION_NAMES.get(str(busy.get("action")), "")
+    holder = f"another run ({other.lower()})" if other else "another run"
+    if type(number) is int:
+        holder += f" from PR #{number}"
+    target = f"pipeline {inline_code(pipeline)}" if pipeline else ", ".join(map(inline_code, folders[:_MAX_UNNAMED_FOLDERS]))
+    if pipeline and pipeline_step:
+        target += f" step {pipeline_step}"
+    parts = [
+        f"## {_ACTION_NAMES[action]} not started ⏭️: {target or inline_code(folder)}",
+        f"{inline_code(folder)} is in use by {holder}. openci-tf did not start any folder, so this run changed nothing. "
+        "This is not an error in your configuration.",
+    ]
+    if action in {"apply", "destroy"}:
+        plan = _ask_pipeline_plan(action, pipeline) if pipeline else _ask_again(action, folders or [folder])
+        again = _ask_pipeline_step(action, pipeline, pipeline_step) if pipeline else _ask(action, folders or [folder])
+        parts.append(
+            f"**Next:** wait until that run ends. It can change what your plan is based on, so {plan}. Review the new "
+            f"plan, then {again} and confirm again. The confirmation that you gave is used up."
+        )
+    else:
+        again = _ask_pipeline_plan("destroy" if action == "plan_destroy" else "apply", pipeline) if pipeline else _ask_again(action, folders)
+        parts.append(f"**Next:** wait until that run ends, then {again}.")
+    run = f"- Run that holds the folder: {inline_code(busy['run_id'])}" if busy.get("run_id") else ""
+    parts.append(run_details(run, _execution_lines(console_url=console_url)))
+    return "\n\n".join(part for part in parts if part)
+
+
 def _folder_failure(
     folder: str, outcome: dict[str, Any], *, action: str, files: str, console_url: str | None, pipeline: str | None
 ) -> str:
@@ -1926,8 +2004,8 @@ def _folder_failure(
     error = _format_error(outcome)[:_MAX_CONFIGURATION_ERROR_CHARS]
     if outcome.get("credential_expired"):
         cause = "The credentials expired while the folder ran."
-    elif lines := cause_lines(details):
-        cause = "  \n".join(lines)
+    elif recorded := cause_text(details):
+        cause = recorded
     else:
         cause = _error_block("**Error**", error)
     parts = [title, plan_check_section([outcome]), cause, fact, step]
@@ -1959,6 +2037,10 @@ def folder_comment(
     """Render one folder. ``run_succeeded`` says that every folder of its run succeeded."""
     if not is_config_failure({**outcome, "folder": folder}):
         _require_account_id(outcome, folder)
+    elif outcome.get("busy"):
+        return busy_folder_comment(
+            outcome["busy"], action=action, folders=[str(outcome["busy"]["folder"])], pipeline=pipeline, console_url=console_url
+        )
     status = outcome.get("status")
     if status == "in_progress":
         reply = inline_code(outcome.get("reply", "Run already in progress."))
@@ -2183,7 +2265,17 @@ def pipeline_plan_preview_comment(
     lines.append(_pipeline_plan_preview_note(action))
     ready = rows and all(not row.failed and not row.not_run and not row.result_unknown for row in rows.values())
     denied = any(check.get("status") in {"deny", "error"} for item in ordered for check in item.get("checks") or [])
-    if pipeline and ready and not denied and any(row.changes_detected for row in rows.values()):
+    changed = any(row.changes_detected for row in rows.values())
+    # The gate of a pipeline reads the settings of every folder, so one refusal stops it.
+    review_only = _review_only_lines(ordered, action, whole_pipeline=True) if changed else ""
+    unread = _review_unread_notice(ordered, action, whole_pipeline=True) if changed else ""
+    for notice in (review_only, unread):
+        if notice:
+            overview = f"{notice}\n\n{overview}"
+    if unread and pipeline and ready and not denied:
+        again = _ask_pipeline_plan("destroy" if action == "plan_destroy" else "apply", pipeline)
+        lines += ["", _review_unread_step(action, again)]
+    elif not review_only and pipeline and ready and not denied and changed:
         written = reversed(steps or []) if action == "plan_destroy" else steps or []
         in_order = [folder for folders in written for folder in folders]
         if action == "plan_destroy":

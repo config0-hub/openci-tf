@@ -14,7 +14,7 @@ import pytest
 
 from src.domain.engine import plan_details
 from src.domain.formatters import artifacts, outcome_text
-from src.domain.formatters.intent import intent_plan_summary
+from src.domain.formatters.intent import folder_review
 from src.domain.intent.models import FolderPlanPin
 from src.domain.run.limits import MAX_FOLDERS_PER_REQUEST
 
@@ -22,7 +22,7 @@ _PIN = FolderPlanPin(
     folder="infra/a", source_run_id="1787000000000.abc12345", plan_sha256="b" * 64,
     plan_artifact_name="plan.tfplan", account_id="123456789012", tf_runtime="tofu:1.8.8", account_binding={},
 )
-_VAGUE = "This plan deletes resources. The destroy count includes any replacements."
+_VAGUE = "3 to destroy, replacements included"
 
 
 def _plan(deleted: int, replaced: int, *, totals: str = "", extra: str = "", lines: int = 1, tag: str = "x") -> str:
@@ -60,26 +60,32 @@ def _outcome(folder: str, **fields: Any) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    ("plan", "warning"),
+    ("plan", "words", "names"),
     [
-        (_plan(2, 0), "This plan deletes 2 resources."),
-        (_plan(1, 3), "This plan deletes 1 resource and replaces 3 resources. A replacement counts as one add and one destroy."),
+        (_plan(2, 0), "2 to delete", ["To delete: `test_thing.n[0]`, `test_thing.n[1]`"]),
+        (_plan(1, 2), "1 to delete, 2 to replace",
+         ["To delete: `test_thing.n[0]`", "To replace: `test_thing.n[1]`, `test_thing.n[2]`"]),
         # The details of this plan pass their size limit. Its headings still say exactly what it does.
-        (_plan(200, 100, lines=12, tag="v" * 60), "This plan deletes 200 resources and replaces 100 resources. "
-                                                   "A replacement counts as one add and one destroy."),
-        (_plan(2, 0, totals="0 to add, 0 to change, 3 to destroy"), _VAGUE),
-        (_plan(3, 0, totals="0 to add, 0 to change, 2 to destroy"), _VAGUE),
-        (_plan(2, 0, extra="  # test_thing.other will be rearranged\n\n"), _VAGUE),
-        ("Plan: 0 to add, 0 to change, 2 to destroy.\n", _VAGUE),
+        (_plan(200, 100, lines=12, tag="v" * 60), "200 to delete, 100 to replace", ["190 more", "90 more"]),
+        (_plan(2, 0, totals="0 to add, 0 to change, 3 to destroy"), _VAGUE, []),
+        (_plan(3, 0, totals="0 to add, 0 to change, 2 to destroy"), _VAGUE.replace("3", "2"), []),
+        (_plan(2, 0, totals="0 to add, 0 to change, 3 to destroy", extra="  # test_thing.other will be rearranged\n\n"),
+         _VAGUE, []),
+        ("Plan: 0 to add, 0 to change, 3 to destroy.\n", _VAGUE, []),
     ],
     ids=["deletes", "both", "large", "heading-missing", "heading-extra", "heading-unknown", "no-headings"],
 )
-def test_the_prompt_counts_removals_without_masking_the_plan(masked: list[str], plan: str, warning: str) -> None:
-    summary = intent_plan_summary(_PIN, "s3://sample/state", plan)
+def test_the_prompt_counts_and_names_removals_without_masking_the_plan(
+    masked: list[str], plan: str, words: str, names: list[str]
+) -> None:
+    review = folder_review(_PIN, "s3://sample/state", plan)
 
-    assert summary.endswith(f"  - **Warning** — {warning}")
+    assert review.words == words and len(review.names) == len(names)
+    assert all(name in line for name, line in zip(names, review.names))
+    # An unproven list is never shown as if it were complete.
+    assert ("does not name every deletion" in review.warning) is (not names)
     assert masked == []
-    assert "test_thing" not in summary and "sample-hidden-value" not in summary
+    assert "sample-hidden-value" not in "\n".join(review.lines())
 
 
 def test_the_folder_comments_and_their_list_mask_each_plan_once(masked: list[str]) -> None:

@@ -24,11 +24,58 @@ After confirmation, the mutation outer Step Functions waits `grace_seconds` (Ste
 
 CodeBuild runs `tofu show` against the exact pinned plan artifact downloaded from the source plan run, then `tofu apply` with `-no-color` on that file. A failed show stops the mutation.
 
-## Submission acknowledgement and progress comments
+## Submission acknowledgement and the comment of a run
 
 Engine acceptance is authoritative. The inner folder service writes create-only run-registry acceptance fields containing the trigger/execution identity before attempting the CodeBuild progress comment. Later notification updates are conditionally bound to that accepted identity and cannot change its `status`. The returned envelope keeps `submission_status: accepted`; a GitHub/API failure is recorded separately as `notification_status: failed`, `notification_failed: true`, and a compact redacted `notification_error`. Notification failure never turns accepted mutation work into a preparation failure.
 
-Apply and destroy progress comments are transient. They include Step Functions and CodeBuild links while the mutation runs. The hidden `#openci-tf:::status_comment` marker for a run must remain the final non-empty line after any command context or run details so terminal render can delete the comment. Terminal apply/destroy success or failure requires that transient progress comment to be gone; a structurally invalid marker placement is not deleted silently.
+Each apply or destroy run has one pull request comment. The confirmation prompt becomes the
+progress of the run and then its result:
+
+| Step | What the comment shows |
+| --- | --- |
+| Requested | What will change, and the command that confirms it |
+| Confirmed | Each folder and its wait before it starts |
+| Running | The folder that was sent to CodeBuild with its job, the folders before it with their results, and the next folder with its wait |
+| Ended | The result, or why the run stopped |
+
+- The last line of the comment is hidden and names the run:
+  `<!-- openci-tf:mutation-run run:<run-id> state:progress -->` or `state:result`. openci-tf finds
+  the comment by it. Progress never replaces a result, also when a step is repeated.
+- If someone deletes the comment, or GitHub refuses an edit of it, openci-tf posts a new one. The rest of
+  the run, its result and a later warning go to that new comment. The old one keeps its last text if it is
+  still there, so it can still show progress after the run ended.
+- Nothing updates the comment while the next folder waits. The folder before it can have ended by
+  then. So the comment says "sent to CodeBuild" and not that the folder still runs. Its result appears
+  when the next folder starts or the run ends.
+- While a later folder still has to wait, the comment says how to stop the run in that wait. Stop the
+  Step Functions execution. That does not undo or stop a folder that was already sent to CodeBuild.
+- Every run has its own comment, so the results of earlier runs stay. Each step of a pipeline is
+  its own run.
+- If someone stops the Step Functions execution, or it reaches its time limit, openci-tf cannot
+  update the comment. The comment then keeps its last progress. Check the execution for the end of
+  the run.
+
+### Read the outcome from automation
+
+Older releases posted a new comment for each step of a run. Now one comment changes in place, and its
+title changes with it. `## tf apply intent created` is now `## Confirm this apply: ...`, and for a
+destroy `## Confirm this destroy: ...`. A script that searches for the old title, or that only reads
+new comments, misses the progress and the result. Titles and sentences can change again. Use these
+instead:
+
+- **Confirm:** read the [JSON block](PIPELINES.md#machine-readable-intent-block). Its fields are
+  unchanged, and prompts of older releases have the same block. It is there only until the run starts
+  or is refused.
+- **Progress and end:** read the prompt comment again by its id, or handle the `edited` event of
+  `issue_comment`. The hidden last line says `state:progress` or `state:result`. `state:result` means
+  that the run ended or stopped. It does not mean that the run succeeded. Accept the line only from
+  the account that posts the comments of openci-tf. The comment can be gone, or stay at
+  `state:progress` because GitHub refused an edit. So look at all comments with the same `run:<run-id>`.
+  Use the one with `state:result`, or the newest one if none has it.
+- **Success or failure:** read `status` from the [apply and destroy history](API.md#apply-and-destroy-history),
+  with the run id of the hidden line. That is the run with `phase: confirmation`. The run that only asked
+  for the confirmation has its own id, and its `succeeded` does not mean that anything was applied. The
+  caller needs the `mutation_history` read class.
 
 ## Commands
 
@@ -76,7 +123,7 @@ Set `enable_apply` when registering an account (`just register-account ... --ena
 ## Review the intent before confirming
 
 Check the full pinned commit, source execution, folder, AWS account ID and
-state target in the intent comment. The state target is the S3 location
+state target in the intent comment. They are under **Pinned plans and state**. The state target is the S3 location
 selected by folder config or the deployment default. Check the repository's
 backend against it. A pipeline prompt covers just the current checkpoint.
 
@@ -90,13 +137,20 @@ from the visible part alone, because two long keys can start the same. The hash 
 long targets apart. It is taken after the prompt cleans the text for Markdown, for example
 repeated spaces, backticks and `|`, so a hash of the path as you wrote it can differ.
 
-A prompt for many folders can pass the GitHub comment limit. It is then shortened in
-two steps, and a notice above the folder list says so:
+The prompt gives the time when the confirmation ends, to the second and in UTC. It is the same moment as
+`expires_at` in the JSON block.
 
-1. The repeated advice about deletions, replacements and unknown counts is given once,
-   in the notice.
-2. If that is not enough, the titles of earlier pull requests are left out. Open their
-   links to read them.
+The prompt names up to 10 deleted and 10 replaced resources of each folder when the plan text
+names every one of them. A longer list says how many more there are. If the plan text is
+incomplete, the prompt says so and names none.
+
+A prompt for many folders can pass the GitHub comment limit. It is then shortened in
+steps, and a notice above the folder list says what is missing:
+
+1. The names of the resources are left out.
+2. The pinned plan and the state target move next to each folder.
+3. The titles of earlier pull requests are left out. Open their links to read them.
+4. The advice about deletions, replacements and unknown counts is given once, in the notice.
 
 Every folder keeps its source execution, account, state target, change counts and
 warning. The links to earlier pull requests, the confirm command and the JSON block
@@ -104,8 +158,9 @@ always stay.
 
 **An ordinary apply can delete or replace resources even when `destroy.allow`
 is false.** The prompt shows counts from the pinned execution's checksum-verified
-plan output. The destroy count includes the delete part of replacements. A plan with imports
-also shows the number to import.
+plan output. Deletions and replacements are counted apart when the plan text lists every change.
+Otherwise the prompt gives the printed total, "replacements included". A plan with imports also
+shows the number to import.
 Missing, unreadable or unrecognized output gives an unknown-count warning.
 Review the source plan for the exact resources. The warning does not change
 which operations the saved plan performs.
@@ -194,8 +249,8 @@ stop the outer execution to cancel before the folder starts.
 
 ## Terminal mutation comment structure
 
-An apply or destroy ends in one comment that starts with the result. This is a confirmed
-apply of one folder that failed:
+The comment of an apply or destroy ends as its result. This is a confirmed apply of one folder
+that failed:
 
 ```markdown
 ## Apply failed ❌: `infra/vpc`
@@ -263,32 +318,48 @@ same name.
 | `not run ⏭️` | The folder was skipped. |
 
 A failed or unconfirmed resource can be partly changed, so the comment never says
-that it was not applied. The error is redacted, and the file, line, and resource
-appear only when Terraform or OpenTofu printed them. Recovery always starts from a
-new plan, because the old plan no longer matches the state.
+that it was not applied. Recovery always starts from a new plan, because the old plan no longer
+matches the state.
+
+If the tool printed several errors, the comment counts them and shows each one with its file,
+line, and resource, as far as the tool printed them. It shows up to 16 errors of a folder. If a run
+stopped early and several folders failed, it shows 3 of each. It says how many are left out. Errors are redacted
+before they are cut. Lines of your code are never shown, because they can hold a value.
 
 Logins appear without `@`. They are left out when they were not recorded, and the
 pull request author is never used in their place.
 
-If a run stops before it posts its normal result, one failure comment takes its
-place. It shows each selected folder from its recorded row. A folder without a row
+If a run stops before its normal result, its comment says so instead. It shows each selected folder from its recorded row. A folder without a row
 reads "No result was recorded". If that folder was sent to CodeBuild, the comment says that it
 may still be running and links the build. A long list shows failed and unconfirmed folders first. The comment says that nothing changed only when the
 run stopped before it started a folder.
 
-Each stopped apply or destroy keeps its own failure comment. A later failure, of a
-read-only run or of another apply or destroy, does not replace it. If the same run posts
-its failure again, it replaces only its own comment. A failed read-only run replaces the
-failure comment of the previous failed read-only run.
+Each stopped apply or destroy keeps its own comment. A later failure, of a read-only run or of
+another apply or destroy, does not replace it. A failed read-only run replaces the failure
+comment of the previous failed read-only run.
 
-A pipeline step can stop before it starts, for example because another run holds its
-folder. Then the comment reads `Apply not started ❌` and gives the recorded reason. The
-pipeline comment and its stored step results do not change.
+### When another run holds the folder
+
+A confirmed apply or destroy does not wait for a folder that is in use. It stops before its first
+folder and changes nothing:
+
+```markdown
+## Apply not started ⏭️: `infra/vpc`
+
+`infra/vpc` is in use by another run (destroy) from PR #12. openci-tf did not start any folder, ...
+
+**Next:** wait until that run ends. It can change what your plan is based on, so comment `tf plan infra/vpc`. ...
+```
+
+The confirmation is used up, so the next apply needs a new plan and a new confirmation. The
+comment names the other run and its pull request only when they are recorded. A pipeline step
+works the same way, and the stored results of other steps do not change. A step that stops before
+it starts for another reason reads `Apply not started ❌` or `Apply failed ❌` and gives that reason.
 
 After a success outside a pipeline, the title also names the account. **Show the approved
 plan** holds the pinned plan. It is what was approved, not proof of what was applied. **Run
 details and files** holds the Step Functions link, the CodeBuild link if it was recorded, the
-files, the run IDs, and the comment IDs. Confirmation tokens stay redacted in every comment.
+files, the run IDs, and links to the request and confirmation comments. Confirmation tokens stay redacted in every comment.
 The files include `plan-show.out`, the full text of the approved plan. If the run has no
 copy of its own, the details link the plan text of the source run. The manifest, the plan text
 and the log are linked only when they can be verified, as in the list above.
@@ -298,16 +369,14 @@ that is missing, changed, or expired is named as not shown or not available. The
 a failed plan, drift check, or report still links the files that its manifest does not list,
 so its logs stay within reach.
 
-Multi-folder pipeline apply and destroy update one stable managed PR comment after
-each checkpoint that reaches its normal result. It lists each recorded checkpoint with its result and printed totals, and
-keeps each approved plan one click away. A long plan is cut, and the comment says what is
+The result of a pipeline step lists each recorded checkpoint with its result and printed totals,
+also the earlier ones, and keeps each approved plan one click away. A long plan is cut, and the comment says what is
 not shown. Each update hides the secrets that openci-tf recognizes now in the plans of earlier
 steps too. When another checkpoint remains, it asks for
 a full `tf plan pipeline <name>` or `tf plan --destroy pipeline <name>` before the
-next numbered step. A run that stopped early has its own failure comment and is not
-counted in the pipeline comment. So an earlier confirmed success stays listed after a
-repeat of that step stops. Check for a newer failure comment before you continue. A
-destroy preview leaves the pipeline destroy comment in place. The long IMPORTANT/CAUTION fresh-plan explanation appears only
+next numbered step. A run that stopped early is not counted in that list. So an earlier
+confirmed success stays listed after a repeat of that step stops. Check for a newer
+comment of a stopped run before you continue. The long IMPORTANT/CAUTION fresh-plan explanation appears only
 while the current checkpoint is waiting for confirmation.
 
 ## PR comment lifecycle
@@ -316,27 +385,26 @@ while the current checkpoint is waiting for confirmation.
    (see [docs/GITHUB_WEBHOOK.md](GITHUB_WEBHOOK.md)). The request comment is
    not deleted yet.
 2. Intent creation posts the intent comment with `tf <action> confirm <token>`.
-   It warns about deletions and replacements separately, without resource names.
+   It opens with the folders, accounts, counts, and the names of deleted and replaced resources.
    The comment also carries a fenced JSON block with `intent_id`,
    `confirm_token`, `expires_at`, `pipeline`, and `step` so automation can read
    the token as a field (see the machine-readable intent block in
    [docs/PIPELINES.md](PIPELINES.md)). Its command context links to the
-   still-live request comment and says cleanup is deferred to the terminal
-   comment.
+   still-live request comment.
 3. `tf apply confirm <token>` is recorded as `accepted` with the token redacted.
    `confirm_handler` consumes the token but deletes nothing on success.
-4. The terminal apply/destroy comment is posted with the requested command under
-   the result. Only then does the render handler delete the request, intent, and
-   confirmation comments by id and sweep bot-authored comments that still
-   contain the spent token.
-5. If confirmation fails for the current intent, the failure comment is posted
-   first and the same three comments are deleted afterwards. A token copied from
+   The prompt then becomes the progress of the run, and its JSON block is gone.
+4. The result replaces the progress in the same comment, with the requested command under
+   it. Only then does the render handler delete the request and confirmation comments by id
+   and sweep other bot-authored comments that still contain the spent token.
+5. If confirmation fails for the current intent, the prompt itself turns into the refusal,
+   and the request and confirmation comments are deleted afterwards. A prompt that a run
+   already uses is never changed by a second confirmation. A token copied from
    another PR or submitted for the wrong action deletes only the failed
    confirmation comment.
 
-Early mutation failures (before or during confirmation) render a failure comment
-through `RenderPipelineFailure`. That step posts the failure comment first and then
-deletes the pending comments of its own run, for read-only runs too. Pending comments and
+Early mutation failures (before or during confirmation) go through `RenderPipelineFailure`.
+That step shows the failure first and then deletes the pending comments of its own run, for read-only runs too. Pending comments and
 apply or destroy failures of other runs stay, and so do the comments of people. The mutation start input initializes
 `requested_comment_id`, `requested_comment_body`, `intent_comment_id`, and
 `consumed_confirm_token` to null so that route always has its inputs.

@@ -98,6 +98,8 @@ The pull request author is never used instead.
 A run that stopped before any folder started can include
 `failure: {"stage": "resolve", "summary": "..."}` with the redacted reason.
 For an AWS, GitHub, Git or YAML error the reason is a fixed sentence, never the original message.
+For an apply or destroy the console then shows "Not started" and says that the run changed nothing. Without
+that stage, or with a folder row, it does not claim so.
 
 `GET /runs` accepts an optional `trigger_id`, optional case-insensitive `repo`
 substring filter, `limit`, and `cursor`. When `trigger_id` is omitted, the API
@@ -106,6 +108,11 @@ filtering also happens server-side from that policy. Results are globally ordere
 newest-first by the immutable registry creation key; `cursor` is one stable
 boundary across that merged result space. Page size defaults to 25 and is clamped
 to 1–100. Invalid cursors are rejected before DynamoDB I/O.
+
+Callers with the `mutation_history` read class also receive
+[apply and destroy runs](#apply-and-destroy-history), and the answer then includes
+`"mutation_history": true`. Without that field the list leaves those runs out. It
+does not mean that there were none.
 
 A page can be short or empty when a trigger reaches its evaluation budget.
 Follow the returned cursor until it is absent.
@@ -319,7 +326,7 @@ A failed folder row can include where the tool reported the error:
 `error_count`, the number of errors the tool printed, are always present. Callers
 with the `text` artifact class also always receive `summary`. Other callers do not
 receive `summary`, `detail` or `address`, because an error title can name resources
-too. They keep `file` and `line`. When the whole field is absent, use `outcome.error`.
+too. They receive only `stage`, `error_count`, `file` and `line`. When the whole field is absent, use `outcome.error`.
 
 `outcome.error` and the `failure_reason` of a manifest can repeat a line that the
 tool printed. Callers without the `text` artifact class receive them only when
@@ -331,11 +338,64 @@ The API checks a stored manifest against its digest first, and then hides secret
 and withheld text in `failure_reason`. `manifest_sha256` identifies the stored
 manifest. Do not expect the digest of a changed answer to match it.
 
-Rows of apply and destroy runs, which the API does not serve, store `apply_result`
-for the pull request comment. It is read from the output of the apply itself, never
-from the plan. It holds the printed `totals`, the number of `completed` operations,
-and each operation as `completed`, `failed`, or `uncertain`. An uncertain operation
+## Apply and destroy history
+
+Callers with the `mutation_history` read class can read recorded apply and destroy
+runs through `GET /runs`, `GET /runs/{run_id}` and `GET /runs/{run_id}/folders`.
+Other callers receive 403 for such a run. The class is read-only. Nobody can request,
+confirm or start an apply or destroy through this API. `POST /runs` still refuses
+both actions, and the manifest, artifact and plan routes still refuse these runs to
+every caller. Destroy previews stay closed on every route.
+
+One apply on a pull request is two runs with the same `action`. `phase` tells them
+apart:
+
+- `request` is the run of the `tf apply` or `tf destroy` command that asks for a
+  confirmation. It changes no infrastructure. `succeeded` means that the request was
+  handled, not that anything was applied.
+- `confirmation` is the run that a posted confirmation started. It can still stop
+  before any folder starts. Only a folder row shows that a folder was reached.
+- When `phase` is absent, the record does not show which of the two it is.
+
+```json
+{
+  "run_id": "run-456",
+  "action": "destroy",
+  "phase": "confirmation",
+  "status": "failed",
+  "requested_by": "octocat",
+  "confirmed_by": "hubot",
+  "notification_target": {"type": "github_pr", "pr_number": 12}
+}
+```
+
+These answers hold a fixed list of fields. They leave out storage locations, execution
+identifiers and comment identifiers. Confirmation tokens are never part of them.
+
+A folder row can include `apply_result`. It is read from the output of the apply
+itself, never from the plan:
+
+```json
+{
+  "apply_result": {
+    "totals": {"add": 0, "change": 0, "destroy": 2},
+    "completed": {"create": 0, "update": 0, "delete": 2},
+    "operations": [
+      {"address": "aws_instance.web", "action": "delete", "status": "completed"}
+    ],
+    "operations_truncated": true
+  }
+}
+```
+
+`totals` are the printed totals, and `completed` counts the finished operations.
+Each operation is `completed`, `failed`, or `uncertain`. An uncertain operation
 started and has no printed result, so it may have changed the resource.
+`operations_truncated` is present only on a cut list. Callers without the `text`
+artifact class receive the totals and counts, but no `operations`.
+
+An absent `apply_result`, `totals`, `completed` or `operations` means that the value
+is unknown or withheld. It never means zero.
 
 ## Unmerged apply warning
 
@@ -448,8 +508,15 @@ folder must not be rendered as `apply: false` or `destroy: false`.
 
 `api_caller_policy_json` remains keyed by canonical IAM role ARN. Existing run
 permissions use `trigger_ids`, `actions`, `artifact_classes`, and
-`binary_plan`. The optional `read_classes` list defaults to no admin access;
-add `"admin"` to grant all four installation-wide, read-only reference routes.
+`binary_plan`. The optional `read_classes` list is empty by default:
+
+- `"admin"` grants all four installation-wide, read-only reference routes.
+- `"mutation_history"` grants the recorded [apply and destroy
+  history](#apply-and-destroy-history) of the repositories in `trigger_ids`. Do not
+  add `apply` or `destroy` to `actions`. The API refuses such a policy.
+
+Deploy a version that knows `mutation_history` before you add it. An older version
+rejects the whole policy.
 The API rejects unknown read classes and checks this policy before reading a
 table or runtime gate.
 

@@ -134,6 +134,50 @@ export const mockRuns = [
     expire_ttl: now + 87 * DAY,
   },
   {
+    run_id: "run-apply",
+    trigger_id: "payments-prod",
+    repo_name: "acme/payments-infra",
+    commit_hash: sha,
+    action: "apply",
+    status: "succeeded",
+    phase: "confirmation",
+    requested_by: "sample-requester",
+    confirmed_by: "sample-confirmer",
+    notification_target: { type: "github_pr", pr_number: 482 },
+    created_at: now - 16_000,
+    updated_at: now - 15_700,
+    expire_ttl: now + 87 * DAY,
+  },
+  {
+    run_id: "run-apply-request",
+    trigger_id: "payments-prod",
+    repo_name: "acme/payments-infra",
+    commit_hash: sha,
+    action: "apply",
+    status: "succeeded",
+    phase: "request",
+    requested_by: "sample-requester",
+    notification_target: { type: "github_pr", pr_number: 482 },
+    created_at: now - 16_400,
+    updated_at: now - 16_380,
+    expire_ttl: now + 87 * DAY,
+  },
+  {
+    run_id: "run-destroy",
+    trigger_id: "payments-prod",
+    repo_name: "acme/payments-infra",
+    commit_hash: sha,
+    action: "destroy",
+    status: "failed",
+    phase: "confirmation",
+    requested_by: "sample-requester",
+    confirmed_by: "sample-confirmer",
+    notification_target: { type: "github_pr", pr_number: 482 },
+    created_at: now - 20_000,
+    updated_at: now - 19_500,
+    expire_ttl: now + 87 * DAY,
+  },
+  {
     run_id: "run-drift",
     trigger_id: "payments-prod",
     repo_name: "acme/edge-routing",
@@ -203,6 +247,11 @@ interface MockFolder {
   resource_changes?: Array<{ address: string; action: string }>;
   resource_changes_truncated?: boolean;
   failure_details?: { stage: string; summary?: string; detail?: string; file?: string; line?: number; error_count?: number };
+  apply_result?: {
+    totals?: { add: number; change: number; destroy: number };
+    completed?: { create: number; update: number; delete: number };
+    operations?: Array<{ address: string; action: string; status: string }>;
+  };
   unmerged_apply?: {
     pr_number: number;
     applied_at: number;
@@ -332,6 +381,34 @@ export const mockFolders: Record<string, ReturnType<typeof folder>[]> = {
   "run-failed": [
     folder("run-failed", "infra/api", "succeeded", -13_850),
     { ...folder("run-failed", "infra/database", "failed", -13_780), outcome: { succeeded: false, error: "terraform validate exited 1: unsupported argument at database/main.tf:42" }, failure_details: { stage: "validate", summary: "Unsupported argument", detail: "An argument named \"size\" is not expected here.", file: "main.tf", line: 42, error_count: 2 } },
+  ],
+  "run-apply-request": [],
+  "run-apply": [
+    {
+      ...folder("run-apply", "infra/api", "succeeded", -15_700, false),
+      apply_result: {
+        totals: { add: 1, change: 1, destroy: 0 },
+        completed: { create: 1, update: 1, delete: 0 },
+        operations: [
+          { address: "aws_sqs_queue.jobs", action: "create", status: "completed" },
+          { address: "aws_lambda_function.worker", action: "update", status: "completed" },
+        ],
+      },
+    },
+  ],
+  "run-destroy": [
+    {
+      ...folder("run-destroy", "infra/database", "failed", -19_500, false),
+      outcome: { succeeded: false, error: "step failed with exit code 1" },
+      failure_details: { stage: "destroy", summary: "deleting DB instance: still in use", file: "main.tf", line: 12, error_count: 1 },
+      apply_result: {
+        completed: { create: 0, update: 0, delete: 1 },
+        operations: [
+          { address: "aws_db_instance.main", action: "delete", status: "failed" },
+          { address: "aws_security_group.db", action: "delete", status: "completed" },
+        ],
+      },
+    },
   ],
   "run-drift": [
     { ...folder("run-drift", "infra/edge", "succeeded", -DAY + 330), drift_detected: true, plan_counts: { add: 0, change: 1, destroy: 0 }, resource_changes: [{ address: "aws_security_group.edge", action: "update" }] },

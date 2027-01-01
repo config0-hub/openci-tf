@@ -51,7 +51,11 @@ to the configured API, including any run you explicitly submit.
    and Files. Changes puts deletions and replacements first and can be searched.
    Open a change to read its fields, or Plan text for the checked plan output.
    View output reads a text or JSON artifact on demand when authorized.
-   Plan binaries stay in storage. Apply and destroy stay on GitHub.
+   Plan binaries stay in storage. Apply and destroy are requested, confirmed
+   and run from GitHub only.
+   Choose Apply and destroy to see what was recorded for them. A request and
+   the confirmed run are separate entries. The filter appears when the API role
+   has the `mutation_history` read class.
 4. Use the phone menu to check the admin pages if the role has admin reads.
    New run supports plan, drift and report only. Reviewing the console
    requires no submission.
@@ -121,12 +125,22 @@ expired, every loaded page leaves both panes and only the recorded summary stays
 A network or service failure keeps the loaded pages and offers a retry.
 The binary plan is never read.
 
-Risk adds up the recorded destroy counts. It says when a folder has no totals and
-never calls that safe. `failure_details` names the failed stage and place. Its
+Risk adds up the recorded destroy counts. It follows the pull request comment and
+shows deletions and replacements separately, such as `1 to delete, 1 to replace`,
+only when every folder's list of changes is complete. Otherwise it gives the destroy
+total. It says when a folder has no totals and never calls that safe. `failure_details` names the failed stage and place. Its
 error text is absent when the caller cannot read plan text, and the page says so.
-`requested_by` and `confirmed_by` appear only when recorded. The API refuses
-destroy preview, apply and destroy runs to every caller today. The page has views
-for them, but their results are on the pull request.
+`requested_by` and `confirmed_by` appear only when recorded.
+
+In Changes, a field that did not exist before shows Not set. Sensitive values, values
+known only after the apply, and values the plan text does not give in full each keep
+their own wording.
+
+Apply and destroy history is read-only. It needs the `mutation_history` read class
+described in [the API guide](../docs/API.md#apply-and-destroy-history). Without it the
+Runs page says that these runs are not listed. A request never reads as a finished
+apply. A missing result reads as unknown, never as zero changes. The API serves no
+files or plan text for these runs, and refuses destroy previews to every caller.
 
 When another, unmerged pull request last applied to a folder's state, the run
 page shows the `unmerged_apply` snapshot stored with that folder. The console

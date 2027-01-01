@@ -352,9 +352,7 @@ def test_merged_intent_failure_comment_keeps_routed_action(monkeypatch):
     monkeypatch.setattr(render_handler, "get_github_token", lambda _path: "token")
     monkeypatch.setattr(render_handler, "GitHubClient", lambda _token: object())
     monkeypatch.setattr(
-        render_handler,
-        "_delete_and_repost_unmanaged",
-        lambda _client, _repo, _pr, body, _kind: bodies.append(body),
+        render_handler, "_delete_and_repost_unmanaged", lambda _client, _repo, _pr, body: bodies.append(body)
     )
     monkeypatch.setattr(
         render_handler, "_delete_transient_status_comment", lambda *_args: None

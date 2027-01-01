@@ -416,7 +416,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             else None
         )
         rejection_body = closed_pr_rejection_comment(
-            comment_id=info.comment_id,
             comment_link=comment_link,
             comment_body=info.comment_body,
         )
@@ -572,7 +571,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                 else None
             )
             rejection_body = closed_pr_rejection_comment(
-                comment_id=info.comment_id,
                 comment_link=comment_link,
                 comment_body=info.comment_body,
             )

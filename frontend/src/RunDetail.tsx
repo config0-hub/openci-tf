@@ -10,10 +10,10 @@ import {
   Checks, Copy, executionWord, findingWord, Icon, PlanChanges, RunIcon, Source, Status, utc, verb,
 } from "./Activity";
 import {
-  checksForSelection, execution, finding, folderAnchor, folderLocked, isConfigFailure, isPlan, pullRequest,
-  pullRequestUrl, resultRechecked, runTarget, targetKey, useActivity,
+  checksForSelection, execution, finding, folderAnchor, folderLocked, isConfigFailure, isMutation, isPlan, mutationPhase, pullRequest,
+  pullRequestUrl, resultRechecked, runTarget, stoppedBeforeFolders, targetKey, useActivity,
 } from "./registry";
-import { isMutation, runRisk } from "./plan";
+import { runRisk } from "./plan";
 import { AppliedChanges, Changes, planExpired, PlanText, usePlan } from "./PlanEvidence";
 
 const dateTime = new Intl.DateTimeFormat("en-GB", {
@@ -424,6 +424,8 @@ function Overview({ run, folders }: { run: RunRecord; folders: FolderRecord[] })
   const failed = folders.filter((_, i) => states[i] === "failed");
   const total = Math.max(folders.length, run.folder_count ?? 0);
   const risk = runRisk(run, folders);
+  const request = isMutation(run) && mutationPhase(run, folders) === "request";
+  const notStarted = isMutation(run) && stoppedBeforeFolders(run, folders);
   const warned = folders.filter((folder) => folder.unmerged_apply);
   const accounts = [...new Set(folders.map((folder) => folder.account_id).filter(Boolean))];
   const outcome = ["failed", "skipped", "unknown", "in progress", "completed"].flatMap((state) => {
@@ -434,11 +436,13 @@ function Overview({ run, folders }: { run: RunRecord; folders: FolderRecord[] })
     <div className="overview panel">
       <section>
         <h2>Outcome</h2>
-        <p className="lead">{outcome.join(", ") || "No folder ran"}</p>
+        <p className="lead">{outcome.join(", ") || (request ? "Request only" : notStarted ? "Not started" : isMutation(run) ? "No folder recorded" : "No folder ran")}</p>
         <p>
-          {folders.length < total
-            ? `${folders.length} of ${total} folders recorded.`
-            : `${total} folder${total === 1 ? "" : "s"} in this run.`}
+          {request || notStarted
+            ? "No folder was started."
+            : folders.length < total
+              ? `${folders.length} of ${total} folders recorded.`
+              : `${total} folder${total === 1 ? "" : "s"} in this run.`}
         </p>
         <FolderLinks run={run} folders={failed} />
       </section>
@@ -457,7 +461,7 @@ function Overview({ run, folders }: { run: RunRecord; folders: FolderRecord[] })
         <Source run={run} />
       </section>
       <section data-risk={risk.level}>
-        <h2>Risk</h2>
+        <h2>{isMutation(run) ? "Changes" : "Risk"}</h2>
         <p className="lead">{risk.headline}</p>
         {risk.detail && <p>{risk.detail}</p>}
         <FolderLinks run={run} folders={risk.folders} />
@@ -608,7 +612,9 @@ export function RunDetail() {
                 Stopped at {run.failure.stage}: {run.failure.summary}
               </p>
             )}
-            {!folders.length && <p>No folder executions recorded.</p>}
+            {!folders.length && (
+              <p>{run.phase === "request" ? "A request starts no folder." : "No folder executions recorded."}</p>
+            )}
             {folders.map((folder) => {
               const request = byFolder.get(folder.folder_id);
               const manifest = request?.data;
@@ -682,7 +688,9 @@ export function RunDetail() {
                   {run.requested_by}
                 </Fact>
               )}
-              {run.confirmed_by && <Fact name="Confirmed by">{run.confirmed_by}</Fact>}
+              {run.confirmed_by && (
+                <Fact name={isMutation(run) && !folders.length ? "Confirmation posted by" : "Confirmed by"}>{run.confirmed_by}</Fact>
+              )}
               <Fact name="Pinned commit">
                 <code>{run.commit_hash}</code>
                 <Copy value={run.commit_hash} label="commit SHA" />

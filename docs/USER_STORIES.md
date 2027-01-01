@@ -91,8 +91,8 @@ Expected behavior:
   supply them. The Step Functions link is there even when they do not
   (see [Apply and destroy](APPLY.md#terminal-mutation-comment-structure)).
 - After a failure the comment asks for a new plan before another apply.
-- In-progress apply/destroy comments are transient and are removed when the terminal
-  comment is posted.
+- The confirmation prompt becomes the progress and then the result, in one comment for the run.
+- If another run holds the folder, the comment says that nothing started and who holds it.
 
 ## US-04 — Destroy one folder after destroy plan and confirmation
 
@@ -111,7 +111,7 @@ Expected behavior:
   pinned destroy plan.
 - The terminal comment shows the result, account, source plan run ID, and links as in US-03.
   The destroy log is linked as `destroy.out`, not printed.
-- The in-progress destroy comment is removed when the terminal comment is posted.
+- The prompt, the progress, and the result are one comment, as in US-03.
 
 ## US-05 — Block invalid or unauthorized commands
 
@@ -175,7 +175,8 @@ Expected behavior:
 - Each step creates its own intent and confirmation token.
 - When another step remains, the comment shows the full pipeline replan first,
   then the next numbered step.
-- Pipeline aggregate comments show the fresh-plan safety explanation only while a
+- Each step has its own comment, and its result also lists the steps confirmed before it.
+- The result of a step shows the fresh-plan safety explanation only while a
   checkpoint is waiting for confirmation, not on terminal success or failure.
 - No later step starts without its own confirmation.
 - The final step reports pipeline completion.

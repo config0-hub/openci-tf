@@ -30,6 +30,8 @@ export interface RunRecord {
   repo_name: string;
   commit_hash: string;
   action: RunAction;
+  // Only on apply and destroy. A request asked for a confirmation and changed nothing. Absent means not known.
+  phase?: "request" | "confirmation";
   // GitHub logins, absent when not recorded. Never fall back to a pull request author.
   requested_by?: string;
   confirmed_by?: string;
@@ -71,6 +73,7 @@ export interface FailureDetails {
 export interface ApplyResult {
   totals?: PlanCounts;
   completed?: { create: number; update: number; delete: number };
+  // Absent when the caller cannot read resource names.
   operations?: Array<ResourceChange & { status: string }>;
   operations_truncated?: boolean;
 }
@@ -167,6 +170,8 @@ export interface PlanPage {
 export interface RunsResponse {
   runs: RunRecord[];
   cursor?: string;
+  // Present only when the list includes apply and destroy runs.
+  mutation_history?: true;
 }
 
 export interface RunRegistryDetailData {

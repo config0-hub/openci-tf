@@ -12,15 +12,16 @@ from src.domain.formatters.console_urls import (
     step_functions_execution_url,
 )
 from src.domain.formatters.artifacts import (
-    bound_status_progress_comment,
-    ensure_trailing_status_comment_marker,
     metadata_section,
-    mutation_status_comment_in_progress,
-    status_comment_marker_prefix,
+    mutation_progress_comment,
+    prominent_command_header,
+    run_details,
+    split_run_details,
 )
-from src.platform.aws.run_registry import get_run
+from src.platform.aws.run_registry import get_folder_record, get_run
 from src.platform.aws.ssm import get_github_token
-from src.platform.github.client import GitHubClient, comment_url, find_bot_comments
+from src.platform.github.client import GitHubClient, comment_url
+from src.services.mutation_comment import MutationComment
 
 
 def _notification_pr(notification_target: object) -> tuple[str, int] | None:
@@ -45,62 +46,53 @@ def _str_field(value: object) -> str | None:
 def _progress_body_with_command_context(
     *,
     body: str,
-    command_context: dict[str, Any] | None,
+    command_context: dict[str, Any],
     repo_name: str,
     pr_number: int,
     action: str,
-    folder: str,
     run_id: str,
     commit_hash: str,
 ) -> str:
-    if not isinstance(command_context, dict):
-        return body
-    requested_body = _str_field(command_context.get("requested_comment_body"))
-    requested_id = _int_field(command_context.get("requested_comment_id"))
-    confirmation_body = _str_field(command_context.get("comment_body"))
-    confirmation_id = _int_field(command_context.get("comment_id"))
-    if requested_body is not None:
-        context = metadata_section(
-            action=action,
-            requested_comment_body=requested_body,
-            requested_comment_id=requested_id,
-            requested_comment_link=comment_url(repo_name, pr_number, requested_id)
-            if requested_id is not None
-            else None,
-            confirmation_comment_body=confirmation_body,
-            confirmation_comment_id=confirmation_id,
-            confirmation_comment_link=comment_url(repo_name, pr_number, confirmation_id)
-            if confirmation_id is not None
-            else None,
-            run_id=run_id,
-            commit_hash=commit_hash,
-        )
-    else:
-        context = metadata_section(
-            action=action,
-            folders=[folder],
-            comment_body=confirmation_body,
-            comment_id=confirmation_id,
-            comment_link=comment_url(repo_name, pr_number, confirmation_id)
-            if confirmation_id is not None
-            else None,
-            run_id=run_id,
-            commit_hash=commit_hash,
-        )
-    return ensure_trailing_status_comment_marker(f"{body}\n\n{context}", run_id)
+    """Put the command under the progress, and the links of the run in the closing disclosure."""
+
+    def link(key: str) -> str | None:
+        comment_id = _int_field(command_context.get(key))
+        return None if comment_id is None else comment_url(repo_name, pr_number, comment_id)
+
+    confirmation = _str_field(command_context.get("comment_body"))
+    requested = _str_field(command_context.get("requested_comment_body"))
+    header = prominent_command_header(
+        action=action, comment_body=confirmation, requested_comment_body=requested, commit_hash=commit_hash
+    )
+    metadata = metadata_section(
+        action=action,
+        requested_comment_link=link("requested_comment_id"),
+        confirmation_comment_body=confirmation,
+        confirmation_comment_link=link("comment_id"),
+        run_id=run_id,
+    )
+    visible, details = split_run_details(body)
+    _, metadata_lines = split_run_details(metadata)
+    return "\n\n".join([visible, header, run_details(details, metadata_lines)])
 
 
-def _replace_bot_progress_comment(
-    client: GitHubClient,
-    repo_name: str,
-    pr_number: int,
-    body: str,
-    marker: str,
-) -> int:
-    """Delete only bot-authored progress comments that carry the run marker."""
-    for comment in find_bot_comments(client, repo_name, pr_number, (marker, lambda _body: True)):
-        client.delete_comment(repo_name, comment["id"])
-    return client.create_comment(repo_name, pr_number, body)
+def _run_order(run_folders: object, folder: str, number: int, count: int) -> list[str]:
+    """Return the folders of the run in their order, or nothing when they do not fit this folder.
+
+    An execution that started before an upgrade does not pass them.
+    """
+    if not isinstance(run_folders, list) or not all(isinstance(name, str) and name for name in run_folders):
+        return []
+    fits = len(run_folders) == count and run_folders[number - 1 : number] == [folder]
+    return run_folders if fits else []
+
+
+def _finished_folders(run_id: str, earlier: list[str]) -> list[dict[str, Any]]:
+    """Return what the earlier folders of this run recorded, one read for each.
+
+    This Lambda may read single registry rows and may not query them. A row that is gone stays unknown.
+    """
+    return [get_folder_record(run_id, folder) or {"folder": folder} for folder in earlier]
 
 
 def publish_codebuild_link(
@@ -110,13 +102,14 @@ def publish_codebuild_link(
     folder: str,
     action: str,
     commit_hash: str,
-    grace_seconds: int,
     codebuild_project: str,
     codebuild_build_id: str,
     ssm_github_token_path: str,
+    account_id: str = "",
     command_context: dict[str, Any] | None = None,
+    run_folders: object = None,
 ) -> dict[str, Any]:
-    """Idempotently update the folder in-progress comment with a CodeBuild link."""
+    """Show in the comment of the run that CodeBuild has this folder. A repeated call changes nothing."""
     run = get_run(run_id)
     if run is None:
         return {"updated": False, "reason": "run not found"}
@@ -148,29 +141,34 @@ def publish_codebuild_link(
         console_url = step_functions_execution_url(stored, region=region)
     if not console_url:
         return {"updated": False, "reason": "missing outer execution ARN"}
-    status_body = mutation_status_comment_in_progress(
+    context = command_context or {}
+    number = _int_field(context.get("folder_number")) or 1
+    count = _int_field(context.get("folder_count")) or 1
+    order = _run_order(run_folders, folder, number, count)
+    body = mutation_progress_comment(
         action=action,
         folder=folder,
-        commit_hash=commit_hash,
-        grace_seconds=grace_seconds,
+        account_id=account_id,
+        number=number,
+        count=count,
+        finished=_finished_folders(run_id, order[: number - 1]),
         console_url=console_url,
         codebuild_url=codebuild_url,
         codebuild_account_id=os.environ.get("ENGINE_CODEBUILD_ACCOUNT_ID") or None,
-        run_id=run_id,
+        next_folder=next(iter(order[number:]), None),
+        next_wait=_int_field(context.get("next_grace_seconds")),
     )
     body = _progress_body_with_command_context(
-        body=status_body,
-        command_context=command_context,
+        body=body,
+        command_context=context,
         repo_name=repo_name,
         pr_number=pr_number,
         action=action,
-        folder=folder,
         run_id=run_id,
         commit_hash=commit_hash,
     )
-    token = get_github_token(ssm_github_token_path)
-    client = GitHubClient(token)
-    marker = status_comment_marker_prefix(run_id)
-    bounded_body = bound_status_progress_comment(body, run_id)
-    _replace_bot_progress_comment(client, repo_name, pr_number, bounded_body, marker)
+    client = GitHubClient(get_github_token(ssm_github_token_path))
+    MutationComment(
+        client, repo_name, pr_number, run_id, _int_field(context.get("intent_comment_id"))
+    ).show_progress(body)
     return {"updated": True, "codebuild_url": codebuild_url}

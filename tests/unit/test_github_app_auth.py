@@ -15,12 +15,13 @@ import pytest
 import requests
 
 from src.core.terminal_evidence import redact_and_bound_terminal_evidence
+from src.domain.github.comment_object_id import format_intent_marker
 from src.platform.aws import ssm
 from src.platform.git.clone import _git_auth_env
 from src.platform.github import app_auth, capability_verifier
 from src.platform.github.client import GitHubClient
+from src.services.mutation_comment import MutationComment
 from src.services.render import handler as render
-from src.services.render.comments import _upsert_managed_comment
 from src.services.run_folder import prepare_and_submit
 from tests.helpers.asl_reachability import render_read_outer_definition
 from tests.helpers.fake_github import PR_NUMBER, REPO, FakeGitHubApp
@@ -62,8 +63,8 @@ def test_auto_plan_runs_end_to_end_as_the_app(
     [body] = github.bodies(FakeGitHubApp.LOGIN)
     assert "# plan of infra/b" in body
     assert not any(path == "/user" for _, path, _ in github.calls)
-    # The webhook, resolve, placeholder and render steps each get their own token.
-    assert len(github.issued) == len(set(github.issued)) == 4
+    # The webhook, resolve, placeholder and render steps each get their own token, and the commit status one more.
+    assert len(github.issued) == len(set(github.issued)) == 5
     [clone_token] = flow.clone_tokens
     assert clone_token in github.issued and clone_token != webhook_token
     public = json.dumps(flow.executions) + json.dumps(flow.read_run.maps) + body + caplog.text
@@ -335,26 +336,24 @@ def test_webhook_setup_needs_both_secrets(
     assert github.calls == []
 
 
-def _upsert_aggregate(token: str, existing: int | None) -> int:
-    return _upsert_managed_comment(
-        GitHubClient(token), REPO, PR_NUMBER, "checkpoint", "apply", "all", existing_comment_id=existing
-    )
+def _show_progress(token: str, prompt: int | None) -> int:
+    return MutationComment(GitHubClient(token), REPO, PR_NUMBER, "run-1", prompt).show_progress("applying")
 
 
-def test_a_pipeline_keeps_updating_its_own_comment(github: FakeGitHubApp) -> None:
+def test_an_apply_keeps_updating_its_own_comment(github: FakeGitHubApp) -> None:
     github.logins["github_pat_testtoken"] = "pat-owner"
 
     for token in ("github_pat_testtoken", app_auth.resolve_github_token(github.credential)):
-        first = _upsert_aggregate(token, None)
-        assert _upsert_aggregate(token, first) == first
+        first = _show_progress(token, None)
+        assert _show_progress(token, first) == _show_progress(token, None) == first
 
 
-def test_the_app_starts_its_own_pipeline_comment_after_a_token_switch(github: FakeGitHubApp) -> None:
+def test_the_app_starts_its_own_comment_after_a_token_switch(github: FakeGitHubApp) -> None:
     github.logins["github_pat_testtoken"] = "pat-owner"
-    personal = _upsert_aggregate("github_pat_testtoken", None)
+    personal = _show_progress("github_pat_testtoken", None)
     before = dict(github.comments[personal])
 
-    own = _upsert_aggregate(app_auth.resolve_github_token(github.credential), personal)
+    own = _show_progress(app_auth.resolve_github_token(github.credential), personal)
 
     assert own != personal
     assert github.comments[personal] == before
@@ -363,13 +362,14 @@ def test_the_app_starts_its_own_pipeline_comment_after_a_token_switch(github: Fa
 
 
 @pytest.mark.parametrize("author", ["pat-owner", FakeGitHubApp.LOGIN])
-def test_only_the_author_removes_a_finished_confirmation_prompt(github: FakeGitHubApp, author: str) -> None:
+def test_only_the_author_removes_a_prompt_that_the_run_could_not_use(github: FakeGitHubApp, author: str) -> None:
     command, confirmation = (github.add_comment("alice", text) for text in ("tf apply infra/a", "tf apply confirm x"))
-    prompt = github.add_comment(author, "Confirm with a token")
+    prompt = github.add_comment(author, f"## Confirm\n{format_intent_marker('apply', 'x1')}\n\ntf apply confirm x1")
     event = {
         "action": "apply",
         "requested_comment_id": command,
         "intent_comment_id": prompt,
+        "consumed_confirm_token": "x1",
         "webhook_info": {"comment_id": confirmation},
     }
 

@@ -52,6 +52,9 @@ class FakeGitHub:
         self.changed_files: list[dict[str, str]] = []
         self.comments: dict[int, dict[str, Any]] = {}
         self.hooks: list[dict[str, Any]] = []
+        # Every accepted commit status, with the commit it was set on. GitHub shows the last of a context.
+        self.statuses: list[dict[str, Any]] = []
+        self.statuses_granted = True
         self.calls: list[tuple[str, str, str]] = []
         self._last_comment = 1000
         github = self
@@ -121,9 +124,18 @@ class FakeGitHub:
                 return http_response(422, {"message": f"Hook already exists: {kwargs['json']}"})
             self.hooks.append(kwargs["json"])
             return http_response(201, {"id": 77, "config": {"secret": "********"}})
+        if match := re.fullmatch(r"/statuses/([0-9a-f]{40})", rest):
+            assert method == "POST"
+            if not self.may_write_statuses(credential):
+                return http_response(403, {"message": "Resource not accessible by personal access token"})
+            self.statuses.append({"sha": match[1], **kwargs["json"]})
+            return http_response(201, {"id": len(self.statuses)})
         if rest in {"", "/contents", "/pulls", "/issues/comments"}:
             return http_response(200, [])
         raise AssertionError(f"unexpected GitHub call: {method} {path}")
+
+    def may_write_statuses(self, _credential: str) -> bool:
+        return self.statuses_granted
 
     def answer_app(
         self, _method: str, _path: str, _scheme: str, _credential: str, _kwargs: dict[str, Any]
@@ -149,6 +161,10 @@ class FakeGitHubApp(FakeGitHub):
         self.issued: list[str] = []
         self.token_requests: list[dict[str, Any]] = []
         self.suspended = False
+        self._status_tokens: set[str] = set()
+
+    def may_write_statuses(self, credential: str) -> bool:
+        return credential in self._status_tokens
 
     def answer_app(
         self, method: str, path: str, scheme: str, credential: str, kwargs: dict[str, Any]
@@ -164,10 +180,14 @@ class FakeGitHubApp(FakeGitHub):
         if self.suspended:
             return http_response(403, {"message": "This installation has been suspended"})
         self.token_requests.append(kwargs["json"])
+        if "statuses" in kwargs["json"]["permissions"] and not self.statuses_granted:
+            return http_response(422, {"message": "The permissions requested are not granted to this installation."})
         token = f"ghs_123_eyJhbGciOiJ.pay-load_{len(self.issued)}.{'s' * 40}"
         self.issued.append(token)
         self.installation_tokens.add(token)
         self.logins[token] = self.LOGIN
+        if kwargs["json"]["permissions"].get("statuses") == "write":
+            self._status_tokens.add(token)
         return http_response(201, {"token": token, "expires_at": "2026-12-30T01:00:00Z"})
 
     def _check_jwt(self, jwt: str) -> None:

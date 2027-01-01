@@ -69,7 +69,7 @@ def _assert_complete(body: str, action: str, folders: list[str], each: int) -> N
     assert f"continue with `tf {verb} pipeline core step 2` for `{folders[1]}`" in body
     assert body.count("<details>") == body.count("</details>") and body.count("<pre>") == body.count("</pre>")
     assert len(re.findall(r"^```", body, re.MULTILINE)) % 2 == 0
-    assert body.count("\ncomment_object_id:") == 1
+    assert body.count("\n<!-- comment_object_id:") == 1
 
 
 @pytest.mark.parametrize("action", ["plan", "plan_destroy"])

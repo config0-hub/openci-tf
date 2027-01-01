@@ -7,7 +7,6 @@ import pytest
 
 from src.domain.formatters.artifacts import (
     closed_pr_rejection_comment,
-    command_context_block,
     folder_comment,
     summary,
 )
@@ -291,27 +290,12 @@ def test_folder_comment_uses_derived_error_when_present():
     assert "unknown error" not in rendered
 
 
-def test_command_context_block_redacts_confirm_token():
-    block = command_context_block(
-        action="destroy",
-        comment_body="tf destroy confirm super-secret-token",
-        comment_id=42,
-        comment_link="https://github.com/org/repo/pull/1#issuecomment-42",
-        run_id="run-1",
-        commit_hash="a" * 40,
-    )
-    assert "### openci-tf command" in block
-    assert "super-secret-token" not in block
-    assert "confirm <redacted>" in block
-    assert "- triggering comment: [42]" in block
-
-
 def test_closed_pr_rejection_comment_does_not_echo_confirm_token():
     body = closed_pr_rejection_comment(
-        comment_id=99,
         comment_link="https://github.com/org/repo/pull/1#issuecomment-99",
         comment_body="tf destroy confirm abcdef123456",
     )
     assert body.startswith("openci-tf ignored")
+    assert "[your comment](https://github.com/org/repo/pull/1#issuecomment-99)" in body
     assert "abcdef123456" not in body
     assert "confirm <redacted>" in body

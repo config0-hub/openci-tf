@@ -314,6 +314,19 @@ uses the default AWS-managed SSM key, which needs no customer-key KMS grant. The
 role must be present in `api_caller_policy_json` with `read_classes:["admin"]` or
 the core API rejects the signed admin requests even though IAM allows them.
 
+Some teams want to see recorded apply and destroy runs in the console. It shows who requested and
+confirmed each run, how it ended, and what changed. The history is read-only, and requests and
+confirmations stay on GitHub. To turn it on:
+
+1. Deploy the version that has the history with `just deploy` and `just console`. An older core API
+   refuses a policy with a read class that it does not know.
+2. Change `"read_classes":["admin"]` in the console entry to
+   `"read_classes":["admin","mutation_history"]`.
+3. Run `just deploy` again.
+
+`["admin"]` alone stays valid, and the console then lists read-only runs as before. See
+[the API guide](API.md) for the fields that the history has.
+
 Open the printed Function URL in a browser. The public static shell prompts for
 the shared token and keeps it in `sessionStorage`. Subsequent `/api/*` requests
 carry it as a bearer token. Static files never receive or require the token.

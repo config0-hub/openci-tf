@@ -5,7 +5,11 @@ from __future__ import annotations
 
 import re
 
-from src.core.terminal_evidence import redact_and_bound_terminal_evidence, redact_split_secrets
+from src.core.terminal_evidence import (
+    MAX_TERMINAL_EVIDENCE_ITEMS,
+    redact_and_bound_terminal_evidence,
+    redact_split_secrets,
+)
 from src.domain.engine.plan_details import redact_plan_text
 from src.domain.engine.plan_summary import public_address
 
@@ -48,7 +52,11 @@ def _read_error(lines: list[str]) -> dict[str, object]:
 
 
 def parse_failure_details(text: str) -> dict[str, object] | None:
-    """Return the first error that names a file, else the first error. None when none is printed."""
+    """Return the printed errors, or None when none is printed.
+
+    The fields of the first error that names a file, else of the first error, are at the top level.
+    ``errors`` lists them all when there are more, up to a limit. ``error_count`` is always exact.
+    """
     # The whole text comes first. An empty line inside a key would split it over two paragraphs.
     lines = redact_split_secrets(text).split("\n")
     # An error starts after an empty line. Output that an error repeats usually does not.
@@ -59,4 +67,8 @@ def parse_failure_details(text: str) -> dict[str, object] | None:
     errors = [_read_error(lines[start:end]) for start, end in zip(starts, [*starts[1:], len(lines)])]
     if not errors:
         return None
-    return {**next((error for error in errors if "file" in error), errors[0]), "error_count": len(errors)}
+    errors.sort(key=lambda error: "file" not in error)
+    details = {**errors[0], "error_count": len(errors)}
+    if len(errors) > 1:
+        details["errors"] = errors[:MAX_TERMINAL_EVIDENCE_ITEMS]
+    return details

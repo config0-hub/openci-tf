@@ -100,6 +100,9 @@ def _resolve_item_selector(item_selector: dict, *, state: dict, map_item: dict) 
                 raise KeyError("step_index")
             resolved[output_key] = state["step_index"]
             continue
+        if value == "$.folders":
+            resolved[output_key] = state["folders"]
+            continue
         if value.startswith("$$.Map.Item.Value."):
             item_key = value.split("$$.Map.Item.Value.", 1)[1]
             if item_key not in map_item:
@@ -167,6 +170,7 @@ def _assert_mutation_collect_resolves(
     state = {
         "map_shared": _map_shared(),
         "map_items": map_items,
+        "folders": [item["folder"] for item in map_items],
         "step_index": step_index,
     }
     item_selector = outer["States"]["RunFoldersSequential"]["ItemSelector"]

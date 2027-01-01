@@ -120,12 +120,12 @@ def acquire(
     except ClientError as error:
         if not _is_condition_failure(error):
             raise
-        holder = (
-            table.get_item(Key=lock_key, ConsistentRead=True)
-            .get("Item", {})
-            .get("holder_execution_id", "unknown")
-        )
-        raise LockHeldError(f"run already in progress (exec {holder})") from error
+        held = table.get_item(Key=lock_key, ConsistentRead=True).get("Item", {})
+        raise LockHeldError(
+            f"run already in progress (exec {held.get('holder_execution_id', 'unknown')})",
+            folder=folder,
+            holder_run_id=str(held.get("holder_run_id") or ""),
+        ) from error
 
 
 def release(table: Any, repo: str, folder: str, execution_id: str) -> None:

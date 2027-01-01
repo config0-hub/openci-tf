@@ -111,6 +111,31 @@ describe("field values", () => {
     expect(at({}, "before").text).toBe("Not recorded");
     expect(at({ before: "" }, "before")).toEqual({ text: "", literal: true });
   });
+  it.each([{ sensitive: true }, { multiline: true }, { unknown_after_apply: true }, {}])(
+    "never points to an old value of a new field: %o", (kind) => {
+      expect(fieldValue({ path: "p", change: "add", ...kind }, "before")).toEqual({ text: "Not set" });
+    },
+  );
+  it("keeps the side that exists apart from the side that does not", () => {
+    const text = (over: object, side: "before" | "after") => fieldValue({ path: "p", change: "update", ...over }, side).text;
+    expect(text({ change: "add", sensitive: true }, "after")).toBe("Sensitive, not shown");
+    expect(text({ change: "add", multiline: true }, "after")).toContain("Plan text");
+    expect(text({ change: "add", unknown_after_apply: true }, "after")).toBe("Known after apply");
+    for (const kind of [{ sensitive: true }, { multiline: true }, {}]) expect(text({ change: "remove", ...kind }, "after")).toBe("Not set");
+    expect(text({ change: "remove", sensitive: true }, "before")).toBe("Sensitive, not shown");
+    expect(text({ change: "remove", multiline: true }, "before")).toContain("Plan text");
+    for (const side of ["before", "after"] as const) {
+      expect(text({ sensitive: true }, side)).toBe("Sensitive, not shown");
+      expect(text({ multiline: true }, side)).toContain("Plan text");
+      expect(text({}, side)).toBe("Not recorded");
+    }
+    // An old value that was sent by mistake stays hidden.
+    expect(text({ change: "add", sensitive: true, before: "old-sample" }, "before")).toBe("Sensitive, not shown");
+  });
+  it("gives the recorded reason without a second because", () => {
+    const html = renderToStaticMarkup(<ChangeDetail change={{ address: "a", action: "delete", reason: "because key [1] is out of range" }} />);
+    expect(html).toContain("Reason in the plan: key [1] is out of range");
+  });
   it("explains the recorded replacement order and never guesses one", () => {
     const html = (replace_order?: string) =>
       renderToStaticMarkup(<ChangeDetail change={{ address: "a", action: "replace", replace_order }} />);
@@ -174,6 +199,31 @@ describe("run risk", () => {
     expect(runRisk(run(), [bad, folder()])).toMatchObject({
       level: "bad", headline: "3 to destroy", folders: [bad], detail: expect.stringContaining("1 of 2 folders has no totals"),
     });
+  });
+  it("splits deletions and replacements the way the pull request does", () => {
+    const list = (...actions: string[]) => actions.map((action, i) => ({ action, address: `aws_a.x${i}` }));
+    const both = folder({ plan_counts: counts(1, 0, 2), resource_changes: list("delete", "replace", "read") });
+    const none = folder({ plan_counts: counts(0, 0, 0) });
+    expect(runRisk(run(), [both])).toMatchObject({ level: "bad", headline: "1 to delete, 1 to replace", detail: "" });
+    expect(runRisk(run(), [both, both, none]).headline).toBe("2 to delete, 2 to replace");
+    expect(runRisk(run({ action: "drift" }), [both])).toMatchObject({
+      headline: "1 to delete, 1 to replace", detail: "If the code is applied now.",
+    });
+    expect(runRisk(run(), [folder({ plan_counts: counts(1, 0, 1), resource_changes: list("replace") })]).headline).toBe("1 to replace");
+    // Masked addresses can repeat. Each row still counts.
+    const masked = [{ action: "delete", address: 'a.b["***"]' }, { action: "delete", address: 'a.b["***"]' }];
+    expect(runRisk(run(), [folder({ plan_counts: counts(0, 0, 2), resource_changes: masked })]).headline).toBe("2 to delete");
+    expect(runRisk(run(), [both, folder()]).detail).toBe("1 of 2 folders has no totals.");
+  });
+  it.each([
+    ["no list", {}],
+    ["a cut list", { resource_changes: [{ action: "delete", address: "a.b" }, { action: "replace", address: "a.c" }], resource_changes_truncated: true }],
+    ["a list that does not fit the totals", { resource_changes: [{ action: "delete", address: "a.b" }] }],
+  ])("keeps one destroy total for %s", (_, over) => {
+    const unsure = folder({ plan_counts: counts(1, 0, 2), ...over });
+    const sure = folder({ plan_counts: counts(0, 0, 1), resource_changes: [{ action: "delete", address: "a.d" }] });
+    expect(runRisk(run(), [unsure])).toMatchObject({ headline: "2 to destroy", detail: "Replacements included." });
+    expect(runRisk(run(), [sure, unsure]).headline).toBe("3 to destroy");
   });
   it("does not describe a mutation by its plan", () => {
     const planned = folder({ plan_counts: counts(0, 0, 3) });

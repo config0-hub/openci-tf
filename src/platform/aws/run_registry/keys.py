@@ -20,6 +20,14 @@ def run_meta_sk() -> str:
     return "meta"
 
 
+def run_busy_folder_sk() -> str:
+    return "busy-folder"
+
+
+def run_review_only_sk() -> str:
+    return "review-only"
+
+
 def folder_summary_sk(folder: str) -> str:
     return f"folder#{folder_opaque_key(folder)}"
 

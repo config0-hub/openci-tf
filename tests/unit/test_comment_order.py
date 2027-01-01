@@ -114,8 +114,12 @@ class _GitHub:
             body = kwargs["json"]["body"]
             new_id = 9000 + len(self.comments)
             self._add(new_id, _BOT, body)
-            self.order.append(f"post {body.splitlines()[-1]}")
+            last = body.splitlines()[-1]
+            assert last.startswith("<!-- ") and last.endswith(" -->"), last
+            self.order.append(f"post {last[5:-4]}")
             return _Response({"id": new_id})
+        if (method, path) == ("POST", f"/repos/org/repo/statuses/{_COMMIT}"):
+            return _Response({"id": 1})
         assert method == "DELETE", (method, path)
         comment_id = int(path.removeprefix("/repos/org/repo/issues/comments/"))
         assert comment_id in {comment["id"] for comment in self.comments}

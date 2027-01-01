@@ -8,7 +8,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import requests
 
 from src.domain.cmd_builder.installers import installers_for_run
 from src.domain.cmd_builder.script_generator import ScriptParams, render
@@ -311,62 +310,3 @@ def test_regular_plan_keeps_tfsec_and_infracost_while_pipeline_preview_is_plan_o
     assert "infracost" in regular_script
     assert "tfsec" not in focus_script
     assert "infracost" not in focus_script
-
-
-def test_upsert_managed_comment_recovers_only_from_missing_comment():
-    from unittest.mock import Mock
-
-    from src.services.render.comments import _upsert_managed_comment
-
-    class Client:
-        def __init__(self) -> None:
-            self.created = False
-
-        def owns_comment(self, _repo, _comment_id):
-            return True
-
-        def update_comment(self, _repo, _comment_id, _body):
-            response = Mock(status_code=404)
-            raise requests.HTTPError(response=response)
-
-        def create_comment(self, _repo, _pr, _body):
-            self.created = True
-            return 99
-
-    client = Client()
-    comment_id = _upsert_managed_comment(
-        client,
-        "org/repo",
-        1,
-        "body",
-        "apply",
-        "all",
-        existing_comment_id=42,
-    )
-    assert comment_id == 99
-    assert client.created is True
-
-
-def test_upsert_managed_comment_reraises_transient_github_errors():
-    from unittest.mock import Mock
-
-    from src.services.render.comments import _upsert_managed_comment
-
-    class Client:
-        def owns_comment(self, _repo, _comment_id):
-            return True
-
-        def update_comment(self, _repo, _comment_id, _body):
-            response = Mock(status_code=500)
-            raise requests.HTTPError(response=response)
-
-    with pytest.raises(requests.HTTPError):
-        _upsert_managed_comment(
-            Client(),
-            "org/repo",
-            1,
-            "body",
-            "apply",
-            "all",
-            existing_comment_id=42,
-        )

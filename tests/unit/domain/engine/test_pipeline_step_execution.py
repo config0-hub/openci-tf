@@ -178,6 +178,7 @@ def test_readonly_pipeline_collect_attempts_match_render_pr_replay(
     )
     monkeypatch.setattr(render_handler.run_lock, "release", lambda *_args: None)
     monkeypatch.setattr(run_registry, "get_folder_record", lambda _, folder: attempt_items[folder])
+    monkeypatch.setattr(run_registry, "get_run_review_only", lambda _run: {})
     monkeypatch.setattr(run_registry, "put_folder_record", replay_folder_attempt)
     monkeypatch.setattr(run_registry, "update_run_status", lambda *_args, **_kwargs: None)
 

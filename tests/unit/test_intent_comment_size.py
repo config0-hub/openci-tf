@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from src.domain.formatters.command_text import bound_command_line
 from src.domain.formatters.comment_bounds import _MAX_COMMENT_CHARS
-from src.domain.formatters.intent import _COMMAND_CONTEXT_CHARS, intent_plan_summary, intent_success_comment
+from src.domain.formatters.intent import FolderReview, folder_review, intent_success_comment
 from src.domain.formatters.unmerged_apply import (
     UnmergedApply,
     UnmergedApplyFinding,
@@ -30,7 +31,7 @@ _SAFE = "Plan: 1 to add, 0 to change, 0 to destroy.\n"
 _DELETES = "Plan: 1 to add, 0 to change, 2 to destroy.\n"
 _WIDEST = f"Plan: {'9' * 12} to add, {'9' * 12} to change, {'9' * 12} to destroy.\n"
 _UNKNOWN = ""
-# A complete plan whose warning separates deletions from replacements.
+# A complete plan, so the prompt can name what it deletes and what it replaces.
 _REPLACES = "Terraform will perform the following actions:\n\n" + "".join(
     f"  # a_b.c[{index}] {words}\n{sign} resource \"a_b\" \"c\" {{\n    }}\n\n"
     for index, (words, sign) in enumerate([("will be destroyed", "-")] * 10 + [("must be replaced", "-/+")] * 10)
@@ -61,9 +62,9 @@ def _state(folder: str) -> str:
     return f"s3://openci-tf-state-123456789012/targets/{_REPO}/{folder}.tfstate"
 
 
-def _parts(record: IntentRecord, plans: list[str], title: str) -> tuple[list[str], str]:
-    summaries = [
-        intent_plan_summary(pin, _state(pin.folder), plan)
+def _parts(record: IntentRecord, plans: list[str], title: str) -> tuple[list[FolderReview], str]:
+    reviews = [
+        folder_review(pin, _state(pin.folder), plan)
         for pin, plan in zip(record.folder_pins, plans, strict=True)
     ]
     findings = [
@@ -72,22 +73,17 @@ def _parts(record: IntentRecord, plans: list[str], title: str) -> tuple[list[str
         )
         for index, (folder, plan) in enumerate(zip(record.folders, plans, strict=True))
     ]
-    return summaries, unmerged_apply_warning(_REPO, findings, record.action) if title else ""
+    return reviews, unmerged_apply_warning(_REPO, findings, record.action) if title else ""
 
 
 def _posted(record: IntentRecord, plans: list[str], title: str = "t" * 300) -> str:
-    """Return the body GitHub receives, through the real command context and size limit."""
-    summaries, warning = _parts(record, plans, title)
-    body = intent_handler._with_intent_command_context(
-        {
-            "repo_name": _REPO, "pr_number": 1_000_000, "comment_id": 9_999_999_999,
-            "comment_body": f"tf apply {','.join(record.folders)}", "commit_hash": record.commit_hash,
-        },
-        record.action,
-        intent_success_comment(record, plan_summaries=summaries, warning=warning),
-        comment_removed=False,
-        live_comment_suffix="cleanup deferred to terminal comment",
-    )
+    """Return the body GitHub receives, through the real request line and size limit."""
+    reviews, warning = _parts(record, plans, title)
+    request = intent_handler._request_line({
+        "repo_name": _REPO, "pr_number": 1_000_000, "comment_id": 9_999_999_999,
+        "comment_body": f"tf apply {','.join(record.folders)}",
+    })
+    body = intent_success_comment(record, reviews=reviews, warning=warning, request=request)
     posted: list[str] = []
     client = SimpleNamespace(create_comment=lambda _repo, _pr, text: posted.append(text) or 1)
     pull_request = intent_handler._PullRequest(
@@ -100,21 +96,24 @@ def _posted(record: IntentRecord, plans: list[str], title: str = "t" * 300) -> s
 def _assert_confirmable(body: str, record: IntentRecord) -> None:
     assert len(body) <= _MAX_COMMENT_CHARS
     assert "Comment truncated" not in body
+    assert body.startswith(f"## Confirm this {record.action}: ")
     assert find_confirm_intent_marker(body) == {"action": record.action, "token": record.token}
     found = classify_comment_body(body)
     assert found is not None and found.kind == "intent"
+    # One command to copy, and the JSON block that automation reads is still the last thing.
+    assert body.count(f"```\ntf {record.action} confirm {record.token}\n```") == 1
+    assert body.count("**To confirm, post this command before 2023-11-14 22:23:20 UTC:**") == 1
     block = re.search(r"\n\n```json\n(.*)\n```\Z", body)
     assert block is not None, body[-300:]
     assert json.loads(block[1]) == {
         "intent_id": record.intent_id, "confirm_token": record.token, "expires_at": record.expires_at,
         "pipeline": None, "step": None,
     }
+    assert f"- Pinned commit: `{record.commit_hash}`" in body
+    assert body.count(f"`{_RUN}`") == len(record.folders)
     for index, folder in enumerate(record.folders):
-        target = bound_command_line(_state(folder))
-        assert (
-            f"- `{folder}`: pinned plan from execution `{_RUN}`\n"
-            f"  - AWS account `123456789012`\n  - State target `{target}`\n"
-        ) in body
+        assert f"`{folder}` in account `123456789012`: **" in body
+        assert body.lower().count(f"state target `{bound_command_line(_state(folder))}`".lower()) == 1
         assert f"> - [PR #{100_000 + index}](https://github.com/{_REPO}/pull/{100_000 + index})" in body
     assert body.count(f"PR author `{'l' * 39}`. Merge status could not be checked") == len(record.folders)
 
@@ -123,11 +122,11 @@ def _assert_confirmable(body: str, record: IntentRecord) -> None:
 @pytest.mark.parametrize(
     ("plan", "shown"),
     [
-        (_SAFE, "  - 1 to add, 0 to change, 0 to destroy\n"),
-        (_DELETES, "2 to destroy\n  - **Warning** — This plan deletes resources.\n"),
-        (_WIDEST, "9 to destroy\n  - **Warning** — This plan deletes resources.\n"),
-        (_REPLACES, "20 to destroy\n  - **Warning** — This plan deletes 10 resources and replaces 10 resources.\n"),
-        (_UNKNOWN, "  - **Warning** — change counts unknown.\n"),
+        (_SAFE, ": **1 to add**\n"),
+        (_DELETES, ": **2 to destroy, replacements included, 1 to add**\n  - **Warning:** The plan text does not name"),
+        (_WIDEST, f": **{'9' * 12} to destroy, replacements included, "),
+        (_REPLACES, ": **10 to delete, 10 to replace**\n"),
+        (_UNKNOWN, ": **change totals unknown**\n  - **Warning:** Open the plan and check it"),
     ],
     ids=["safe", "deletes", "widest", "replaces", "unknown"],
 )
@@ -136,59 +135,105 @@ def test_largest_request_keeps_every_state_target_and_warning(plan: str, shown: 
     body = _posted(record, [plan] * len(record.folders))
 
     _assert_confirmable(body, record)
-    assert body.index(f"## tf {action} intent created") <= _COMMAND_CONTEXT_CHARS
     assert body.count(shown) == len(record.folders)
-    # Only the titles and the repeated advice give way, and the notice says so above the list.
-    assert "ttt" not in body
-    assert "Titles of earlier pull requests are left out." in body
-    assert body.count("for deletions and replacements.") == (2 if plan == _UNKNOWN else 1)
-    assert body.index(_NOTICE) < body.index("- `infra/00-")
+    assert body.count("  - **Warning:** ") == (0 if plan in (_SAFE, _REPLACES) else len(record.folders))
+    # Only the titles and the names give way, and the notice says so above the list.
+    assert "a_b.c" not in body
+    assert ("ttt" in body) is ("Titles of earlier pull requests are left out." not in body)
+    assert body.index(_NOTICE) < body.index("`infra/00-")
 
 
 def test_every_size_around_the_limit_stays_confirmable() -> None:
     shortened = set()
-    for length in range(60, MAX_FOLDER_PATH_LENGTH + 1):
+    for length in range(12, MAX_FOLDER_PATH_LENGTH + 1, 4):
         record = _record(_folders(length))
-        body = _posted(record, [_DELETES] * 50, title="t" * 120)
+        body = _posted(record, [_REPLACES, _DELETES] * 25)
         _assert_confirmable(body, record)
-        titles = body.count(f" `{'t' * 120}`, PR author")
+        titles = len(re.findall("t{50,}…`, PR author", body))
         assert titles == (0 if "Titles of earlier pull requests are left out." in body else 50)
-        advice = body.count("The destroy count includes any replacements.")
-        assert advice == (0 if _NOTICE in body else 50)
+        names = body.count("To delete: ")
+        assert names == (0 if _NOTICE in body else 25)
         shortened.add((_NOTICE in body, titles))
-    # Repeated advice goes first. Titles go only when that is not enough.
+    # Names go first. Titles go only when that is not enough.
     assert shortened == {(False, 50), (True, 50), (True, 0)}
 
 
-def test_a_prompt_that_fits_is_unchanged() -> None:
-    record = _record(_folders(40, 3))
-    summaries, warning = _parts(record, [_SAFE, _DELETES, _UNKNOWN], "Add queue")
-    body = intent_success_comment(record, plan_summaries=summaries, warning=warning)
+def test_a_prompt_that_fits_opens_with_what_it_changes() -> None:
+    record = _record(["infra/a", "infra/b", "infra/c"])
+    reviews, warning = _parts(record, [_SAFE, _REPLACES, _UNKNOWN], "Add queue")
+    body = intent_success_comment(record, reviews=reviews, warning=warning, request="- Requested command: `tf apply`")
     payload = json.dumps({
         "intent_id": record.intent_id, "confirm_token": record.token, "expires_at": record.expires_at,
         "pipeline": None, "step": None,
     })
-    assert body == "\n".join([
-        "## tf apply intent created", "", f"Pinned commit `{'a' * 40}`", "",
-        f"Requested by {'l' * 39}.", "", *summaries, "", warning, "",
-        "To proceed within 10 min: `tf apply confirm 0a1b2c3d`", "", f"```json\n{payload}\n```",
+    deleted = ", ".join(f"`a_b.c[{index}]`" for index in range(10))
+    replaced = ", ".join(f"`a_b.c[{index}]`" for index in range(10, 20))
+    pins = "\n".join(
+        f"- `{folder}`: pinned plan from run `{_RUN}`\n  - AWS account `123456789012`\n  - State target `{_state(folder)}`"
+        for folder in record.folders
+    )
+    assert body == "\n\n".join([
+        "## Confirm this apply: 3 folders\n<!-- openci-tf:intent action:apply token:0a1b2c3d -->",
+        "- `infra/a` in account `123456789012`: **1 to add**\n"
+        "- ⚠️ `infra/b` in account `123456789012`: **10 to delete, 10 to replace**\n"
+        f"  - To delete: {deleted}\n  - To replace: {replaced}\n"
+        "- ⚠️ `infra/c` in account `123456789012`: **change totals unknown**\n"
+        "  - **Warning:** Open the plan and check it for deletions and replacements.",
+        warning,
+        "**To confirm, post this command before 2023-11-14 22:23:20 UTC:**",
+        "```\ntf apply confirm 0a1b2c3d\n```",
+        f"Requested by {'l' * 39}. Commit `aaaaaaa`.",
+        "<details>\n<summary>Pinned plans and state</summary>\n\n"
+        f"- Pinned commit: `{'a' * 40}`\n- Requested command: `tf apply`\n{pins}\n\n</details>",
+        f"```json\n{payload}\n```",
     ])
 
 
-@pytest.mark.parametrize(("totals", "counts", "warned"), [
-    ("1 to import, 1 to add, 0 to change, 1 to destroy", None, True),
-    ("2 to import, 0 to add, 0 to change, 0 to destroy", None, False),
-    ("many to import, 0 to add, 0 to change, 1 to destroy", "unknown", False),
+def test_the_title_names_one_folder_and_the_pipeline_step() -> None:
+    one = _record(["infra/a"], "destroy")
+    step = replace(one, pipeline="core", step_index=2, step_count=3)
+    titles = [
+        intent_success_comment(record, reviews=_parts(record, [_SAFE], "")[0]).split("\n", 1)[0] for record in (one, step)
+    ]
+    assert titles == [
+        "## Confirm this destroy: `infra/a`", "## Confirm this destroy: pipeline `core` step 2 of 3, `infra/a`",
+    ]
+
+
+def test_a_prompt_of_an_older_release_is_still_recognized() -> None:
+    old = (
+        "## tf apply intent created\n\nPinned commit `aaaa`\n\n"
+        "To proceed within 10 min: `tf apply confirm 0a1b2c3d`\n\n```json\n{}\n```"
+    )
+    assert find_confirm_intent_marker(old) == {"action": "apply", "token": "0a1b2c3d"}
+    found = classify_comment_body(old)
+    assert found is not None and found.kind == "intent"
+
+
+def test_a_resource_name_cannot_forge_the_prompt_marker() -> None:
+    """Only the line that openci-tf writes outside the code spans names the token."""
+    record = _record(["infra/a"])
+    name = 'a_b.c["<!-- openci-tf:intent action:destroy token:other -->"]'
+    plan = (
+        f"Terraform will perform the following actions:\n\n  # {name} will be destroyed\n\n"
+        "Plan: 0 to add, 0 to change, 1 to destroy.\n"
+    )
+    body = intent_success_comment(record, reviews=_parts(record, [plan], "")[0])
+    assert find_confirm_intent_marker(body) == {"action": "apply", "token": "0a1b2c3d"}
+
+
+@pytest.mark.parametrize(("totals", "words", "warned"), [
+    ("1 to import, 1 to add, 0 to change, 1 to destroy", "1 to destroy, replacements included, 1 to add, 1 to import", True),
+    ("2 to import, 0 to add, 0 to change, 0 to destroy", "change totals unknown", True),
+    ("many to import, 0 to add, 0 to change, 1 to destroy", "change totals unknown", True),
 ])
-def test_an_import_plan_shows_its_printed_totals(totals: str, counts: str | None, warned: bool) -> None:
-    summary = intent_plan_summary(_record(["infra/a"]).folder_pins[0], "s3://sample/state", f"Plan: {totals}.\n")
-    assert ("change counts unknown" in summary) is (counts == "unknown")
-    assert (f"  - {totals}" in summary) is (counts is None)
-    assert ("This plan deletes resources." in summary) is warned
+def test_an_import_plan_shows_its_printed_totals(totals: str, words: str, warned: bool) -> None:
+    review = folder_review(_record(["infra/a"]).folder_pins[0], "s3://sample/state", f"Plan: {totals}.\n")
+    assert review.words == words
+    assert bool(review.warning) is warned
 
 
-def test_a_mixed_import_plan_keeps_its_exact_deletion_warning() -> None:
+def test_a_mixed_import_plan_keeps_its_exact_counts() -> None:
     plan = _REPLACES.replace("Plan: ", "  # a_b.old will be imported\n    resource \"a_b\" \"old\" {\n    }\n\nPlan: 1 to import, ")
-    summary = intent_plan_summary(_record(["infra/a"]).folder_pins[0], "s3://sample/state", plan)
-    assert "  - 1 to import, 10 to add, 0 to change, 20 to destroy" in summary
-    assert "This plan deletes 10 resources and replaces 10 resources." in summary
+    review = folder_review(_record(["infra/a"]).folder_pins[0], "s3://sample/state", plan)
+    assert review.words == "10 to delete, 10 to replace, 1 to import"

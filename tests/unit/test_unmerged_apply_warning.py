@@ -329,7 +329,7 @@ def test_plan_prompt_and_console_name_the_earlier_pull_request(world: _World) ->
     assert "aws_sqs_queue.jobs" in comment
 
     prompt = world.intent()
-    assert prompt.index("pull/12") < prompt.index("To proceed within 10 min")
+    assert prompt.index("pull/12") < prompt.index("To confirm, post this command before")
     assert find_confirm_intent_marker(prompt) == {"action": "apply", "token": _TOKEN}
 
     assert world.folder_row()["unmerged_apply"] == {
@@ -476,7 +476,8 @@ def test_prompt_count_names_the_one_affected_folder(world: _World, action: str) 
     assert "The plan for `infra/a` counts 2 to destroy, replacements included." in prompt
     assert _ONLY_LISTED in prompt
     # Each pinned plan keeps its own totals.
-    assert prompt.count("1 to add, 0 to change, 2 to destroy") == 2
+    assert prompt.count("in account `123456789012`: **") == 2
+    assert prompt.count("**2 to destroy, replacements included, 1 to add**") + prompt.count("**1 to delete, 1 to replace**") == 2
 
 
 @pytest.mark.parametrize("surface", ["pipeline", "prompt"])
