@@ -9,7 +9,6 @@ __pycache__/
 # Terraform
 .terraform/
 .terraform.lock.hcl
-!infra/console/.terraform.lock.hcl
 *.tfstate
 *.tfstate.backup
 *.tfplan

@@ -8,9 +8,10 @@ web
 
 ## Stack
 
-openci-tf is an AWS-backed GitHub PR automation service with an optional web
-console. The console uses Vite/React for the browser app and a small Hono Node
-server packaged as a Lambda.
+openci-tf is an AWS-backed GitHub pull request automation service. Operators use
+`just`, the AWS CLI, and IAM-authenticated HTTP routes documented in
+[docs/API.md](docs/API.md). End users interact through GitHub pull request
+comments and the AWS Management Console links embedded in those comments.
 
 ## Users
 
@@ -30,9 +31,7 @@ drift, security findings, and cost, with detailed output kept behind collapsed
 sections. Plan, drift, destroy-plan, apply, and destroy terminal comments share
 one visual system: a folder summary line, blockquoted Setup/Plan/Security/Cost/
 Execution/Artifacts children for read-only work, and collapsed Metadata at the
-bottom of non-report comments. The web console is an optional operator view for run history, folder
-status, manifests, artifacts, registered repositories/accounts, locks, and gate
-visibility.
+bottom of non-report comments.
 
 ## Positioning
 
@@ -57,12 +56,11 @@ resources first.
 
 ## Capabilities and Constraints
 
-- Internal operator access through AWS IAM and, for the console, a shared console
-  bearer token in front of SigV4-proxied API calls.
+- Programmatic and operator access through AWS IAM on the documented core API.
 - Run observability across authorized trigger partitions with server-side filters
-  and cursor pagination.
+  and cursor pagination when callers are granted the matching routes.
 - Operator visibility for registered repositories, accounts, locks, and mutation
-  gates.
+  gates through the admin read routes when a caller policy includes them.
 - For `tf report`, any successfully parsed nonzero Terraform/OpenTofu plan delta
   is presented as drift. Zero changes are clean. Missing or invalid evidence
   remains unknown, and execution failure still takes precedence.
@@ -86,4 +84,4 @@ resources first.
   detailed artifacts.
 - Treat retention as real: views should show when artifacts are bounded or
   expired instead of implying permanence.
-- Keep the console a thin operator view over the documented core API.
+- Keep automation surfaces thin over the documented core API and GitHub comments.

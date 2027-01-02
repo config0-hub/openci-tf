@@ -315,45 +315,6 @@ target-delete-aws-poweruser hub_account_id state_bucket="":
     if [ -n "$state_bucket" ]; then args+=(--state-bucket "$state_bucket"); fi
     ./scripts/target_aws_role.sh "${args[@]}"
 
-# Build and serve only the local console. console below is a deployment.
-console-local:
-    cd frontend && npm ci --no-audit --no-fund && npm run build && npm start
-
-# Public Function URL with application-level bearer auth. The Lambda role must
-# also be present in deploy's api_caller_policy_json before operators use it.
-console:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    ACCT="$(aws sts get-caller-identity --query Account --output text)"
-    BUCKET="{{OPENCI_TF_PROJECT}}-state-${ACCT}"
-    ./scripts/ssm_config.sh get console_token >/dev/null || {
-        echo "ERROR: set the console token first: just config set-stdin console_token" >&2
-        exit 1
-    }
-    ./scripts/write_tfvars.sh infra/console "aws_region={{OPENCI_TF_REGION}}"
-    ./scripts/generate_backend.sh "$BUCKET" console "{{OPENCI_TF_REGION}}" infra/console
-    npm --prefix frontend ci
-    npm --prefix frontend run package:lambda
-    terraform -chdir=infra/console init -reconfigure -input=false -backend-config=use_lockfile=true
-    terraform -chdir=infra/console apply -input=false -auto-approve
-    ./scripts/upload_source.sh "$BUCKET" console . infra/console
-    terraform -chdir=infra/console output -raw function_url
-    echo
-
-console-destroy:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    ACCT="$(aws sts get-caller-identity --query Account --output text)"
-    BUCKET="{{OPENCI_TF_PROJECT}}-state-${ACCT}"
-    ./scripts/ssm_config.sh get console_token >/dev/null || {
-        echo "ERROR: console_token must remain configured until console-destroy completes" >&2
-        exit 1
-    }
-    ./scripts/write_tfvars.sh infra/console "aws_region={{OPENCI_TF_REGION}}"
-    ./scripts/generate_backend.sh "$BUCKET" console "{{OPENCI_TF_REGION}}" infra/console
-    terraform -chdir=infra/console init -reconfigure -input=false -backend-config=use_lockfile=true
-    terraform -chdir=infra/console destroy -input=false -auto-approve
-
 # --- journeys -----------------------------------------------------------------
 
 # Full install. Default (standalone): bootstrap -> foundation -> engine -> deploy.
