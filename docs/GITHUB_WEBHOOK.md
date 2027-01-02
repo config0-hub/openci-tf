@@ -151,45 +151,81 @@ Bare `tf plan`, `tf plan all`, bare or folder-targeted `tf drift`, and
 `tf report <folder>` are rejected. Comments that do not start with `tf` are
 ignored with no PR comment.
 
+## Outer routing and GitHub delivery
+
+The webhook Lambda (`openci-tf-trigger-stepf`) picks exactly one outer state
+machine from the parsed command. Names use the hub `project_name` (default
+`openci-tf`):
+
+| Comment or automatic plan | Outer state machine |
+| --- | --- |
+| `tf plan …`, PR open/sync plan | `openci-tf-plan` |
+| `tf plan --destroy …` | `openci-tf-plan-destroy` |
+| `tf drift pipeline …` | `openci-tf-drift` |
+| `tf report` | `openci-tf-report` |
+| `tf apply …` (not confirm) | `openci-tf-apply-request` |
+| `tf destroy …` (not confirm) | `openci-tf-destroy-request` |
+| `tf apply confirm <token>` | `openci-tf-apply` |
+| `tf destroy confirm <token>` | `openci-tf-destroy` |
+
+Read and intent-request outers render with `defer_github_publication`, persist
+registry rows and comment bodies, then start `openci-tf-github-pr` with
+`publish_pending_github_pr`. Confirmed apply and destroy follow the same
+delivery path after terminal render. A transient GitHub error retries inside
+`openci-tf-github-pr` without re-running folder work.
+
+Folder locks are taken during validate-and-resolve and released when the outer
+run finalizes. Stopping the outer Step Functions execution in the AWS console
+aborts work that has not started, including the grace wait before the next
+folder. It does not roll back Terraform changes already made.
+
+On **standalone**, confirmed apply and destroy always use CodeBuild; a folder
+already sent to CodeBuild keeps running until the build finishes or you stop it
+in the CodeBuild console. On **config0 add-on**, a folder sent to CodeBuild
+behaves the same way. A folder already on the execution engine Lambda cannot be
+stopped from GitHub or by stopping the outer execution; wait for the result or
+inspect the engine execution.
+
+When an outer execution ends FAILED, TIMED_OUT, or ABORTED, an EventBridge rule
+invokes `finalize-run` so registry state and locks recover even if GitHub never
+received a comment.
+
+Webhook redelivery uses the GitHub delivery id in the idempotency key, so the
+same event does not start two runs and does not move a confirmed apply to another
+executor. A synchronize replay for a newer head is a separate delivery with its
+own key. Automatic plans that arrive after the PR head moved may plan nothing
+and post a configuration error instead of replacing newer results.
+
 ## Result comments
 
-A `tf plan`, `tf plan --destroy`, or `tf report` comment starts with what would
-happen to the folder:
+Plan, drift, and destroy-plan results use one layout. A multi-folder run opens with a
+markdown table: **Folder**, **Setup**, **Plan** (or **Drift**), **Security**, and **Cost**.
+Every folder appears in that one table. Plan totals use `✅ +add ~change -destroy` or
+`✅ no changes`. Drift rows use `✅ clean` or `❌ drift`.
+
+Each folder comment is one closed disclosure. Its summary line repeats the table cells.
+Inside, blockquoted nested disclosures hold setup, plan diff, security output, cost output,
+and execution links, in that order. Details stay closed by default.
 
 ```markdown
-### ⚠️ Plan for `infra/vpc`: 1 to delete, 1 to replace, 2 to create
-
-The plan prints this as 3 to add, 0 to change, 2 to destroy. A replacement counts as one add and one destroy.
-
-**To delete**
-
-- `aws_sqs_queue.jobs`
-
-**To replace**
-
-- `aws_instance.web`: deleted first, then created again, forced by `ami`
-
-Security: no findings · Cost: $12.50/mo
-
-**Next:** review the plan. To request this apply, comment `tf apply infra/vpc`. ...
+| Folder | Setup | Plan | Security | Cost |
+|--------|-------|------|----------|------|
+| `infra/vpc` | ✅ | +2 ~0 -1 | 🛑 HIGH · 1 finding | $12.50/mo |
 ```
 
-- Deletions and replacements are separate only when the plan text lists every change.
-  Otherwise the comment gives the printed total, "replacements included".
-- The replacement order and its cause appear only when the plan prints them.
-- A folder without changes is one line plus its run files.
-- `❔` means that the totals, the drift result, or the security result is not known.
-  It never means no changes.
+- `❔` means totals, drift, security, or cost evidence is missing or invalid. It never means clean.
+- A setup failure leaves the plan or drift column as `—`.
+- A folder held by another run is `⏭️ blocked` in the table. A run that cannot start names the folder and the other run in one line.
+- Deletions and replacements still appear inside the plan disclosure when the plan text lists them.
 
-A run of several folders also gets a list. Failed and unresolved folders come first,
-then deletions, replacements, and high findings, then other changes. Folders without
-changes are in a closed section at the end. A folder that another run holds is
-skipped. It has no result and nothing is pending, so comment again after that run ends.
-The skip notice and the list of a run that skipped a folder are separate comments. They
-never replace the progress or the results of the other run. When the other run posts the result of
-the same action and commit, the notice of that folder goes. It does not matter which of the two runs
-ends first. The list then says "skipped, another run posted its result" for that folder and no longer
-asks for another run of it. A list that holds nothing but such folders goes too.
+A `tf report` summary keeps attention-first grouping with the same five-column table shape.
+The skip notice and the shared summary of a run that skipped folders are separate comments. They
+never replace the progress or the results of the other run. When the holding run posts the result
+of the same action and commit, the notice for that folder goes. It does not matter which of the two
+runs ends first. The shared summary table then shows that folder's verified result and a link to the
+holder's comment instead of `⏭️ blocked`. Rows for folders this run actually executed stay as they
+were. When every skipped row is answered that way and none of the linked results belong to this run,
+the whole shared summary comment is removed.
 
 A notice stays in these cases:
 
@@ -216,6 +252,10 @@ refused. The comment shows the settings at the time of the plan. The
 If openci-tf cannot read those recorded settings, the comment says **Settings not read**. It shows no apply or
 destroy command, because it does not know whether the settings refuse it. Plan again to see it. The plan itself
 is not affected, and nothing about who or what may be applied changes.
+
+Apply and destroy results use a short title, one table with **Folder**, **Approved plan**, and
+**Apply** or **Destroy**, then closed disclosures for the approved plan, the apply or destroy
+evidence, and **Details** (execution links, pinned plan metadata, and file links).
 
 A failed folder shows every recorded error with its file and line, up to 16, and says how many are
 left out.

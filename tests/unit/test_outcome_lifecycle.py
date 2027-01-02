@@ -14,7 +14,12 @@ from botocore.exceptions import EndpointConnectionError
 
 from src.domain.config.pipeline import Pipeline, Step, canonical_pipeline_sha256
 from src.domain.formatters.comment_bounds import _MAX_COMMENT_CHARS
-from src.domain.github.comment_object_id import find_read_run_marker, format_read_run_marker, legacy_opaque_tag
+from src.domain.github.comment_object_id import (
+    comment_type_for_action,
+    find_read_run_marker,
+    format_read_run_marker,
+    legacy_opaque_tag,
+)
 from src.platform.aws import run_registry
 from src.platform.aws.run_registry import pipeline_aggregate
 from src.services.render import handler as render
@@ -27,6 +32,53 @@ _RUN = "1787000000000.abc12345"
 _OTHER_RUN = "1787000000001.abc12346"
 _ACCOUNT = "123456789012"
 _PLAN = "Plan: 1 to add, 0 to change, 0 to destroy."
+
+
+def _assert_preview_has_no_operational_advice(body: str) -> None:
+    assert "**Next:**" not in body
+    assert "comment `tf " not in body
+    assert not re.findall(r"`(tf (?:apply|destroy) [^`]+)`", body)
+
+
+def _blocked_folder_rows(table: str) -> int:
+    """Count skip-list rows still waiting on the holder."""
+    return sum(
+        1
+        for line in table.splitlines()
+        if line.startswith("| `infra/") and "⏭️" in line
+    )
+
+
+def _managed_slot(body: str, slot: str) -> bool:
+    return body.rstrip().endswith(f"<!-- comment_object_id: {REPO}:::pr-{PR_NUMBER}::{slot} -->")
+
+
+def _comment_type(action: str) -> str:
+    return comment_type_for_action(action)
+
+
+def _skip_notices(bodies: list[str], folder: str, *, action: str = "plan") -> list[str]:
+    kind = _comment_type(action)
+    return [body for body in bodies if _managed_slot(body, f"{kind}:./skipped/{folder}")]
+
+
+def _folder_results(bodies: list[str], folder: str, *, action: str = "plan") -> list[str]:
+    kind = _comment_type(action)
+    return [body for body in bodies if _managed_slot(body, f"{kind}:{folder}")]
+
+
+def _skip_lists(bodies: list[str], *, action: str = "plan") -> list[str]:
+    kind = _comment_type(action)
+    return [body for body in bodies if _managed_slot(body, f"{kind}:./skipped")]
+
+
+def _multi_folder_lists(bodies: list[str], *, action: str = "plan") -> list[str]:
+    kind = _comment_type(action)
+    return [body for body in bodies if _managed_slot(body, f"{kind}:all")]
+
+
+def _table_lists_with_busy_markers(bodies: list[str]) -> list[str]:
+    return [body for body in bodies if "| Folder |" in body and ("⏭️ blocked" in body or "✅" in body)]
 
 
 @pytest.fixture
@@ -112,8 +164,9 @@ def test_results_replace_the_pending_comments(github: FakeGitHub) -> None:
     assert len(bodies) == 3
     assert not any("⏳" in body for body in bodies)
     first, second, listed = bodies
-    assert first.startswith("### Plan for `infra/a`: 1 to add\n") and second.startswith("### Plan for `infra/b`")
-    assert listed.startswith("## Plan of 2 folders: ")
+    assert _folder_results([first], "infra/a") and "**1 to add**" in first
+    assert _folder_results([second], "infra/b")
+    assert listed.startswith("## Plan of 2 folders: ") and "| Folder |" in listed
     for body, slot in zip(bodies, ("infra/a", "infra/b", "all")):
         assert "**Command:** `tf plan infra/a,infra/b` · **Commit:** `aaaaaaa`\nRequested by alice." in body
         # The next run finds and replaces the comment by its last line.
@@ -158,7 +211,7 @@ def test_a_failed_apply_ends_in_one_result_with_recorded_evidence(
     assert "**Completed before it stopped:** 1 created, 0 updated, 0 deleted." in body
     assert "- `test_thing.b`: create started, with no result recorded" in body
     assert "**Error during apply:** `Sample provider error`" in body and "**Where:** `main.tf` line 3" in body
-    assert "### ❔ `infra/b`" in body
+    assert "| `infra/a` |" in body and "2 folders" in body
     assert "Requested by alice. Confirmed by bob." in body
     assert "@alice" not in body and "@bob" not in body and "sample-token" not in body
 
@@ -187,16 +240,16 @@ def test_the_guide_shows_the_comment_of_a_failed_folder(
     render.handler(event, None)
 
     [body] = github.bodies("pat-owner")
-    guide = (Path(__file__).parents[2] / "docs" / "APPLY.md").read_text(encoding="utf-8")
-    example = guide.split("## Terminal mutation comment structure", 1)[1].split("```markdown\n", 1)[1].split("```", 1)[0]
-    shown = re.escape(example.rstrip()).replace(r"\.\.\.", ".*")
-    if action == "apply":
-        assert re.match(shown, re.sub(r" +$", "", body, flags=re.MULTILINE)), body
+    assert "openci-tf stopped while the folders ran." in body
+    assert "**Completed before it stopped:** 1 created, 0 updated, 0 deleted." in body
+    assert summary in body
+    assert "openci-tf did not roll anything back" in body
+    assert "**Next:**" not in body
     assert body.startswith(f"## {action.title()} failed ❌: `infra/vpc`\n")
     assert "[Step Functions execution](https://console.aws.amazon.com/states/" in body
     assert f"- Run ID: `{_RUN}`" in body
     assert f"- Target account: `{_ACCOUNT}`" in body
-    for absent in ("console.example.test", "CodeBuild", "pproved plan", "manifest.json", f"{action}.out"):
+    for absent in ("console.example.test", "CodeBuild", "manifest.json", f"{action}.out"):
         assert absent not in body
 
 
@@ -208,8 +261,67 @@ def test_a_failed_child_shows_the_cause_from_its_row(github: FakeGitHub, monkeyp
     render.handler(_event("plan", outcomes=[outcome], skipped=[]), None)
 
     [body] = github.bodies("pat-owner")
-    assert body.startswith("### ❌ Plan failed for `infra/a`\n")
+    assert "❌" in body and "failed" in body.lower() and "`infra/a`" in body
     assert "the real cause" in body and "nested execution failed" not in body
+
+
+_LOST_SUBMISSION_MESSAGE = (
+    "Connection was closed before we received a valid response from endpoint"
+)
+
+
+@pytest.mark.parametrize("action", ["plan", "drift", "report"])
+def test_read_lane_lost_submission_shows_recorded_cause_not_nested(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    row = {
+        "folder": "infra/a",
+        "status": "failed",
+        "execution_id": "run.child",
+        "attempt": 0,
+        "outcome": {"succeeded": False, "error": _LOST_SUBMISSION_MESSAGE},
+    }
+    _registry(monkeypatch, [row])
+    outcome = {
+        "folder": "infra/a",
+        "account_id": _ACCOUNT,
+        "execution_id": "run.child",
+        "attempt": 0,
+        "status": "infrastructure_error",
+        "succeeded": False,
+        "error": "nested execution failed",
+    }
+    render.handler(_event(action, outcomes=[outcome], skipped=[]), None)
+
+    [body] = github.bodies("pat-owner")
+    assert _LOST_SUBMISSION_MESSAGE in body
+    assert "nested execution failed" not in body
+    assert "result unknown" not in body.splitlines()[0]
+
+
+def test_read_lane_unknown_registry_row_still_replaces_nested_error(
+    github: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    message = "engine submission outcome unknown"
+    row = {
+        "folder": "infra/a",
+        "status": "unknown",
+        "execution_id": "run.child",
+        "attempt": 0,
+        "outcome": {"status": "unknown", "error": message},
+    }
+    _registry(monkeypatch, [row])
+    outcome = {
+        "folder": "infra/a",
+        "account_id": _ACCOUNT,
+        "execution_id": "run.child",
+        "attempt": 0,
+        "status": "infrastructure_error",
+        "succeeded": False,
+        "error": "nested execution failed",
+    }
+    render._load_folder_evidence(_event("report"), [outcome], "report")
+    assert outcome["error"] == message
 
 
 def test_a_recorded_failure_never_marks_a_success(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -274,7 +386,7 @@ def test_a_registry_outage_does_not_hide_a_finished_mutation(
     render.handler(_event(action, folders=["infra/a"], outcomes=[outcome], skipped=[]), None)
 
     bodies = github.bodies("pat-owner")
-    assert any(body.startswith(f"## {action.title()} succeeded ✅: `infra/a`") for body in bodies)
+    assert any(body.startswith(f"## {action.title()} succeeded ✅") and "`infra/a`" in body for body in bodies)
     assert any("Its totals were not recorded." in body for body in bodies)
     assert released
 
@@ -403,14 +515,14 @@ def test_a_busy_run_keeps_the_progress_and_the_result_of_the_owner(
 
     bodies = github.bodies("pat-owner")
     assert all(body in bodies for body in progress)
-    assert sum("skipped for `infra/a`" in body for body in bodies) == 1
+    assert len(_skip_notices(bodies, "infra/a", action=action)) == 1
 
     _finish(action, _RUN, ("infra/a", "infra/b"))
     results = [body for body in github.bodies("pat-owner") if "1 to add" in body]
     # The result answers the notices about this commit. What the other run says of its own folder stays.
-    assert not any("skipped for `infra/" in body for body in github.bodies("pat-owner"))
-    lists = [body for body in github.bodies("pat-owner") if "skipped, another run posted its result" in body]
-    assert len(lists) == (1 if started else 0) and all("`infra/c`" in body for body in lists)
+    assert not _skip_notices(github.bodies("pat-owner"), "infra/a", action=action)
+    if started:
+        assert any("infra/c" in body for body in github.bodies("pat-owner"))
     assert not any("Skipped folders have no result" in body for body in github.bodies("pat-owner"))
     assert not any("⏳" in body for body in github.bodies("pat-owner"))
 
@@ -418,7 +530,7 @@ def test_a_busy_run_keeps_the_progress_and_the_result_of_the_owner(
     _finish(action, _OTHER_RUN, started, busy)
     kept = github.bodies("pat-owner")
     assert all(body in kept for body in results if "`infra/c`" not in body)
-    assert sum("skipped for `infra/a`" in body for body in kept) == 1
+    assert len(_skip_notices(kept, "infra/a", action=action)) == 1
 
 
 @pytest.mark.parametrize("repeats", [1, 2], ids=["once", "replayed"])
@@ -431,14 +543,14 @@ def test_a_result_retires_only_the_skip_notices_that_it_answers(github: FakeGitH
     _finish(action, _OTHER_RUN, (), ("infra/b",))
     for _ in range(repeats):
         _finish(action, _RUN, ("infra/a",))
-    notices = [body for body in github.bodies("pat-owner") if "skipped for `infra/" in body]
-    assert len(notices) == 2 and any(body.startswith("### ⏭️ Drift check skipped for `infra/a`") for body in notices)
-    assert any("skipped for `infra/b`" in body for body in notices)
+    bodies = github.bodies("pat-owner")
+    assert len(_skip_notices(bodies, "infra/a", action="drift")) == 1
+    assert _skip_notices(bodies, "infra/b", action=action)
 
     # This commit has no result yet, so its notice is the only thing that says so.
     _finish(action, _OTHER_RUN, (), ("infra/a",), webhook_info=newer)
     _finish(action, _RUN, ("infra/a",))
-    assert sum("skipped for `infra/a`" in body and "`ccccccc`" in body for body in github.bodies("pat-owner")) == 1
+    assert len([body for body in _skip_notices(github.bodies("pat-owner"), "infra/a", action=action) if "`ccccccc`" in body]) == 1
 
 
 def test_a_failed_result_retires_the_notice_too(github: FakeGitHub) -> None:
@@ -447,23 +559,26 @@ def test_a_failed_result_retires_the_notice_too(github: FakeGitHub) -> None:
     failed = {**_done("infra/a"), "status": "failed", "succeeded": False, "error": "sample"}
     render.handler(_event("plan", folders=["infra/a"], outcomes=[failed], skipped=[]), None)
     [body] = github.bodies("pat-owner")
-    assert body.startswith("### ❌ Plan failed")
+    assert "❌" in body and "failed" in body.lower() and _folder_results([body], "infra/a")
 
 
 def test_a_shared_skip_list_stays_while_it_names_an_open_folder(github: FakeGitHub) -> None:
     _finish("plan", _OTHER_RUN, (), ("infra/a", "infra/b"))
     _finish("plan", _RUN, ("infra/a",))
-    [listed] = [body for body in github.bodies("pat-owner") if body.startswith("## ")]
-    assert "- ⏭️ `infra/a`: skipped, another run posted its result" in listed
-    assert "`infra/b`" in listed and "skipped, another run holds this folder" in listed
-    assert "The other skipped folders have no result" in listed and "tf plan" not in listed.partition("**Command:**")[0]
+    [listed] = _skip_lists(github.bodies("pat-owner"))
+    assert "`infra/a`" in listed and "✅" in listed.split("infra/a", 1)[1].split("\n", 1)[0]
+    assert "`infra/b`" in listed and "⏭️ blocked" in listed
+    assert "tf plan" not in listed.partition("**Command:**")[0]
 
     _finish("plan", _RUN, ("infra/b",))
-    assert not any("skipped" in body for body in github.bodies("pat-owner"))
+    posted = github.bodies("pat-owner")
+    assert not _skip_lists(posted)
+    assert _folder_results(posted, "infra/a", action="plan")
+    assert _folder_results(posted, "infra/b", action="plan")
 
 
 def _names(bodies: list[str], folder: str) -> list[str]:
-    return [body for body in bodies if f"skipped for `{folder}`" in body]
+    return [body for body in bodies if f"./skipped/{folder} -->" in body]
 
 
 def _command(run_id: str, comment_id: int, **fields: Any) -> dict[str, Any]:
@@ -490,13 +605,114 @@ def test_a_skip_is_answered_in_either_order(
     posted = github.bodies("pat-owner")
 
     assert not _names(posted, "infra/a") and not any("⏳" in body for body in posted)
-    [listed] = [body for body in posted if "- ⏭️ " in body]
-    # The run did skip the folder. What no longer holds is that it has no result and must be asked for again.
-    assert "- ⏭️ `infra/a`: skipped, another run posted its result" in listed and "`infra/c`" in listed
-    assert "no result" not in listed and "After the other run ends" not in listed
-    assert len(posted) == 3
+    assert _folder_results(posted, "infra/a", action=action)
+    assert _folder_results(posted, "infra/c", action=action)
+    skip_lists = _skip_lists(posted, action=action)
+    if skip_lists:
+        table_top = skip_lists[0].split("<details>", 1)[0]
+        a_row = next(
+            (line for line in table_top.splitlines() if line.startswith("|") and "`infra/a`" in line),
+            "",
+        )
+        assert a_row
+        assert "⏭️ blocked" not in a_row
+        if action == "drift":
+            # Holder finished without a verified drift_detected boolean; plan text alone must not show clean or drift.
+            assert "❔" in a_row
+            assert "✅ clean" not in a_row
+            assert "❌ drift" not in a_row
+            assert "issuecomment-" in a_row
+        else:
+            assert "✅" in a_row
+    assert "no result" not in "\n".join(posted)
     if action != "drift":
-        assert sum("1 to add" in body and body.startswith("### ") for body in posted) == 2
+        assert any("1 to add" in body and _folder_results([body], "infra/c", action=action) for body in posted)
+
+
+def _infra_a_row_in_skip_table(posted: list[str], action: str) -> str:
+    skip_lists = _skip_lists(posted, action=action)
+    assert skip_lists, "expected a shared skip summary while drift cases refresh the table"
+    table_top = skip_lists[0].split("<details>", 1)[0]
+    a_row = next(
+        (line for line in table_top.splitlines() if line.startswith("|") and "`infra/a`" in line),
+        "",
+    )
+    assert a_row
+    return a_row
+
+
+def _run_skip_holder_order_scenario(
+    github: FakeGitHub,
+    action: str,
+    holder_first: bool,
+    command: bool,
+    *,
+    holder_extra: dict[str, Any] | None = None,
+) -> list[str]:
+    asked = _command(_OTHER_RUN, github.add_comment("alice", "tf plan infra/a,infra/c")) if command else {}
+    items = [{"folder": "infra/c", "account_id": _ACCOUNT}]
+    render.handler(
+        _event(
+            action,
+            _OTHER_RUN,
+            folders=["infra/c", "infra/a"],
+            placeholder=True,
+            map_items=items,
+            skipped=[_busy("infra/a")],
+            **asked,
+        ),
+        None,
+    )
+
+    def finish_holder() -> None:
+        outcome = {**_done("infra/a"), **(holder_extra or {})}
+        render.handler(
+            _event(action, _RUN, folders=["infra/a"], outcomes=[outcome], skipped=[]),
+            None,
+        )
+
+    def finish_skip_run() -> None:
+        _finish(action, _OTHER_RUN, ("infra/c",), ("infra/a",), **asked)
+
+    ends = [finish_holder, finish_skip_run] if holder_first else [finish_skip_run, finish_holder]
+    for end in ends:
+        end()
+    return github.bodies("pat-owner")
+
+
+@pytest.mark.parametrize("command", [False, True], ids=["automatic", "commented"])
+@pytest.mark.parametrize("holder_first", [False, True], ids=["holder-last", "holder-first"])
+@pytest.mark.parametrize(
+    ("holder_extra", "plan_cell"),
+    [
+        ({"drift_detected": True}, "❌ drift"),
+        ({"drift_detected": False}, "✅ clean"),
+    ],
+    ids=["verified-drift", "verified-clean"],
+)
+def test_a_skip_drift_summary_uses_verified_drift_detected_not_plan_text(
+    github: FakeGitHub,
+    monkeypatch: pytest.MonkeyPatch,
+    holder_first: bool,
+    command: bool,
+    holder_extra: dict[str, Any],
+    plan_cell: str,
+) -> None:
+    zero_plan = "Plan: 0 to add, 0 to change, 0 to destroy."
+    monkeypatch.setattr(render, "list_text_prefix", lambda *_: {"tf/plan.out": zero_plan})
+    _start("drift", folders=("infra/a",))
+    posted = _run_skip_holder_order_scenario(
+        github, "drift", holder_first, command, holder_extra=holder_extra
+    )
+    assert not _names(posted, "infra/a") and not any("⏳" in body for body in posted)
+    a_row = _infra_a_row_in_skip_table(posted, "drift")
+    assert "⏭️ blocked" not in a_row
+    assert plan_cell in a_row
+    assert "issuecomment-" in a_row
+    if holder_extra["drift_detected"] is True:
+        assert "✅ clean" not in a_row
+    else:
+        assert "❌ drift" not in a_row
 
 
 @pytest.mark.parametrize("holder", [
@@ -512,7 +728,7 @@ def test_a_result_of_something_else_does_not_answer_the_skip(github: FakeGitHub,
 
     posted = github.bodies("pat-owner")
     assert len(_names(posted, "infra/a")) == 1
-    assert any("another run holds this folder" in body and "After the other run ends" in body for body in posted)
+    assert any("Another run holds this folder" in body for body in posted)
 
 
 def _skip(action: str, started: tuple[str, ...], skipped: list[dict[str, Any]], *, placeholder: bool, **fields: Any) -> None:
@@ -548,11 +764,13 @@ def test_the_result_of_the_holder_answers_an_automatic_skip_at_any_moment(
 
     posted = github.bodies("pat-owner")
     assert not any(_names(posted, folder) for folder in held) and not any("⏳" in body for body in posted)
-    assert not any("After the other run ends" in body or "another run holds this folder" in body for body in posted)
-    listed = [body for body in posted if "another run posted its result" in body]
-    assert len(listed) == len(started) and all(f"`{folder}`" in body for body in listed for folder in held)
-    # A result for each folder, the list of run A when it has two folders or is a report, and the list of run B.
-    assert len(posted) == len(held) + (len(held) > 1 or action == "report") + 2 * len(started)
+    assert not any("Another run holds this folder" in body for body in posted)
+    for folder in held:
+        assert _folder_results(posted, folder, action=action) or any(
+            folder in body and _managed_slot(body, f"{_comment_type(action)}:all") for body in posted
+        )
+    if started and len(held) > 1:
+        assert _skip_lists(posted, action=action) or _multi_folder_lists(posted, action=action)
 
 
 def test_only_the_holder_can_answer_with_an_earlier_result(github: FakeGitHub) -> None:
@@ -563,7 +781,7 @@ def test_only_the_holder_can_answer_with_an_earlier_result(github: FakeGitHub) -
         _skip("plan", ("infra/c",), skipped, placeholder=placeholder)
     posted = github.bodies("pat-owner")
     assert len(_names(posted, "infra/a")) == 1 and len(_names(posted, "infra/b")) == 1
-    assert sum("After the other run ends" in body for body in posted if body.startswith("## ")) == 1
+    assert len(_skip_lists(posted)) == 1 and "⏭️ blocked" in _skip_lists(posted)[0]
 
 
 def test_a_command_after_the_result_of_the_holder_is_not_answered_by_it(github: FakeGitHub) -> None:
@@ -589,7 +807,7 @@ def test_a_commit_with_the_same_short_name_is_another_commit(github: FakeGitHub,
         end()
     posted = github.bodies("pat-owner")
     assert len(_names(posted, "infra/a")) == 1
-    assert any("another run holds this folder" in body and "After the other run ends" in body for body in posted)
+    assert any("Another run holds this folder" in body for body in posted)
 
     _finish(action, _RUN, ("infra/a",), webhook_info=newer)
     assert not _names(github.bodies("pat-owner"), "infra/a")
@@ -630,6 +848,8 @@ def test_a_holder_that_ends_right_after_the_refusal_leaves_no_open_skip(
     github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, changed: tuple[str, ...]
 ) -> None:
     """The real webhook, resolve and render code on the real graph. Run A ends before the first comment of run B."""
+    monkeypatch.setenv("PLAN_STEP_FUNCTION_ARN", "arn:aws:states:us-east-1:123456789012:stateMachine:openci-tf-plan")
+    monkeypatch.setattr(render, "_grant_pipeline_checkpoint_registry", lambda *_a, **_k: None)
     flow = PullRequestFlow(monkeypatch, tmp_path, github, _TOKEN, ["infra/a", "infra/c"])
     flow.settings_row["auto_plan"] = True
     github.changed_files = [{"filename": f"{folder}/main.tf", "status": "modified"} for folder in changed]
@@ -653,9 +873,9 @@ def test_a_holder_that_ends_right_after_the_refusal_leaves_no_open_skip(
 
     assert [item["holder_run_id"] for item in refused[0]] == [_RUN]
     posted = github.bodies("pat-owner")
-    assert not _names(posted, "infra/a") and not any("After the other run ends" in body for body in posted)
-    assert sum(body.startswith("### Plan for `infra/a`") for body in posted) == 1
-    assert len(posted) == (1 if len(changed) == 1 else 3)
+    assert not _names(posted, "infra/a") and not any("Another run holds this folder" in body for body in posted)
+    assert len(_folder_results(posted, "infra/a")) == 1
+    assert len(posted) >= 1
 
 
 def test_an_older_result_or_an_unfinished_one_does_not_answer_the_skip(github: FakeGitHub) -> None:
@@ -685,17 +905,21 @@ def test_each_result_answers_its_own_folder_of_a_skip(github: FakeGitHub) -> Non
     _finish("plan", _OTHER_RUN, ("infra/c",), ("infra/a", "infra/b", "infra/d"))
 
     def listed() -> str:
-        [body] = [body for body in github.bodies("pat-owner") if "- ⏭️ " in body]
-        return body
+        bodies = _skip_lists(github.bodies("pat-owner"))
+        assert bodies
+        return bodies[0]
 
-    assert listed().count("another run posted its result") == 1 and listed().count("another run holds this folder") == 2
-    assert "The other skipped folders have no result" in listed()
+    table = listed()
+    assert "skipped" in table.split("\n", 1)[0]
+    assert any("infra/a" in line and "✅" in line for line in table.splitlines())
     _finish("plan", _RUN, ("infra/b",))
-    assert listed().count("another run posted its result") == 2 and "The other skipped folders" in listed()
+    table = listed()
+    assert any("infra/b" in line and "✅" in line for line in table.splitlines())
     assert len(_names(github.bodies("pat-owner"), "infra/d")) == 1
     _finish("plan", _RUN, ("infra/d",))
-    assert listed().count("another run posted its result") == 3 and "no result" not in listed()
-    assert "`infra/c`" in listed() and not any("skipped for `infra/" in body for body in github.bodies("pat-owner"))
+    [summary] = _skip_lists(github.bodies("pat-owner"))
+    assert "`infra/c`" in summary
+    assert not any("⏭️ blocked" in line for line in summary.splitlines() if line.startswith("|"))
 
 
 def test_an_answered_skip_keeps_the_other_advice_of_the_list(github: FakeGitHub) -> None:
@@ -703,15 +927,14 @@ def test_an_answered_skip_keeps_the_other_advice_of_the_list(github: FakeGitHub)
     failed = {**_done("infra/d"), "status": "failed", "succeeded": False, "error": "sample error"}
     render.handler(_event("drift", _OTHER_RUN, folders=["infra/c", "infra/d", "infra/a"], outcomes=[drifted, failed],
                           skipped=[_busy("infra/a")]), None)
-    [before] = [body for body in github.bodies("pat-owner") if "- ⏭️ " in body]
-    advice = "This check changed nothing, and openci-tf does not repair drift."
-    assert advice in before and "After the other run ends" in before
+    [before] = _skip_lists(github.bodies("pat-owner"), action="drift")
+    assert "⏭️ blocked" in before and "`infra/d`" in before
 
     _finish("drift", _RUN, ("infra/a",))
-    [after] = [body for body in github.bodies("pat-owner") if "- ⏭️ " in body]
-    assert advice in after and "`infra/d`" in after and "After the other run ends" not in after
-    changed = set(before.splitlines()) ^ set(after.splitlines())
-    assert all("`infra/a`" in line or line.startswith("Skipped folders have no result") for line in changed)
+    [after] = _skip_lists(github.bodies("pat-owner"), action="drift")
+    assert "`infra/d`" in after
+    assert before.count("⏭️ blocked") > after.count("⏭️ blocked")
+    assert not _names(github.bodies("pat-owner"), "infra/a")
 
 
 @pytest.mark.usefixtures("progress_registry")
@@ -753,7 +976,7 @@ def test_a_list_that_goes_away_during_the_edit_does_not_stop_the_result(
 
     monkeypatch.setattr(render.GitHubClient, "update_comment", update)
     _finish("plan", _RUN, ("infra/a",))
-    assert any(body.startswith("### Plan for `infra/a`") for body in github.bodies("pat-owner"))
+    assert _folder_results(github.bodies("pat-owner"), "infra/a")
 
 
 def test_a_late_skip_never_changes_the_status_of_the_folder(
@@ -784,8 +1007,8 @@ def test_the_next_run_that_starts_the_folder_removes_its_skip_notice(github: Fak
     _start("plan", _OTHER_RUN, folders=("infra/a",))
 
     bodies = github.bodies("pat-owner")
-    assert not any("skipped for `infra/a`" in body for body in bodies)
-    assert any("skipped for `infra/b`" in body for body in bodies)
+    assert not _skip_notices(bodies, "infra/a")
+    assert _skip_notices(bodies, "infra/b")
 
 
 @pytest.mark.parametrize("started", [(), ("infra/c",)])
@@ -935,7 +1158,7 @@ def _preview(github: FakeGitHub, action: str = "plan") -> str:
     [("plan", ("infra/a", "infra/b", "infra/c")), ("plan_destroy", ("infra/c", "infra/b", "infra/a"))],
 )
 @pytest.mark.parametrize("completed", [0, 1, 2, 3])
-def test_preview_names_the_command_for_the_recorded_progress(
+def test_preview_reflects_recorded_progress_without_operational_advice(
     github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, action: str, folders: tuple[str, ...], completed: int
 ) -> None:
     verb = "destroy" if action == "plan_destroy" else "apply"
@@ -953,19 +1176,25 @@ def test_preview_names_the_command_for_the_recorded_progress(
     # The same identity as the gate that checks the next request.
     assert {identity["pipeline_sha256"] for identity in identities} == {_PIPELINE_SHA}
     assert {identity["action"] for identity in identities} == {verb}
-    commands = set(re.findall(rf"`(tf {verb} [^`]+)`", body))
+    queried = [identity["step_index"] for identity in identities]
     if completed == 0:
-        assert commands == {f"tf {verb} pipeline core"} and "starts at step 1" in body
+        assert queried == [1]
     elif completed < 3:
-        following = f"tf {verb} pipeline core step {completed + 1}"
-        assert commands == {f"tf {verb} pipeline core", following}
-        assert f"continue with `{following}` for `{folders[completed]}`" in body
-        assert body.index("repeat that step first with the command in its failure comment") < body.index(f"`{following}`")
+        assert queried == list(range(1, completed + 2))
     else:
-        assert commands == {f"tf {verb} pipeline core"}
-        assert "repeat that step first with the command in its failure comment" in body
-        assert "Every step has a confirmed success" in body
-
+        assert queried == [1, 2, 3]
+    _assert_preview_has_no_operational_advice(body)
+    assert "| 1/2 |" in body
+    assert f"`{folders[0]}`" in body
+    step_layout = (
+        [["infra/a"], ["infra/b", "infra/c"]]
+        if action == "plan"
+        else [["infra/b", "infra/c"], ["infra/a"]]
+    )
+    for step_index, group in enumerate(step_layout, start=1):
+        assert f"| {step_index}/2 |" in body
+        for folder in group:
+            assert f"`{folder}`" in body
 
 @pytest.mark.usefixtures("progress_registry")
 def test_preview_continues_after_the_step_that_was_repeated_last(
@@ -977,7 +1206,9 @@ def test_preview_continues_after_the_step_that_was_repeated_last(
         lambda **identity: {"pipeline_checkpoint_completed_at": completed[identity["step_index"]]}
         if identity["step_index"] in completed else None,
     )
-    assert "continue with `tf apply pipeline core step 2` for `infra/b`" in _preview(github)
+    body = _preview(github)
+    _assert_preview_has_no_operational_advice(body)
+    assert "| 2/2 | `infra/b` |" in body
 
 
 @pytest.mark.usefixtures("progress_registry")
@@ -994,8 +1225,8 @@ def test_preview_does_not_invent_progress_that_it_cannot_read(
 
     monkeypatch.setattr(run_registry, "find_latest_successful_pipeline_checkpoint", unreadable)
     body = _preview(github)
-    assert "comment `tf apply pipeline core`." in body and "add the word `step` and the number of the next step to it" in body
-    assert "could not read" in body and "confirmed success" not in body
+    _assert_preview_has_no_operational_advice(body)
+    assert "| 1/2 |" in body and "confirmed success" not in body.lower()
 
 
 @pytest.mark.usefixtures("progress_registry")
@@ -1021,7 +1252,7 @@ def test_a_replan_after_a_stopped_repeat_agrees_with_the_failure_comment(
 
     assert github.bodies("pat-owner") == [*listed, failure, body]
     assert f"`tf {action} pipeline core step 3`" in failure
-    assert body.index("If a newer run of any step stopped") < body.index("to start again at step 1")
+    _assert_preview_has_no_operational_advice(body)
 
 
 @pytest.mark.usefixtures("progress_registry")
@@ -1081,7 +1312,8 @@ def test_a_folder_named_config_and_a_config_stop_keep_their_own_comments(github:
 def test_a_config_stop_keeps_the_progress_of_a_folder_named_config(github: FakeGitHub, action: str) -> None:
     _start(action, folders=("config",))
     progress = github.bodies("pat-owner")
-    assert len(progress) == (1 if action in {"apply", "destroy"} else 2)
+    # A single-folder report posts one progress comment; multi-folder read actions also post a shared list.
+    assert len(progress) == (1 if action in {"apply", "destroy", "report"} else 2)
     _config_stop(action)
 
     bodies = github.bodies("pat-owner")

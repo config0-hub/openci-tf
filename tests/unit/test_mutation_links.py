@@ -5,6 +5,8 @@
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 from unittest.mock import MagicMock
 
@@ -13,6 +15,7 @@ import pytest  # type: ignore[import-not-found]
 from botocore.exceptions import ClientError, ReadTimeoutError
 
 from src.core.errors import EngineAckError
+from src.domain.formatters.artifacts import mutation_terminal_comment
 from src.domain.formatters.console_urls import (
     codebuild_build_url,
     is_valid_codebuild_build_id,
@@ -245,7 +248,7 @@ def test_codebuild_url_can_wrap_destination_in_identity_center_shortcut():
 
 
 def test_start_run_routes_read_plan_to_read_outer(monkeypatch):
-    monkeypatch.setenv("STEP_FUNCTION_ARN", "arn:read")
+    monkeypatch.setenv("PLAN_STEP_FUNCTION_ARN", "arn:read")
     monkeypatch.setenv("APPLY_STEP_FUNCTION_ARN", "arn:apply")
     monkeypatch.setenv("DESTROY_STEP_FUNCTION_ARN", "arn:destroy")
     request = github_run_request(
@@ -313,10 +316,78 @@ def test_mutation_infrastructure_error_renders_failed_not_succeeded(monkeypatch)
         pr_number=7,
     )
 
-    assert body.startswith("## Apply failed ❌: the run configuration could not be resolved")
+    assert body.startswith("## Apply failed ❌")
+    assert "configuration resolution failed" in body
     assert "This run changed nothing." in body
     assert "Apply succeeded" not in body
     assert "configuration resolution failed" in body
+
+
+_BUILD_ID = "openci-tf-worker:11111111-2222-3333-4444-555555555555"
+
+
+@pytest.mark.skipif(not os.environ.get("OPENCI_TF_LAYOUT_SAMPLES"), reason="sample export disabled")
+def test_write_mutation_executor_terminal_samples(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Write terminal apply/destroy bodies for manual review. Set OPENCI_TF_LAYOUT_SAMPLES=<dir>."""
+    monkeypatch.setenv("ENGINE_CODEBUILD_PROJECT_NAME", "openci-tf-worker")
+    monkeypatch.setenv("ENGINE_CODEBUILD_ACCOUNT_ID", MAIN_ACCOUNT_ID)
+    monkeypatch.setenv("AWS_CONSOLE_START_URL", "https://d-9567aa6b98.awsapps.com/start")
+    monkeypatch.setenv("AWS_CONSOLE_ROLE_NAME", "AWSAdministratorAccess")
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+
+    codebuild_url = _mutation_codebuild_url({"codebuild_build_id": _BUILD_ID})
+    assert codebuild_url is not None
+
+    root = Path(os.environ["OPENCI_TF_LAYOUT_SAMPLES"])
+    root.mkdir(parents=True, exist_ok=True)
+    common = {
+        "folder": "network",
+        "account_id": MAIN_ACCOUNT_ID,
+        "commit_hash": "a" * 40,
+        "succeeded": True,
+        "pinned_plan_artifact": "plan.tfplan",
+        "console_url": "https://example.test/states",
+        "codebuild_url": codebuild_url,
+        "codebuild_account_id": MAIN_ACCOUNT_ID,
+        "plan_show_text": "Plan: 1 to add, 0 to change, 0 to destroy.",
+        "plan_show_pointer": None,
+        "run_id": "1787000000000.abc12345",
+        "repo_name": "org/repo",
+        "pr_number": 7,
+        "state": "succeeded",
+    }
+    samples = {
+        "apply-codebuild-terminal.md": mutation_terminal_comment(
+            action="apply", execution_target="codebuild", **common
+        ),
+        "destroy-codebuild-terminal.md": mutation_terminal_comment(
+            action="destroy",
+            execution_target="codebuild",
+            **{**common, "pinned_plan_artifact": "destroy.plan.tfplan"},
+        ),
+        "apply-lambda-terminal.md": mutation_terminal_comment(
+            action="apply",
+            execution_target="lambda",
+            **{**common, "codebuild_url": None},
+        ),
+        "destroy-lambda-terminal.md": mutation_terminal_comment(
+            action="destroy",
+            execution_target="lambda",
+            **{**common, "codebuild_url": None, "pinned_plan_artifact": "destroy.plan.tfplan"},
+        ),
+    }
+    for name, body in samples.items():
+        (root / name).write_text(body + "\n", encoding="utf-8")
+    for name in ("apply-lambda-terminal.md", "destroy-lambda-terminal.md"):
+        body = samples[name]
+        assert "cannot be stopped" not in body
+        assert "CodeBuild" not in body
+        assert "ran on Lambda." in body
+    assert "This apply ran on Lambda." in samples["apply-lambda-terminal.md"]
+    assert "This destroy ran on Lambda." in samples["destroy-lambda-terminal.md"]
+    assert "[CodeBuild job]" in samples["apply-codebuild-terminal.md"]
+    assert "[CodeBuild job]" in samples["destroy-codebuild-terminal.md"]
+    assert "d-9567aa6b98.awsapps.com" in codebuild_url
 
 
 def test_outer_execution_url_differs_from_inner_execution_url():

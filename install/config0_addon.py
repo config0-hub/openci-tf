@@ -30,11 +30,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-API_CALLER_ACTIONS = ["plan", "drift", "report"]
-API_CALLER_ARTIFACT_CLASSES = ["manifest", "json", "text"]
 MINIMUM_TOFU_VERSION = (1, 10)
 
-_ROLE_ARN = re.compile(r"^arn:aws:iam::\d{12}:role/.+$")
 _ACCOUNT_ID = re.compile(r"^\d{12}$")
 
 
@@ -82,24 +79,6 @@ def image_tag() -> str:
     return tag
 
 
-def build_api_caller_policy(role_arns: list[str], trigger_id: str) -> dict[str, dict]:
-    """One api_caller_policy_json entry per tenant executor role: plan|drift|report only."""
-    for arn in role_arns:
-        if not _ROLE_ARN.fullmatch(arn):
-            raise InstallError(f"--api-caller-role-arn must be an IAM role ARN, got {arn!r}")
-    if role_arns and not trigger_id:
-        raise InstallError("--trigger-id is required when --api-caller-role-arn is set")
-    return {
-        arn: {
-            "trigger_ids": [trigger_id],
-            "actions": list(API_CALLER_ACTIONS),
-            "artifact_classes": list(API_CALLER_ARTIFACT_CLASSES),
-            "binary_plan": False,
-        }
-        for arn in role_arns
-    }
-
-
 def prepare_root(args: argparse.Namespace, root: str, state_key: str, tfvars: list[str]) -> Path:
     """Write tfvars and an S3 backend (no lock table), then init with use_lockfile."""
     root_dir = REPO_ROOT / root
@@ -121,7 +100,6 @@ def prepare_root(args: argparse.Namespace, root: str, state_key: str, tfvars: li
 
 def deploy_tfvars(args: argparse.Namespace) -> list[str]:
     """The full infra/deploy variable set shared by the ecr and deploy stages."""
-    policy = build_api_caller_policy(args.api_caller_role_arn, args.trigger_id or "")
     return [
         f"aws_region={args.region}",
         f"project_name={args.project_name}",
@@ -130,7 +108,6 @@ def deploy_tfvars(args: argparse.Namespace) -> list[str]:
         f"state_bucket_name={args.state_bucket}",
         f"engine_name={args.engine_name}",
         f"target_account_ids={json.dumps(sorted(set(args.target_account_id)))}",
-        f"api_caller_policy_json={json.dumps(policy)}",
     ]
 
 
@@ -219,17 +196,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--engine-name",
         required=True,
         help="Name prefix of the tenant's existing AWS execution engine (<name>-init-job, <name>-codebuild, <name>-worker, <name>-finalizer)",
-    )
-    parser.add_argument(
-        "--trigger-id",
-        default="",
-        help="Registered repository trigger id granted to --api-caller-role-arn entries",
-    )
-    parser.add_argument(
-        "--api-caller-role-arn",
-        action="append",
-        default=[],
-        help="Tenant executor role ARN granted exactly plan|drift|report on the runs API (repeatable)",
     )
     parser.add_argument(
         "--target-account-id",

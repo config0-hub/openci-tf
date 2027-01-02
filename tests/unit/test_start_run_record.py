@@ -105,6 +105,8 @@ def aws(monkeypatch: pytest.MonkeyPatch) -> _Aws:
     monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
     monkeypatch.delenv("RUN_HISTORY_RETENTION_DAYS", raising=False)
     monkeypatch.setenv("STEP_FUNCTION_ARN", _STATE_MACHINE)
+    monkeypatch.setenv("PLAN_STEP_FUNCTION_ARN", _STATE_MACHINE)
+    monkeypatch.setenv("APPLY_REQUEST_STEP_FUNCTION_ARN", _STATE_MACHINE)
     return fake
 
 
@@ -165,6 +167,7 @@ def test_run_row_for_pipeline_command(aws: _Aws) -> None:
         "created_at": _NOW,
         "updated_at": _NOW,
         "expire_ttl": _NOW + 90 * 86_400,
+        "outer_state_machine_arn": _STATE_MACHINE,
         "pipeline": "proj1",
         "pipeline_step": 2,
         "command_comment_id": 4242,
@@ -195,6 +198,7 @@ def test_run_row_for_api_run(aws: _Aws) -> None:
         "created_at": _NOW,
         "updated_at": _NOW,
         "expire_ttl": _NOW + 90 * 86_400,
+        "outer_state_machine_arn": _STATE_MACHINE,
     }
 
 

@@ -4,16 +4,18 @@
 
 from __future__ import annotations
 
-import json
 import re
 
 import pytest
 
-from src.domain.formatters.intent import intent_json_block, intent_success_comment
+from src.domain.formatters.intent import (
+    intent_confirmation_payload,
+    intent_json_block,
+    intent_success_comment,
+    parse_intent_confirmation_json,
+)
 from src.domain.intent.models import IntentRecord
 from src.domain.intent.token import mint_intent_id
-
-_FENCED_JSON = re.compile(r"```json\n(?P<payload>\{.*\})\n```", re.DOTALL)
 
 
 def _record(**overrides) -> IntentRecord:
@@ -34,22 +36,14 @@ def _record(**overrides) -> IntentRecord:
 
 
 def _parse_block(body: str) -> dict:
-    match = _FENCED_JSON.search(body)
-    assert match is not None, f"no fenced JSON block in comment:\n{body}"
-    return json.loads(match.group("payload"))
+    return parse_intent_confirmation_json(body)
 
 
 def test_pipeline_intent_comment_json_block_round_trips_every_field() -> None:
     record = _record(pipeline="data/primary", step_index=2, step_count=3)
     body = intent_success_comment(record, reviews=[])
     parsed = _parse_block(body)
-    assert parsed == {
-        "intent_id": record.intent_id,
-        "confirm_token": record.token,
-        "expires_at": record.expires_at,
-        "pipeline": record.pipeline,
-        "step": record.step_index,
-    }
+    assert parsed == intent_confirmation_payload(record)
     # The human-readable text stays; the block is additive.
     assert body.startswith("## Confirm this apply: pipeline `data/primary` step 2 of 3, `infra/vpc`\n")
     assert f"tf apply confirm {record.token}" in body

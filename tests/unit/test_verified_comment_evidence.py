@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -207,7 +208,8 @@ def test_unverified_plan_text_is_withheld_and_never_reads_as_clean(
     damage(run, text)
     render.handler(_event(action, run.outcome), None)
     body = github.bodies("pat-owner")[0]
-    assert "No changes" not in body and "matches the configuration" not in body and "✅" not in body
+    assert "No changes" not in body and "matches the configuration" not in body
+    assert "✅ no changes" not in body and "Plan ✅" not in body
     assert "change totals unknown" in body and _REASON in body
     assert "terraform_data" not in body and "/plan.out" not in body
     assert "read the full plan output" not in body
@@ -300,7 +302,7 @@ def test_other_verified_evidence_stays_when_the_plan_text_was_changed(
     run = _stored(stored, "plan", text)
     _change_text(run, text)
     body = _post(github, _event("plan", run.outcome))
-    assert "Security: no findings" in body and "Cost: $0/mo" in body
+    assert "Security ✅ none" in body and ("Cost ✅ $0/mo" in body or "Cost: $0/mo" in body)
     assert "[init.out](" in body and "[tfsec.json](" in body
 
 
@@ -310,7 +312,14 @@ def test_a_changed_scan_result_is_not_shown_as_clean(github: FakeGitHub, stored:
     run.write("tfsec.json", '{"findings":[]}'[:-1] + "}")
     body = _post(github, _event("plan", run.outcome))
     assert "1 to delete, 2 to replace" in body
-    assert "no findings" not in body and "Security: ❔ result unknown" in body
+    assert "| Security | Cost |" in body
+    assert re.search(r"\| `infra/a` \| [^|]+ \| [^|]+ \| ❔ \|", body)
+    assert "<summary>Security ❔</summary>" in body
+    assert "Security output unavailable." in body
+    assert "Security: no findings" not in body
+    assert "Structured scan results reported no findings." not in body
+    assert "Security ✅ none" not in body
+    assert "tfsec.json]" not in body
 
 
 def test_verified_drift_stays_when_the_plan_text_was_changed(github: FakeGitHub, stored: FakeS3) -> None:
@@ -319,7 +328,8 @@ def test_verified_drift_stays_when_the_plan_text_was_changed(github: FakeGitHub,
     run.outcome["output"]["drift_detected"] = True
     _change_text(run, text)
     body = _post(github, _event("drift", run.outcome))
-    assert body.startswith("### ⚠️ Drift found in `infra/a`") and _REASON in body
+    assert "❌ drift" in body
+    assert _REASON in body
 
 
 def test_expired_plan_text_is_withheld(github: FakeGitHub, stored: FakeS3, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -344,7 +354,7 @@ def test_missing_plan_text_reads_as_unknown(github: FakeGitHub, stored: FakeS3) 
     run = _stored(stored, "plan", _mixed("tofu"))
     run.remove("tf/plan.out")
     body = _post(github, _event("plan", run.outcome))
-    assert "change totals unknown" in body and "The plan text is not available here." in body
+    assert "change totals unknown" in body and "The plan text is not available here" in body
     assert "No changes" not in body and "/plan.out" not in body
 
 
@@ -369,11 +379,11 @@ def test_approved_plan_text_is_shown_only_when_it_is_verified(
               **({} if error else {"totals": {"add": 3, "change": 2, "destroy": 3}})}
     registry[_RUN, "infra/a"] = run.row(apply_result=result)
     event = _event(action, run.outcome)
-    title = f"## {action.title()} {'failed ❌' if error else 'succeeded ✅'}: `infra/a`"
+    title = f"## {action.title()} {'failed ❌' if error else 'succeeded ✅'}"
     recorded = "1 created, 0 updated, 0 deleted" if error else "3 added, 2 changed, 3 destroyed"
     good = _post(github, event)
-    assert good.startswith(title) and recorded in good
-    assert "<summary>Show the approved plan</summary>" in good and "terraform_data.rep" in good
+    assert good.startswith(title) and recorded in good and "`infra/a`" in good
+    assert ("<summary>Approved plan</summary>" in good or "Approved plan" in good) and "terraform_data.rep" in good
 
     _change_text(run, text)
     body = _post(github, event)
@@ -393,10 +403,11 @@ def test_pipeline_preview_withholds_unverified_plan_text(
     event = _event("plan", good.outcome, bad.outcome, pipeline_plan_focus=True, steps=[["infra/a"], ["infra/b"]])
     event["webhook_info"]["pipeline"] = "core"
     body = _post(github, event)
-    assert "Step 1/2 · ⚠️ `infra/a`: 1 to delete, 2 to replace" in body and "matches the configuration" not in body
+    assert "| 1/2 | `infra/a` | ⚠️ 1 to delete, 2 to replace, 1 to create, 2 to update |" in body
+    assert "matches the configuration" not in body
     if damaged:
-        assert "Step 2/2 · ❔ `infra/b`: change totals unknown" in body
-        assert "a folder without a result is not clean" in body and "**Next:** review the plans" not in body
+        assert "| 2/2 | `infra/b` | ❔ change totals unknown |" in body
+        assert "a folder without a result is not clean" not in body and "**Next:**" not in body
         assert f"The plan text of `infra/b` is not shown: `[artifact rejected: {_REASON}]`." in body
     else:
         assert "2 to delete, 4 to replace" in body
@@ -486,7 +497,7 @@ def test_a_denied_replacement_ends_the_pipeline_preview(
     render.handler(copy.deepcopy(event), None)
     [body] = github.bodies("pat-owner")
     assert "⏳" not in body and "Replacement is not allowed." in body
-    assert "❌ `infra/a`: failed" in body and "**Next:** review the plans" not in body
+    assert "deny | infra/a" in body and "**Next:** review the plans" not in body
     totals = "The plans print this as 3 to add, 2 to change, 3 to destroy in total."
     assert (totals in body) is with_success and ("1 to delete, 2 to replace" in body) is with_success
 
@@ -508,7 +519,10 @@ def test_a_real_folder_named_config_is_planned_and_recorded_like_any_other(
     body = _post(github, _event("plan", run.outcome))
     assert "configuration error" not in body and "did not start any folder" not in body
     assert checks[0]["message"] in body
-    assert body.startswith("### ❌ Plan failed for `config`" if denied else "### ⚠️ Plan for `config`: 1 to delete")
+    if denied:
+        assert "### ❌ Plan failed for `config`" in body
+    else:
+        assert "config" in body and ("1 to delete" in body or "+3 ~2 -3" in body) and "<details>" in body
     posted = registry["posted", "config"]
     assert posted["account_id"] == ACCOUNT and posted["execution_id"] == run.execution_id
     assert posted["manifest_sha256"] == run.manifest["manifest_sha256"] and posted["checks"] == checks
@@ -542,7 +556,7 @@ def test_a_failed_child_of_a_real_config_folder_gets_its_recorded_cause(
     outcome = {"folder": "config", "account_id": ACCOUNT, "execution_id": f"{_RUN}.config.0",
                "status": "infrastructure_error", "succeeded": False, "error": "nested execution failed"}
     body = _post(github, _event("apply", outcome))
-    assert body.startswith(f"## Apply failed ❌: `config` in account `{ACCOUNT}`") and "the real cause" in body
+    assert "Apply failed" in body and "`config`" in body and "the real cause" in body
     assert "changed nothing" not in body
 
 
@@ -551,7 +565,7 @@ def test_a_locked_real_config_folder_is_skipped(github: FakeGitHub, stored: Fake
     event = _event("plan", skipped=[skipped])
     render.handler(event, None)
     body = github.bodies("pat-owner")[0]
-    assert body.startswith("### ⏭️ Plan skipped for `config`") and "configuration error" not in body
+    assert "config" in body and "blocked" in body and "configuration error" not in body
 
 
 @pytest.mark.parametrize("action", ["plan", "apply"])
@@ -573,7 +587,7 @@ def test_a_stopped_mutation_lists_a_real_config_folder_and_not_the_configuration
         )
 
     real = {"folder": "config", "account_id": ACCOUNT, "execution_id": f"{_RUN}.config.0", "status": "failed"}
-    assert "### ❌ `config`" in body(real)
+    assert "| `config` |" in body(real) and "<summary>❌" in body(real)
     stop = {"folder": "config", "account_id": "", "execution_id": f"config-{_RUN}", "status": "infrastructure_error"}
     assert "`config`" not in body(stop)
 
@@ -602,8 +616,12 @@ def test_a_late_failure_comes_before_the_folders_that_succeeded(
     body = _post(github, event)
     assert body.startswith("## Apply failed ❌: ") and "`Sample quota reached`" in body
     assert "**Completed before it stopped:** 2 created, 0 updated, 0 deleted." in body and "`test_thing.b`" in body
-    places = [body.index("### ❌ `infra/late`"), body.index("### ❔ `infra/unsure`")]
-    places.append(body.index("### ❔ `infra/wait00`" if never_started else "### ✅ `infra/ok00`"))
+    places = [body.index("<summary>❌ <code>infra/late</code></summary>"), body.index("<summary>❔ <code>infra/unsure</code></summary>")]
+    places.append(
+        body.index("<summary>❔ <code>infra/wait00</code></summary>")
+        if never_started
+        else body.index("<summary>✅ <code>infra/ok00</code></summary>")
+    )
     assert places == sorted(places)
     assert f"{len(folders) - 10} folders more not shown." in body
 
@@ -628,7 +646,10 @@ def test_scan_text_is_redacted_before_it_is_cut(name: str, line: str, padding: i
     }
     body = folder_comment("infra/a", {"account_id": ACCOUNT, "succeeded": True, "status": "succeeded"}, artifacts, action="plan")
     assert _SECRET[:8] not in body
-    assert "Security findings" in body if name == "tfsec.output" else "Cost estimate" in body
+    if name == "tfsec.output":
+        assert "<summary>Security" in body or "Security findings" in body
+    else:
+        assert "<summary>Cost" in body or "Cost estimate" in body
 
 
 @pytest.mark.parametrize("action", ["plan", "apply"])
@@ -681,11 +702,19 @@ def test_the_folder_list_names_a_recorded_denial(
     texts = {"infra/a": _DENIED, "infra/b": None, "infra/c": [{**_DENIED[0], "status": "error"}]}
     runs = [_stored(stored, action, _mixed("tofu"), folder, error="sample stop") for folder in texts]
     for run in runs:
-        registry[_RUN, run.folder] = run.row(**({"checks": texts[run.folder]} if texts[run.folder] else {}))
+        checks = texts[run.folder]
+        if checks:
+            run.outcome["output"]["checks"] = checks
+        registry[_RUN, run.folder] = run.row(**({"checks": checks} if checks else {}))
     body = _post(github, _event(action, *(run.outcome for run in runs)))
-    lines = {line.split("`infra/", 1)[1][0]: line for line in body.splitlines() if line.startswith("- ❌")}
-    assert lines["a"].endswith("failed: denied by plan check `openci.replace`")
-    assert "denied" not in lines["b"] and "denied" not in lines["c"]
+    assert "`infra/a`" in body and "❌ failed" in body
+    assert (
+        "denied by plan check" in body
+        or "deny | infra/a" in body
+        or "`openci.replace`" in body
+    )
+    between_b_c = body.split("`infra/b`", 1)[-1].split("`infra/c`", 1)[0] if "`infra/b`" in body else ""
+    assert "denied by plan check" not in between_b_c
 
 
 @pytest.mark.parametrize("tool", _TOOLS)

@@ -2,82 +2,81 @@
  openci-tf — EXECUTION LANES, STATE MACHINES, AND ROLES
 ================================================================================
 
-openci-tf separates read-only review work from apply/destroy mutation work.
-Read work never shares a state machine, execution path, or AWS role with the
-mutation lanes. Each state machine has its own execution list for auditability.
+openci-tf separates read-only review work from apply and destroy work.
+Each read verb, each apply/destroy intent request, each confirmed apply or
+destroy, and GitHub PR delivery uses its own outer Step Functions state machine
+and its own execution list for auditability. Read work never shares an outer
+machine, execution path, or AWS role with apply or destroy lanes.
+
+Names below use the default hub project name `openci-tf`. A custom
+`project_name` prefixes the same suffixes.
+
+| User-facing command / trigger | Stored `action` | Outer state machine |
+|-------------------------------|-----------------|---------------------|
+| `tf plan …`, automatic plan   | `plan`          | `openci-tf-plan`    |
+| `tf plan --destroy …`         | `plan_destroy`  | `openci-tf-plan-destroy` |
+| `tf drift pipeline …`         | `drift`         | `openci-tf-drift`   |
+| `tf report`                   | `report`        | `openci-tf-report`  |
+| `tf apply …` (intent)         | `apply`         | `openci-tf-apply-request` |
+| `tf destroy …` (intent)       | `destroy`       | `openci-tf-destroy-request` |
+| `tf apply confirm <token>`    | `apply`         | `openci-tf-apply`   |
+| `tf destroy confirm <token>`  | `destroy`       | `openci-tf-destroy` |
+
+After registry rows and rendered comment bodies are ready, read and
+intent-request outers call `StartGithubDelivery`, which starts
+`openci-tf-github-pr` with `publish_pending_github_pr`. That machine retries
+GitHub delivery from durable registry state without re-running folders.
+Confirmed apply and destroy outers use the same deferred delivery path.
 
 Registration data lives in DynamoDB:
-  * per REPOSITORY : require_approval  (PR approval required before mutation intent)
+  * per REPOSITORY : require_approval  (PR approval required before apply/destroy intent)
   * per REPOSITORY : auto_plan         (plan changed folders on PR open and push)
-  * per ACCOUNT    : enable_apply      (whether mutation intents are allowed)
+  * per ACCOUNT    : enable_apply      (whether apply/destroy intents are allowed)
   * per ACCOUNT    : role_name         (readonly role for plan/drift/report)
-  * per ACCOUNT    : poweruser_role_name (mutation role for apply/destroy)
+  * per ACCOUNT    : poweruser_role_name (poweruser role for apply/destroy)
 
 ================================================================================
 HUB ACCOUNT (where openci-tf is installed)
 ================================================================================
 
-├── Step Function: openci-tf                        ◄── READ LANE
-│   │   verbs: plan · drift · report
-│   │   audit: execution list = every read-only run
+├── Step Function: openci-tf-plan                 ◄── READ (plan)
+├── Step Function: openci-tf-plan-destroy         ◄── READ (plan_destroy)
+├── Step Function: openci-tf-drift                ◄── READ (drift)
+├── Step Function: openci-tf-report               ◄── READ (report)
+│   │   Each read outer machine:
 │   │
-│   ├── PR comment "In progress" posted immediately
-│   │       └── includes ➜ LINK to this Step Function execution
-│   │           (user clicks → watches progress, can stop it in the console)
-│   │
-│   ├── ValidateAndResolve ─ folder locks ─ RunFolders (Map)
+│   ├── ValidateAndResolve ─ per-folder locks ─ RunFolders (Map)
 │   │       └── inner SFN: openci-tf-run-folder
-│   │            ├── create temporary credentials by assuming:
-│   │            │        ***  openci-tf-executor-readonly  ***
-│   │            └── engine executes in: LAMBDA
-│   │                 (or CodeBuild if the folder config requests it;
-│   │                  if CodeBuild ➜ LINK to the build added to the comment)
+│   │            ├── temporary credentials via *** openci-tf-executor-readonly ***
+│   │            └── engine in LAMBDA (or CodeBuild when folder config requests it)
 │   │
-│   └── RenderPR (results) ─ FinalizeRun
+│   ├── RenderPR with defer_github_publication (registry + bodies, not live GitHub yet)
+│   ├── FinalizeRun on hard pipeline failure
+│   └── StartGithubDelivery ─► openci-tf-github-pr (retries publish_pending_github_pr)
 │
-├── Step Function: openci-tf-apply                  ◄── APPLY LANE
-│   │   verb: apply ONLY — started only by the confirm-token flow
-│   │   audit: execution list = everything applied through openci-tf
-│   │
-│   ├── PR comment "Apply in progress" posted immediately
-│   │       ├── includes ➜ LINK to this Step Function execution
-│   │       └── includes ➜ LINK to the CodeBuild job once it starts
+├── Step Function: openci-tf-apply-request        ◄── APPLY INTENT
+├── Step Function: openci-tf-destroy-request      ◄── DESTROY INTENT
+│   │   CreateIntent gate checks, then deferred RenderPR + github-pr delivery
+│
+├── Step Function: openci-tf-apply                ◄── APPLY CONFIRM
+│   │   verb: apply ONLY — started only by confirm-token flow
 │   │
 │   ├── VerifyIntent (token · head SHA · pinned plan)
-│   ├── Step Functions Wait (apply grace; stop the outer execution to abort)
+│   ├── Step Functions Wait (apply grace; stop outer execution to abort before CodeBuild)
 │   ├── RunFolders sequential (MaxConcurrency=1, fail-fast)
 │   │       └── inner SFN: openci-tf-run-folder-apply
-│   │            ├── create temporary credentials by assuming:
-│   │            │        ***  openci-tf-executor-poweruser  ***
-│   │            │        └─ role missing? ➜ FAIL LOUDLY, apply impossible
-│   │            └── engine executes in: CODEBUILD ONLY
-│   │                 ├── download and verify the pinned plan artifact
-│   │                 └── run `tofu show` on the pinned plan, then `tofu apply`
+│   │            ├── *** openci-tf-executor-poweruser *** (missing role ⇒ fail loud)
+│   │            └── CODEBUILD ONLY: verify pinned `tf/plan.tfplan`, show, apply
 │   │
-│   └── RenderPR ("Apply succeeded" + apply output + CodeBuild link)
-│       ─ FinalizeRun
+│   └── RenderPR + github-pr delivery (terminal progress/result comment)
 │
-└── Step Function: openci-tf-destroy                ◄── DESTROY LANE
-    │   verb: destroy ONLY — started only by the confirm-token flow
-    │   audit: execution list = everything destroyed through openci-tf
-    │
-    ├── PR comment "Destroy in progress" posted immediately
-    │       ├── includes ➜ LINK to this Step Function execution
-    │       └── includes ➜ LINK to the CodeBuild job once it starts
-    │
-    ├── VerifyIntent (token · head SHA · pinned destroy plan)
-    ├── Step Functions Wait (destroy grace; stop the outer execution to abort)
-    ├── RunFolders sequential (MaxConcurrency=1, fail-fast)
-    │       └── inner SFN: openci-tf-run-folder-destroy
-    │            ├── create temporary credentials by assuming:
-    │            │        ***  openci-tf-executor-poweruser  ***
-    │            │        └─ role missing? ➜ FAIL LOUDLY, destroy impossible
-    │            └── engine executes in: CODEBUILD ONLY
-    │                 ├── download and verify the pinned destroy plan artifact
-    │                 └── run `tofu show` on the pinned plan, then `tofu apply`
-    │
-    └── RenderPR ("Destroy succeeded" + destroy output + CodeBuild link)
-        ─ FinalizeRun
+└── Step Function: openci-tf-destroy              ◄── DESTROY CONFIRM
+    │   Same shape as apply, inner openci-tf-run-folder-destroy, pinned
+    │   `tf/destroy.plan.tfplan`, destroy grace from folder config.
+
+EventBridge rules on outer FAILED / TIMED_OUT / ABORTED invoke finalize-run
+so registry and folder locks recover when an operator stops an execution or
+GitHub publication never runs.
 
 ================================================================================
 TARGET ACCOUNT (each registered account)
@@ -87,30 +86,29 @@ TARGET ACCOUNT (each registered account)
 │       created by: just deploy                         (hub account)
 │                or just target-create-aws-readonly <hub-id> (remote account)
 │       permissions: ReadOnlyAccess + state-bucket read-write (S3 lock file)
-│       assumable by: READ lane only
+│       assumable by: read outers only (via openci-tf-run-folder)
 │
 └── ***  openci-tf-executor-poweruser  ***
         created by: just target-create-aws-poweruser <hub-id>  (opt-in)
         removed by: just target-delete-aws-poweruser <hub-id>
         permissions: PowerUserAccess + IAM/CloudFormation escalation denies
-        assumable by: APPLY and DESTROY lanes only
+        assumable by: apply and destroy inner lanes only
         role absent  ⇒  apply/destroy physically impossible in this account
 
 ================================================================================
 CROSS-LANE ISOLATION GUARANTEES
 ================================================================================
 
-* The read lane assumes only the configured READONLY role name; mutation lanes
-  assume only the configured POWERUSER role name. No verb parameter chooses a
-  role at runtime.
-* The apply/destroy state machines have no Lambda submit path; mutation runs
-  execute through CodeBuild only.
+* Read outers assume only the configured READONLY role name; apply and destroy
+  inners assume only POWERUSER. No verb parameter chooses a role at runtime.
+* Apply and destroy outers have no Lambda folder-submit path; folder work runs
+  through CodeBuild only on the inner apply/destroy machines.
 * Apply consumes only `tf/plan.tfplan`; destroy consumes only
   `tf/destroy.plan.tfplan`.
-* Two-step confirmation: `tf apply <folders>` or `tf destroy <folder>` creates
-  an intent after account, folder, repository, pinned-plan, and head-SHA checks.
-  The matching `tf apply confirm <token>` or `tf destroy confirm <token>` then
-  re-checks the head SHA and starts exactly one mutation state machine.
+* Two-step confirmation: `tf apply <folders>` or `tf destroy <folder>` starts an
+  intent-request outer machine after gates. `tf apply confirm <token>` or
+  `tf destroy confirm <token>` re-checks head SHA and starts exactly one apply
+  or destroy outer machine. Pipeline checkpoints pin one folder per confirm.
 
 ================================================================================
 PER-FOLDER CONFIG (.openci_tf/config.yaml)

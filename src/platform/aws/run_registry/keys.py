@@ -28,6 +28,10 @@ def run_review_only_sk() -> str:
     return "review-only"
 
 
+def run_publication_pending_sk() -> str:
+    return "publication-pending"
+
+
 def folder_summary_sk(folder: str) -> str:
     return f"folder#{folder_opaque_key(folder)}"
 

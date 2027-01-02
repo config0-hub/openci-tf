@@ -9,6 +9,8 @@ import json
 import math
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from itertools import islice
 from typing import Final
@@ -43,7 +45,7 @@ _QUOTED_SCHEME_RE = re.compile(
     r"|\"(?:[^\"\\\r\n]|\\.)*\"?|'(?:[^'\r\n]*'|[^'\"\r\n]*))"
 )
 _LONG_BASE64_RE = re.compile(r"[A-Za-z0-9+/]{20}")
-_URI_CREDENTIAL_RE = re.compile(r"(?i)(https?://)[^\s/@:]+:[^\s/@]+@")
+_URI_CREDENTIAL_RE = re.compile(r"(?i)(https?://)(?:[^\s/@:]+):([^\s/@]+)@")
 # The path of these addresses is the credential.
 _WEBHOOK_URL_RE = re.compile(
     r"(https://(?:hooks\.slack(?:-gov)?\.com/(?:services|workflows|triggers)"
@@ -81,19 +83,6 @@ _INNER_BACKSLASH = r"\\+(?![\\nrt\"'\s]|\Z)"
 _NO_COMMENT = (
     r"(?!(?:\s|\\{1,8}[nrt])+\#+(?:\s|\\{1,8}[nrt]|\Z)|(?:[ \t\r]|\\{1,8}[rt])*(?:\n|\\{1,8}n)(?:\s|\\{1,8}[nrt])*\#)"
 )
-_LABELED_SECRET_RE = re.compile(
-    r"(?ix)"
-    r"(?P<prefix>[\"']?\b(?:"
-    r"aws_access_key_id|access_key_id|aws_secret_access_key|secret_access_key|"
-    r"aws_session_token|session_token|authorization|client_secret|api_key|"
-    r"password|passwd|secret|token"
-    rf")\b[\"']?\s*[=:]{_NO_COMMENT}\s*)"
-    # Another rule already hid this value. The quote after it closes the text around it.
-    r"(?!\*{3}(?:[\s,;&}\]\"'\\]|\Z))"
-    r"(?P<value>(?:Bearer|Basic)\s+(?:\*{3}|[A-Za-z0-9._~+/=-]+)|\"[^\"\r\n]*\"|'[^'\r\n]*'|"
-    rf"(?:[^\s,;&}}\]]|{_INNER_COMMA}|{_INNER_SEPARATOR})+)"
-)
-
 # PASS counts only as a whole part of a name, such as DB_PASS or dbPass, and not in bypass or pass_through.
 _PASS_PART = (
     r"(?:(?<![a-z])pass(?![a-z])|(?-i:(?<=[A-Za-z0-9])(?<![Bb]y)Pass(?![a-z])))"
@@ -123,6 +112,19 @@ _TEST_RESULT = rf"(?-i:PASS)\s*:(?![ \t]*{_YAML_BLOCK}(?:[ \t]+\#[^\r\n]*)?[ \t]
 _NAME_AND_SEPARATOR = (
     rf"(?P<name>{_NAME_START}(?!{_ERROR_CODE}:\ |secretsmanager:\w|{_TEST_RESULT}){_NAME})"
     rf"(?P<separator>(?:\\*[\"'])?\s*(?:(?P<equals>=)|:){_NO_COMMENT}\s*)(?!{_ERROR_CODE})"
+)
+_LABELED_SECRET_RE = re.compile(
+    r"(?ix)"
+    r"(?P<prefix>(?!(?-i:PASS)\s*:)[\"']?\b(?:"
+    r"aws_access_key_id|access_key_id|aws_secret_access_key|secret_access_key|"
+    r"aws_session_token|session_token|authorization|client_secret|api_key|"
+    r"db_password|master_password|secret_key|private_key|x-api-key|"
+    r"password|passwd|secret|token"
+    rf")\b[\"']?\s*[=:]{_NO_COMMENT}\s*)"
+    # Another rule already hid this value. The quote after it closes the text around it.
+    r"(?!\*{3}(?:[\s,;&}\]\"'\\]|\Z))"
+    r"(?P<value>(?:Bearer|Basic)\s+(?:\*{3}|[A-Za-z0-9._~+/=-]+)|\"[^\"\r\n]*\"|'[^'\r\n]*'|"
+    rf"(?:[^\s,;&}}\]]|{_INNER_COMMA}|{_INNER_SEPARATOR})+)"
 )
 # What can follow "--password" in a list without being its value. Anything else with a dash is a value.
 _OTHER_FLAG = r"(?-i:--[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*|-[A-Za-z])"
@@ -183,13 +185,13 @@ _COMMAND_VALUE_RE = _command_value_re(_NEXT_WORD)
 # Only these names stand in a database connection string.
 _CONNECTION_NAME_RE = re.compile(r"(?:password|pwd)[ \t]*=[ \t]*", re.IGNORECASE)
 _CONNECTION_VALUE_RE = _command_value_re(rf"(?:{_NEXT_WORD}|;\s?{_DATABASE_KEY}\s?=)")
-_URI_PASSWORD_RE = re.compile(r"(\w://)[^\s/@:\"]*:[^\s/@\"]+@")
+_URI_PASSWORD_RE = re.compile(r"(\w://)(?:[^\s/@:\"]*):([^\s/@\"]+)@")
 # Text that an earlier limit cut can hold the start of a secret without its end.
 _CUT_VALUE = r"(?P<value>\"(?:[^\"\\]|\\.)*\\?|'[^']*)\Z"
 _CUT_NAMED_SECRET_RE = re.compile(_NAME_AND_SEPARATOR + _CUT_VALUE, re.IGNORECASE | re.DOTALL)
 _CUT_SECRET_FLAG_RE = re.compile(_FLAG_AND_SEPARATOR + _CUT_VALUE, re.IGNORECASE | re.DOTALL)
 # Up to five digits at the very end are a port.
-_CUT_URI_PASSWORD_RE = re.compile(r"(\w://)[^\s/@:\"]*:(?!\d{1,5}\Z)[^\s/@\"]+\Z")
+_CUT_URI_PASSWORD_RE = re.compile(r"(\w://)(?:[^\s/@:\"]*):((?!\d{1,5}\Z)[^\s/@\"]+)\Z")
 # A header without key material after it is only a mention of the format.
 _CUT_PRIVATE_KEY_RE = re.compile(
     r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
@@ -238,6 +240,12 @@ _LITERAL_RE = re.compile(
     re.MULTILINE,
 )
 _HARMLESS_LITERALS = ("", "null")
+_BOOLEAN_LITERAL_RE = re.compile(r"^(?:true|false)$", re.IGNORECASE)
+_TERRAFORM_PLACEHOLDER_RE = re.compile(
+    r"^(?:\(known after apply\)|\(sensitive value\)|\(sensitive\)|var\.[\w.-]+|local\.[\w.-]+"
+    r"|random_password\.[\w.]+|data\.[\w.]+\.[\w.]+)$",
+    re.IGNORECASE,
+)
 # The start of a line with a list element: a line number of a scan, a plan marker and the quote.
 _ELEMENT_LEAD_RE = re.compile(r"[^\w\"'\\]*(?:\d{1,7}[^\w\"'\\]+)?(?=\\*[\"'])")
 # A YAML list has no comma.
@@ -325,6 +333,15 @@ _SECRET_BLOCK_RE = re.compile(
 )
 _VALUE_HEREDOC_RE = re.compile(rf"(?:\"value\"|value)\s*[=:]\s*{_HEREDOC_OPENER}", re.IGNORECASE)
 _MAX_RECORD_LINES: Final = 8
+_MAX_REPEAT_LITERALS: Final = 64
+_LABEL_DIAGNOSTIC = frozenset(
+    {"invalid", "required", "optional", "missing", "incorrect", "expired", "unsupported"}
+)
+_PROVIDER_DIAGNOSTIC_PHRASE_RE = re.compile(
+    r"(?i)\b(?:conflicts with|one of|must be at least|must be lowercase|must be|must not be|"
+    r"cannot be|too short|too long|is not valid|unsupported here|engine unsupported)\b"
+)
+_repeat_literals: ContextVar[set[str] | None] = ContextVar("_repeat_literals", default=None)
 _HEREDOC_END_RE = re.compile(r"(\w{1,64})\s*(?:$|[),\]}]|->|#)")
 # A scan shows an ellipsis for the lines that it leaves out.
 _ELISION_RE = re.compile(r"[ \t.…⋮]*")
@@ -356,19 +373,32 @@ def _hide_quoted_scheme(match: re.Match[str]) -> str:
         before = match.string[max(0, match.start() - 128):match.start()]
         if not _SECRET_LABEL_RE.search(before):
             return match[0]
+    _note_repeat_literal(match["value"])
     return f"{match['scheme']} {_REDACTED}"
 
 
 def _hide_scheme(match: re.Match[str]) -> str:
     space = match[2] if "\n" in match[2] else " "
+    _note_repeat_literal(match.string[match.end(2) : match.end()])
     return f"{match[1]}{space}{_REDACTED}"
+
+
+def _redact_uri_password(match: re.Match[str]) -> str:
+    """Hide a URI userinfo password and remember it for repeat redaction elsewhere in the capture."""
+    _note_repeat_literal(match.group(2))
+    return f"{match.group(1)}{_REDACTED}@"
+
+
+def _redact_uri_password_cut(match: re.Match[str]) -> str:
+    _note_repeat_literal(match.group(2))
+    return f"{match.group(1)}{_REDACTED}"
 
 
 def redact_secret_shapes(value: str) -> str:
     """Redact the secrets that their own format gives away, whatever stands before them."""
     text = _PRIVATE_KEY_RE.sub(_REDACTED, value)
     text = _QUOTED_SCHEME_RE.sub(_hide_quoted_scheme, text)
-    text = _URI_CREDENTIAL_RE.sub(r"\1***@", text)
+    text = _URI_CREDENTIAL_RE.sub(_redact_uri_password, text)
     text = _WEBHOOK_URL_RE.sub(rf"\1{_REDACTED}", text)
     text = _BASIC_RE.sub(_hide_scheme, _BEARER_RE.sub(_hide_scheme, text))
     text = _AWS_ACCESS_KEY_RE.sub(_REDACTED, text)
@@ -379,7 +409,7 @@ def redact_text(value: str) -> str:
     """Redact recognized secrets without bounding, for text with its own length limit."""
     text = _PRIVATE_KEY_RE.sub(_REDACTED, value)
     text = _QUOTED_SCHEME_RE.sub(_hide_quoted_scheme, text)
-    text = _URI_CREDENTIAL_RE.sub(r"\1***@", text)
+    text = _URI_CREDENTIAL_RE.sub(_redact_uri_password, text)
 
     def replace_labeled(match: re.Match[str]) -> str:
         raw_value = match.group("value")
@@ -388,11 +418,25 @@ def redact_text(value: str) -> str:
         end = closing[0] if closing else ""
         if end == raw_value:
             return match[0]
+        prefix = match.group("prefix")
+        colon_label = ":" in prefix and "=" not in prefix
+        label = re.search(_SECRET_WORDS, prefix, re.IGNORECASE)
+        label_name = label[0] if label else ""
         quote = raw_value[0] if raw_value[0] in "\"'" else ""
+        line_end = match.string.find("\n", match.start("value"))
+        if line_end == -1:
+            line_end = len(match.string)
+        line_tail = match.string[match.start("value") : line_end]
+        if colon_label and _colon_label_tail_is_provider_prose(
+            label_name, line_tail, quoted=bool(quote)
+        ):
+            return match[0]
         if quote and end[:1] == quote:
             end = end[1:]
         more_lines = f"\n{_REDACTED}" * raw_value.count("\n")
-        return f"{match.group('prefix')}{quote}{_REDACTED}{quote}{end}{more_lines}"
+        if _secret_value_material(raw_value, from_label=colon_label, name=label_name):
+            _note_repeat_literal(raw_value, from_label=colon_label, name=label_name)
+        return f"{prefix}{quote}{_REDACTED}{quote}{end}{more_lines}"
 
     return redact_secret_shapes(_LABELED_SECRET_RE.sub(replace_labeled, text))
 
@@ -475,12 +519,28 @@ def names_a_secret(name: str) -> bool:
     return bool(_SECRET_NAME_RE.search(name)) and not _DESCRIBES_SECRET_RE.search(name)
 
 
+def _redact_escaped_lines(text: str) -> str:
+    """Redact quoted strings that embed line breaks, including a plan arrow's new value."""
+    parts: list[str] = []
+    copied = 0
+    for match in _ESCAPED_LINES_RE.finditer(text):
+        parts.append(text[copied : match.start()])
+        inner = match.group(1)
+        if "\\n" in inner or "\\r" in inner:
+            parts.append(_hide_escaped_blocks(match))
+        else:
+            parts.append(match[0])
+        copied = match.end()
+    parts.append(text[copied:])
+    return "".join(parts)
+
+
 def redact_neighbor_secrets(text: str) -> str:
     """Redact the values that a neighboring field or list element names. Keeps every line.
 
     Plan markers can stand between the name and the value, and a value can show its old and new side.
     """
-    text = _ESCAPED_LINES_RE.sub(_hide_escaped_blocks, _redact_blocks(text))
+    text = _redact_escaped_lines(_redact_blocks(text))
     text = _redact_quoted_assignments(text)
     text = "\n".join(_redact_connection_passwords(line) for line in text.split("\n"))
     for rule in (_NAMED_SECRET_RE, _SECRET_FLAG_RE):
@@ -499,6 +559,8 @@ def _redact_quoted_assignments(text: str) -> str:
         # The comma at the end separates this string from the next one in some lists.
         comma = "," if text.endswith(",", match.start("value"), end) else ""
         hidden = _REDACTED if end > match.start("value") else ""
+        if hidden and names_a_secret(match["name"]):
+            _note_repeat_literal(match["value"][: end - match.start("value")])
         parts.append(f"{text[copied:match.start('value')]}{hidden}{comma}")
         copied = end
     return "".join([*parts, text[copied:]])
@@ -785,6 +847,7 @@ def _redact_connection_passwords(line: str) -> str:
         is_path = re.match(r"\\*[\"']?[/~$]", value)
         if not value or not in_list or (is_path and not is_database):
             return match[0]
+        _note_repeat_literal(match["value"])
         return f"{match['name']}{_REDACTED}"
 
     return _CONNECTION_PASSWORD_RE.sub(hide, line)
@@ -1126,6 +1189,7 @@ def _bare(literal: str) -> str:
 def _hide_literal(literal: str, mark: str = '"') -> str:
     if _bare(literal) in _HARMLESS_LITERALS:
         return literal
+    _note_repeat_literal(literal)
     quote = re.match(r"\\*[\"']", literal)
     mark = quote[0] if quote else mark
     return f"{mark}{_REDACTED}{mark}"
@@ -1459,17 +1523,156 @@ def _is_secret_flag(element: str) -> bool:
     return bool(re.fullmatch(r"--[\w-]{1,128}", element)) and names_a_secret(element)
 
 
+def _terraform_paren_prefix(body: str) -> bool:
+    if not body.startswith("(") or ")" in body:
+        return False
+    inner = body[1:].strip()
+    if not inner:
+        return True
+    return bool(
+        re.fullmatch(r"known(?:\s+after\s+apply)?", inner, re.IGNORECASE)
+        or re.fullmatch(r"sensitive(?:\s+value)?", inner, re.IGNORECASE)
+    )
+
+
+def _generic_secret_label(name: str) -> bool:
+    return bool(re.fullmatch(r"(?:password|passwd|secret|token)$", name, re.IGNORECASE))
+
+
+def _colon_label_tail_is_provider_prose(name: str, line_tail: str, *, quoted: bool) -> bool:
+    """Say whether an unquoted colon-labelled tail on one line is provider prose."""
+    if quoted or not _generic_secret_label(name):
+        return False
+    norm = re.sub(r"\s+", " ", line_tail.strip())
+    if _PROVIDER_DIAGNOSTIC_PHRASE_RE.match(norm):
+        return True
+    if re.match(r"The\s", norm):
+        return True
+    return False
+
+
+def _secret_value_material(raw: str, *, from_label: bool, name: str = "") -> bool:
+    """Say whether a redacted span held a user secret rather than provider diagnostic prose."""
+    if not raw.strip() or _bare(raw.strip()) == _REDACTED:
+        return False
+    quote = re.match(r"\\*[\"']", raw)
+    body = _bare(raw) if quote else raw.split("\n", 1)[0].strip()
+    if body in _HARMLESS_LITERALS or body == "~":
+        return False
+    if _YAML_BLOCK_RE.fullmatch(body):
+        return False
+    if _BOOLEAN_LITERAL_RE.match(body) or (not quote and _TERRAFORM_PLACEHOLDER_RE.match(body)):
+        return False
+    if _terraform_paren_prefix(body):
+        return False
+    if body.rstrip(".,;:").lower() in _LABEL_DIAGNOSTIC:
+        return False
+    if body.isdigit() and len(body) <= 5:
+        return False
+    if len(body) < 3 and body.isalnum():
+        return False
+    if any(ch in body for ch in "!@#$%^&*+/\\:=_|-"):
+        return True
+    if any(ch.isdigit() for ch in body):
+        return True
+    if not body.islower():
+        return True
+    if len(body) >= 5:
+        return True
+    return len(body) >= 3 and bool(name) and names_a_secret(name)
+
+
 def _hide_value(match: re.Match[str]) -> str:
+    if not names_a_secret(match["name"]):
+        return match[0]
+    from_label = ":" in match["separator"] and "=" not in match["separator"]
+    quote = re.match(r"\\*[\"']", match["value"])
+    body = _bare(match["value"]) if quote else match["value"].split("\n", 1)[0].strip()
+    line_end = match.string.find("\n", match.start("value"))
+    if line_end == -1:
+        line_end = len(match.string)
+    line_tail = match.string[match.start("value") : line_end]
+    if from_label and _colon_label_tail_is_provider_prose(
+        match["name"], line_tail, quoted=bool(quote)
+    ):
+        return match[0]
+    if not quote and (_TERRAFORM_PLACEHOLDER_RE.match(body) or _terraform_paren_prefix(body)):
+        return match[0]
+    if _secret_value_material(match["value"], from_label=from_label, name=match["name"]):
+        _note_repeat_literal(match["value"], from_label=from_label, name=match["name"])
     quote = re.match(r"\\*[\"']", match["value"])
     mark = quote[0] if quote else ""
     return f"{match['name']}{match['separator']}{mark}{_REDACTED}{mark}"
+
+
+@contextmanager
+def _collecting_repeat_literals() -> Iterator[set[str]]:
+    found: set[str] = set()
+    token = _repeat_literals.set(found)
+    try:
+        yield found
+    finally:
+        _repeat_literals.reset(token)
+
+
+def _literal_for_repeat_redaction(raw: str, *, from_label: bool, name: str = "") -> str | None:
+    """Return a named secret value that may appear again without its label elsewhere in the same output."""
+    if not _secret_value_material(raw, from_label=from_label, name=name):
+        return None
+    quote = re.match(r"\\*[\"']", raw)
+    body = _bare(raw) if quote else raw.split("\n", 1)[0].strip()
+    if body.startswith(("Bearer ", "Basic ")):
+        body = body.split(None, 1)[-1].strip()
+    if body.startswith("(") and ")" not in body and not _terraform_paren_prefix(body):
+        body = body[1:]
+    return body or None
+
+
+def _note_repeat_literal(raw: str, *, from_label: bool = False, name: str = "") -> None:
+    found = _repeat_literals.get()
+    if found is None or len(found) >= _MAX_REPEAT_LITERALS:
+        return
+    if literal := _literal_for_repeat_redaction(raw, from_label=from_label, name=name):
+        found.add(literal)
+
+
+def _replace_repeat_literal(text: str, literal: str) -> str:
+    if literal.isalpha() and literal.islower() and len(literal) <= 8:
+        text = re.sub(
+            rf"/{re.escape(literal)}(?=/|[\s\"',;)\]}}?#&.:]|$)",
+            f"/{_REDACTED}",
+            text,
+        )
+        return re.sub(
+            rf"(?<![A-Za-z0-9./]){re.escape(literal)}(?![A-Za-z0-9])", _REDACTED, text
+        )
+    return text.replace(literal, _REDACTED)
+
+
+def _redact_repeat_literals(text: str, literals: frozenset[str]) -> str:
+    """Hide literal values that named rules already exposed once in the same output."""
+    if not literals:
+        return text
+    ordered = sorted(literals, key=len, reverse=True)
+    for literal in ordered[:_MAX_REPEAT_LITERALS]:
+        if literal in text:
+            text = _replace_repeat_literal(text, literal)
+    return text
+
+
+def sanitize_captured_output(value: str) -> str:
+    """Redact secrets in full captured output before error text is chosen or lines are cut."""
+    with _collecting_repeat_literals() as found:
+        text = _redact_cut_names(redact_named_secrets(redact_split_secrets(value)))
+        text = redact_text(_CUT_URI_PASSWORD_RE.sub(_redact_uri_password_cut, text))
+    return _redact_repeat_literals(text, frozenset(found))
 
 
 def redact_named_secrets(text: str) -> str:
     """Redact the values that the name before them gives away, and passwords in any URI."""
     text = _NAMED_SECRET_RE.sub(_hide_value, text)
     text = _SECRET_FLAG_RE.sub(_hide_value, text)
-    return _URI_PASSWORD_RE.sub(rf"\1{_REDACTED}@", text)
+    return _URI_PASSWORD_RE.sub(_redact_uri_password, text)
 
 
 def _redact_cut_names(text: str) -> str:
@@ -1482,8 +1685,7 @@ def _redact_evidence(value: str) -> str:
 
 
 def _redact_failure(value: str) -> str:
-    text = _redact_cut_names(redact_named_secrets(redact_split_secrets(value)))
-    return redact_text(_CUT_URI_PASSWORD_RE.sub(rf"\1{_REDACTED}", text))
+    return sanitize_captured_output(value)
 
 
 def redact_output_text(value: str) -> str:
@@ -1491,9 +1693,11 @@ def redact_output_text(value: str) -> str:
 
     Each line is read alone, so a quote or a label without its end does not hide the lines after it.
     """
-    lines = redact_split_secrets(value).split("\n")
-    text = "\n".join(redact_text(_redact_cut_names(redact_named_secrets(line))) for line in lines)
-    return _CUT_URI_PASSWORD_RE.sub(rf"\1{_REDACTED}", text)
+    with _collecting_repeat_literals() as found:
+        lines = redact_split_secrets(value).split("\n")
+        text = "\n".join(redact_text(_redact_cut_names(redact_named_secrets(line))) for line in lines)
+        text = _CUT_URI_PASSWORD_RE.sub(_redact_uri_password_cut, text)
+    return _redact_repeat_literals(text, frozenset(found))
 
 
 def _json_string_bytes(value: str) -> int:

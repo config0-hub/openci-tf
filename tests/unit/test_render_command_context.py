@@ -129,19 +129,66 @@ def test_report_terminal_render_omits_command_metadata(monkeypatch):
     result = render.handler(_report_event(), None)
 
     assert result["rendered"] is True
-    assert len(posted) == 2
+    assert len(posted) == 1
     folder_body, folder_action, folder_name, folder_report_all, folder_emit = posted[0]
-    summary_body, summary_action, summary_name, summary_report_all, summary_emit = posted[1]
     assert folder_action == "report" and folder_name == "infra/a" and not folder_report_all
-    assert summary_action == "report" and summary_name == "all" and summary_report_all
-    assert folder_emit is True and summary_emit is True
-    for body in (folder_body, summary_body):
-        _assert_report_body_omits_command_metadata(body)
-    assert summary_body.startswith("## Report of 1 folder: ")
+    assert folder_emit is True
+    _assert_report_body_omits_command_metadata(folder_body)
+    assert folder_body.startswith("## Report of 1 folder: ")
     repo, pr = "org/repo", 7
     folder_marker = format_comment_object_marker(repo, pr, "report", "infra/a")
-    summary_marker = format_comment_object_marker(repo, pr, "report-all", "all")
     assert render._managed_comment_marker(repo, pr, "report", "infra/a") == folder_marker
+
+
+def test_report_multi_folder_terminal_summary_omits_command_metadata(monkeypatch):
+    monkeypatch.setenv("LOCKS_TABLE_NAME", "locks")
+    monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
+    monkeypatch.setattr(render, "get_github_token", lambda _: "token")
+    monkeypatch.setattr(render.boto3, "resource", lambda *_: SimpleNamespace(Table=lambda _: object()))
+    monkeypatch.setattr(render, "list_text_prefix", lambda *_: {})
+    monkeypatch.setattr(render, "_plan_artifact_metadata", lambda *_, **__: None)
+    monkeypatch.setattr(render.run_lock, "release", lambda *_, **__: None)
+    monkeypatch.setattr(render, "GitHubClient", lambda _: _noop_github_client())
+    monkeypatch.setattr(render, "_publish_report_all_pointer", lambda *_, **__: None)
+    posted: list[tuple[str, str, str, bool, bool]] = []
+
+    def capture(*args, **kwargs):
+        posted.append(
+            (args[3], args[4], args[5], kwargs.get("report_all", False), kwargs.get("emit_marker", True))
+        )
+        return 1
+
+    monkeypatch.setattr(render, "_delete_and_repost", capture)
+    monkeypatch.setattr(render, "_delete_transient_status_comment", lambda *_args: [])
+
+    outcome = {
+        "folder": "infra/a",
+        "account_id": "123456789012",
+        "execution_id": "run.abc.0",
+        "succeeded": True,
+    }
+    render.handler(
+        _report_event(
+            folders=["infra/a", "infra/b"],
+            outcomes=[{**outcome, "folder": "infra/a"}, {**outcome, "folder": "infra/b", "execution_id": "run.abc.1"}],
+        ),
+        None,
+    )
+
+    assert len(posted) == 3
+    folder_posts = [item for item in posted if item[2] != "all"]
+    summary_posts = [item for item in posted if item[2] == "all"]
+    assert len(folder_posts) == 2 and len(summary_posts) == 1
+    summary_body, summary_action, summary_name, summary_report_all, summary_emit = summary_posts[0]
+    assert summary_action == "report" and summary_name == "all" and summary_report_all
+    assert summary_emit is True
+    _assert_report_body_omits_command_metadata(summary_body)
+    assert summary_body.startswith("## Report of 2 folders: ")
+    for body, _, folder_name, report_all, _ in folder_posts:
+        assert folder_name in {"infra/a", "infra/b"} and not report_all
+        _assert_report_body_omits_command_metadata(body)
+    repo, pr = "org/repo", 7
+    summary_marker = format_comment_object_marker(repo, pr, "report-all", "all")
     assert render._managed_comment_marker(repo, pr, "report", "all", report_all=True) == summary_marker
 
 
@@ -166,10 +213,10 @@ def test_report_placeholder_omits_command_metadata(monkeypatch):
     )
 
     assert result["placeholder_rendered"] is True
-    assert len(posted) == 2
-    for body in posted:
-        _assert_report_body_omits_command_metadata(body)
-    assert posted[1].startswith("⏳ Preparing a report: 1 folder")
+    assert len(posted) == 1
+    [body] = posted
+    _assert_report_body_omits_command_metadata(body)
+    assert body.startswith("⏳ Preparing a report: `infra/a`")
 
 
 def test_plan_render_appends_metadata(monkeypatch):

@@ -235,10 +235,11 @@ def test_summary_lists_changes_before_clean_folders():
         console_url="https://console.aws.amazon.com/states/home?region=us-east-1#/executions/details/arn",
     )
     assert rendered.startswith("## Plan of 2 folders: 1 with other changes, 1 unchanged")
-    changed = "- 📝 [`eks`](https://github.com/org/repo/pull/1#issuecomment-2): 15 to add · Security: LOW, 1 finding · Cost: $12.50/mo"
-    clean = "- ✅ [`vpc`](https://github.com/org/repo/pull/1#issuecomment-1): no resource changes · Security: no findings · Cost: $0/mo"
-    assert rendered.index("### Other changes") < rendered.index(changed)
-    assert rendered.index("<summary>✅ 1 folder without changes</summary>") < rendered.index(clean)
+    assert "| [`eks`](https://github.com/org/repo/pull/1#issuecomment-2)" in rendered
+    assert "✅ +15 ~0 -0" in rendered
+    assert "| [`vpc`](https://github.com/org/repo/pull/1#issuecomment-1)" in rendered
+    assert "✅ +0 ~0 -0" in rendered
+    assert rendered.index("eks") < rendered.index("vpc")
 
 
 def test_plan_all_summary_renders_plan_counts_and_security_icons_for_each_folder():
@@ -262,9 +263,9 @@ def test_plan_all_summary_renders_plan_counts_and_security_icons_for_each_folder
         },
     )
     assert rendered.startswith("## Plan of 2 folders: 1 with other changes, 1 unchanged")
-    assert "### Deletions, replacements or serious findings\n\n- " in rendered
-    assert "`terraform/eu-west-1`: 2 to add, 1 to change · Security: 🛑 HIGH, 1 finding · Cost: $5.00/mo" in rendered
-    assert "- ✅ `terraform/ap-northeast-1`: no resource changes · Security: no findings · Cost: $0/mo" in rendered
+    assert "`terraform/eu-west-1`" in rendered and "✅ +2 ~1 -0" in rendered
+    assert "🛑 HIGH" in rendered and "$5.00/mo" in rendered
+    assert "`terraform/ap-northeast-1`" in rendered and "✅ +0 ~0 -0" in rendered
 
 
 def test_summary_renders_not_configured_cost_column():
@@ -272,7 +273,7 @@ def test_summary_renders_not_configured_cost_column():
         [{"folder": "infra/a", "succeeded": True, "account_id": "123456789012"}],
         {"infra/a": {"tf/plan.out": "Plan: 0 to add, 0 to change, 0 to destroy", "tfsec.json": '{"results":[]}', "infracost.json": '{"skipped":true,"reason":"not configured"}'}},
     )
-    assert "- ✅ `infra/a`: no resource changes · Security: no findings · Cost: not configured" in rendered
+    assert "`infra/a`" in rendered and "✅ +0 ~0 -0" in rendered and "not configured" in rendered
 
 
 @pytest.mark.parametrize(
@@ -299,10 +300,12 @@ def test_summary_tfsec_security_unknown_unless_valid_empty(
         [{"folder": "infra/a", "succeeded": True, "account_id": "123456789012"}],
         {"infra/a": artifacts},
     )
-    icon = "❔" if expects_attention else "✅"
-    assert f"- {icon} `infra/a`: no resource changes · Security: {expected_security}" in rendered
-    assert ("### Failed or unresolved" in rendered) is expects_attention
-    assert ("<summary>✅ 1 folder without changes</summary>" in rendered) is not expects_attention
+    assert "`infra/a`" in rendered and "✅ +0 ~0 -0" in rendered
+    row = next(line for line in rendered.splitlines() if "`infra/a`" in line)
+    if expects_attention:
+        assert "❔" in row
+    else:
+        assert "✅ none" in row
 
 
 def test_bound_comment_truncates_large_bodies():
@@ -698,9 +701,17 @@ def test_folder_comment_parses_both_report_artifacts(tmp_path):
         identity_center_start_url="https://d-9567aa6b98.awsapps.com/start",
         identity_center_role_name="AWSAdministratorAccess",
     )
-    assert "Security: 🛑 HIGH, 1 finding · Cost: not configured" in rendered
-    # The setup output does not confirm that init finished.
-    assert "Setup output for init does not confirm success. Check the run files." in rendered
+    visible = rendered.split("<details>", 1)[0]
+    assert rendered.startswith("## Report of 1 folder:")
+    assert "| `infra/a` | ❔ |" in visible
+    assert "🛑 HIGH" in visible and "1 finding" in visible and "not configured" in visible
+    assert "Security:" not in visible
+    assert "Setup output for init does not confirm success." in rendered
+    assert "Check the run files" not in rendered
+    assert "initialized" in rendered
+    assert "Structured scan results reported 1 finding" in rendered
+    assert "Security output unavailable." not in rendered
+    assert "**Next:**" not in rendered
 
 
 def test_render_plan_all_posts_linked_multi_folder_summary(monkeypatch):
@@ -768,15 +779,9 @@ def test_render_plan_all_posts_linked_multi_folder_summary(monkeypatch):
     assert summary_body.startswith("## Plan of 2 folders: 2 unchanged")
     assert f"[`infra/a`]({comment_url('org/repo', 7, comment_ids['infra/a'])})" in summary_body
     assert f"[`infra/b`]({comment_url('org/repo', 7, comment_ids['infra/b'])})" in summary_body
-    assert (
-        f"- ✅ [`infra/a`]({comment_url('org/repo', 7, comment_ids['infra/a'])}): no resource changes · Security: no findings · Cost: $0/mo"
-        in summary_body
-    )
-    assert (
-        f"- ✅ [`infra/b`]({comment_url('org/repo', 7, comment_ids['infra/b'])}): no resource changes · Security: no findings · Cost: $0/mo"
-        in summary_body
-    )
-    assert "<summary>✅ 2 folders without changes</summary>" in summary_body
+    assert "✅ +0 ~0 -0" in summary_body
+    assert "✅ none" in summary_body
+    assert "✅ $0/mo" in summary_body
 
 
 def test_render_plan_destroy_posts_linked_multi_folder_summary(monkeypatch):
@@ -844,15 +849,8 @@ def test_render_plan_destroy_posts_linked_multi_folder_summary(monkeypatch):
     assert summary_body.startswith("## Destroy plan of 2 folders: 2 with deletions or replacements")
     assert f"[`infra/a`]({comment_url('org/repo', 9, comment_ids['infra/a'])})" in summary_body
     assert f"[`infra/b`]({comment_url('org/repo', 9, comment_ids['infra/b'])})" in summary_body
-    assert (
-        f"- ⚠️ [`infra/a`]({comment_url('org/repo', 9, comment_ids['infra/a'])}): 1 to destroy, replacements included · Security: no findings"
-        in summary_body
-    )
-    assert (
-        f"- ⚠️ [`infra/b`]({comment_url('org/repo', 9, comment_ids['infra/b'])}): 1 to destroy, replacements included · Security: no findings"
-        in summary_body
-    )
-    assert "❔" not in summary_body
+    assert "✅ +0 ~0 -1" in summary_body
+    assert "| — | — |" in summary_body
     assert "without changes" not in summary_body
     folder_body = posted_bodies["folder-infra/a"]
     assert "1 to destroy" in folder_body

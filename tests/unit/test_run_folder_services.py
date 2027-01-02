@@ -264,6 +264,7 @@ def test_poll_done_returns_parsed_marker(monkeypatch):
         "succeeded": True,
         "error": None,
         "credential_expired": False,
+        "step_failure": None,
         "steps": [{"step_name": "step-0", "status": "succeeded", "exit_code": 0}],
         "pointers": {"done": "s3://done/run/done"},
     }

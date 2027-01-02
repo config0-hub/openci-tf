@@ -19,13 +19,12 @@ from src.domain.engine.artifact_limits import MAX_RESOURCE_CHANGES_BYTES
 from src.domain.engine.plan_summary import parse_plan_summary
 from src.domain.formatters.artifacts import folder_comment, pipeline_plan_preview_comment, summary
 from src.platform.aws import run_registry
-from src.services.api import handler as api
+from src.platform.aws.run_registry import list_folder_records
 from src.services.render import registry_update
 from src.services.run_folder import collect
 
 _FIXTURES = Path("tests/fixtures/plan_text")
 _ACCOUNT = "123456789012"
-_ROLE = f"arn:aws:iam::{_ACCOUNT}:role/reader"
 _MIXED = [
     ("data.terraform_remote_state.x", "read"),
     ("terraform_data.cbd", "replace"),
@@ -223,26 +222,17 @@ def _persist(monkeypatch, body: bytes | None, *, action="plan", attempt=0, manif
     )
 
 
-def _api_row(monkeypatch, *, classes=("manifest", "text"), action="plan") -> dict:
-    monkeypatch.setenv("API_CALLER_POLICY_JSON", json.dumps({_ROLE: {
-        "trigger_ids": ["trigger-1"], "actions": ["plan", "drift", "report"],
-        "artifact_classes": list(classes), "binary_plan": False,
-    }}))
-    monkeypatch.setattr(api, "get_run", lambda _: {"trigger_id": "trigger-1", "action": action})
-    monkeypatch.setattr(api, "get_object_bytes", lambda *_: pytest.fail("a list read opened an artifact"), raising=False)
-    response = api.handler({
-        "routeKey": "GET /runs/{run_id}/folders", "pathParameters": {"run_id": "run-1"},
-        "requestContext": {"authorizer": {"iam": {"userArn": _ROLE}}},
-    }, None)
-    assert response["statusCode"] == 200, response["body"]
-    return json.loads(response["body"])["folders"][0]
+def _registry_row() -> dict:
+    rows = list_folder_records("run-1")
+    assert rows
+    return rows[0]
 
 
 @pytest.mark.parametrize("action", ["plan", "report", "plan_destroy"])
-def test_the_api_and_the_pr_show_the_same_verified_totals(action, registry, monkeypatch):
+def test_the_registry_and_the_pr_show_the_same_verified_totals(action, registry, monkeypatch):
     text = _text("tofu-mixed")
     _persist(monkeypatch, text.encode(), action=action)
-    row = _api_row(monkeypatch)
+    row = _registry_row()
     assert row["plan_counts"] == {"add": 3, "change": 2, "destroy": 3}
     assert _pairs(row["resource_changes"]) == _MIXED
     assert "resource_changes_truncated" not in row
@@ -253,15 +243,18 @@ def test_the_api_and_the_pr_show_the_same_verified_totals(action, registry, monk
     table = summary([outcome], {"infra/a": artifacts}, action=action)
     comment = folder_comment("infra/a", outcome, artifacts, action=action)
     words = "1 to delete, 2 to replace, 1 to create, 2 to update"
-    assert f"- ⚠️ `infra/a`: {words}" in table
-    assert f" for `infra/a`: {words}\n" in comment
+    assert words in comment
+    if action == "report":
+        assert words in table
+    else:
+        assert "| `infra/a` |" in table and "+3 ~2 -3" in table
     assert "The plan prints this as 3 to add, 2 to change, 3 to destroy." in comment
     assert "drift" not in (table + comment).lower()
 
 
 def test_drift_status_stands_apart_from_the_totals(registry, monkeypatch):
     _persist(monkeypatch, _text("terraform-outputs-only").encode(), action="drift", drift_detected=True)
-    row = _api_row(monkeypatch, action="drift")
+    row = _registry_row()
     assert row["drift_detected"] is True
     assert "plan_counts" not in row and "resource_changes" not in row
 
@@ -273,13 +266,13 @@ def test_render_does_not_drop_the_fields_collect_stored(registry, monkeypatch):
         "folder": "infra/a", "account_id": _ACCOUNT, "execution_id": "exec-0", "attempt": 0,
         "status": "succeeded", "succeeded": True, "manifest_s3_uri": "s3://tmp/m", "manifest_sha256": "a" * 64,
     }], "plan")
-    assert _api_row(monkeypatch)["plan_counts"] == {"add": 3, "change": 2, "destroy": 3}
+    assert _registry_row()["plan_counts"] == {"add": 3, "change": 2, "destroy": 3}
 
 
 def test_a_new_attempt_never_shows_the_previous_plan(registry, monkeypatch):
     _persist(monkeypatch, _text("tofu-mixed").encode())
     _persist(monkeypatch, None, attempt=1)
-    row = _api_row(monkeypatch)
+    row = _registry_row()
     assert row["attempt"] == 1
     assert not {"plan_counts", "resource_changes", "resource_changes_truncated"} & row.keys()
 
@@ -287,23 +280,6 @@ def test_a_new_attempt_never_shows_the_previous_plan(registry, monkeypatch):
 def test_replay_accepts_a_row_written_before_the_fields_existed(registry, monkeypatch):
     _persist(monkeypatch, None)
     _persist(monkeypatch, _text("tofu-mixed").encode(), manifest=_manifest(_text("tofu-mixed").encode()))
-
-
-def test_a_caller_without_plan_text_access_gets_totals_but_no_addresses(registry, monkeypatch):
-    _persist(monkeypatch, _text("tofu-mixed").encode())
-    row = _api_row(monkeypatch, classes=("manifest",))
-    assert row["plan_counts"] == {"add": 3, "change": 2, "destroy": 3}
-    assert not {"resource_changes", "resource_changes_truncated"} & row.keys()
-
-
-def test_a_caller_without_plan_text_access_gets_the_place_of_an_error_but_not_its_text(registry, monkeypatch):
-    place = {"stage": "validate", "file": "main.tf", "line": 3, "error_count": 2}
-    details = {**place, "summary": "Cycle: aws_x.private_a, aws_x.private_b", "detail": "private_c", "address": "private_d"}
-    _persist(monkeypatch, None, outcome_evidence={"failure_details": details})
-    assert _api_row(monkeypatch)["failure_details"] == details
-    limited = _api_row(monkeypatch, classes=("manifest",))
-    assert limited["failure_details"] == place
-    assert "private_" not in json.dumps(limited)
 
 
 @pytest.mark.parametrize("stored", [None, b"No changes.", b"\xff"])
@@ -331,5 +307,5 @@ def test_pipeline_step_title_names_every_kind_of_change(totals, title):
         outcomes, {"a": {"tf/plan.out": f"Plan: {totals}."}}, steps=[["a"], ["b"]]
     )
     assert f"<summary>Step 1/2 · <code>a</code> · {title}</summary>" in rendered
-    assert "- Step 2/2 · ❔ `b`: change totals unknown" in rendered
+    assert "| 2/2 | `b` | ❔ change totals unknown |" in rendered
     assert ": 1 folder without a result. Others: " in rendered

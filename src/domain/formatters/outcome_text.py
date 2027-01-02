@@ -149,6 +149,8 @@ def _removal_line(change: Mapping[str, Any]) -> str:
 # The facts of the folders in one request, by the digest of their plan text. A run shows each plan in
 # its own comment and again in the list of all folders. No plan text and no value is kept here.
 _RECENT_FACTS: OrderedDict[bytes, PlanFacts] = OrderedDict()
+# Masked plan text for the same digest as ``_RECENT_FACTS``. Redacted text only; evicted in lockstep.
+_RECENT_MASKED: OrderedDict[bytes, str] = OrderedDict()
 _ONLY_ACTION = {action: {"action": action} for action in ("create", "update", "read", "move", "import", "forget")}
 
 
@@ -166,12 +168,20 @@ def read_plan(text: str) -> tuple[PlanFacts, str | None]:
     clean = _strip_ansi(text)
     if not clean.strip() or clean.startswith(_REJECTED):
         return PlanFacts(None), None
+    key = _digest(text)
+    if key in _RECENT_FACTS and key in _RECENT_MASKED:
+        _RECENT_FACTS.move_to_end(key)
+        _RECENT_MASKED.move_to_end(key)
+        return _RECENT_FACTS[key], _RECENT_MASKED[key]
     masked = redact_plan_text(clean)
     facts = _facts(clean, masked)
-    _RECENT_FACTS[key := _digest(text)] = facts
+    _RECENT_FACTS[key] = facts
+    _RECENT_MASKED[key] = masked
     _RECENT_FACTS.move_to_end(key)
+    _RECENT_MASKED.move_to_end(key)
     if len(_RECENT_FACTS) > MAX_FOLDERS_PER_REQUEST:
         _RECENT_FACTS.popitem(last=False)
+        _RECENT_MASKED.popitem(last=False)
     return facts, masked
 
 

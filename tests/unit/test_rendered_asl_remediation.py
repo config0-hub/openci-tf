@@ -30,8 +30,10 @@ from src.services.run_folder import (
 )
 from tests.helpers.inner_run_folder_state import (
     collect_task_parameters,
+    resolve_task_parameters,
     route_after_placeholder_failure,
 )
+from tests.helpers.rendered_run_folder_asl import load_rendered_run_folder_definition
 from tests.unit.manifest_fixtures import (
     committed_success_plan_manifest,
     complete_plan_object_mocks,
@@ -39,9 +41,23 @@ from tests.unit.manifest_fixtures import (
 )
 
 
+_READ_OUTER_LOCALS = "infra/deploy/modules/openci_tf/step_function_outer_locals.tf"
+
+
 def _terraform_block(path: str, state_name: str) -> str:
     source = Path(path).read_text(encoding="utf-8")
-    return source.split(f"{state_name} = {{", 1)[1].split("\n      }", 1)[0]
+    needle = f"{state_name} = {{"
+    start = source.index(needle) + len(needle)
+    depth = 1
+    pos = start
+    while depth and pos < len(source):
+        char = source[pos]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+        pos += 1
+    return source[start : pos - 1]
 
 
 def _plan_map_item() -> dict:
@@ -77,9 +93,7 @@ def _shared_map_context() -> dict:
 
 
 def test_normal_plan_map_item_without_pin_selects_safe_outer_fields():
-    block = _terraform_block(
-        "infra/deploy/modules/openci_tf/step_function.tf", "RunFolders"
-    )
+    block = _terraform_block(_READ_OUTER_LOCALS, "RunFolders")
     assert "folder_pin" not in block
     assert "source_plan_run_id" not in block
     merged = merge_map_item(_shared_map_context(), _plan_map_item())
@@ -100,9 +114,7 @@ def test_mutation_sequential_map_item_selector_keeps_pin_fields():
 
 
 def test_placeholder_render_failure_routes_to_read_step_gate_or_mutation_map():
-    block = _terraform_block(
-        "infra/deploy/modules/openci_tf/step_function.tf", "RenderPlaceholder"
-    )
+    block = _terraform_block(_READ_OUTER_LOCALS, "RenderPlaceholder")
     assert 'Next = "NextStep"' in block
     assert "RouteFolderConcurrency" not in block
     assert route_after_placeholder_failure("apply") == "RunFoldersSequential"
@@ -175,6 +187,76 @@ def test_safe_collect_lane_omits_source_plan_run_id():
             collect_task_parameters({k: v for k, v in state.items() if k != field}, mutation=False)
 
 
+def test_collect_asl_parameters_resolve_probe_step_failure_for_both_lanes():
+    for lane, mutation in (("read", False), ("apply", True), ("destroy", True)):
+        collect_name = "CollectMutation" if mutation else "Collect"
+        parameters = load_rendered_run_folder_definition(lane)["States"][collect_name]["Parameters"]
+        assert parameters["step_failure.$"] == "$.probe.step_failure"
+    parameters = load_rendered_run_folder_definition("read")["States"]["Collect"]["Parameters"]
+    base = {
+        **_plan_map_item(),
+        **_shared_map_context(),
+        "action": "plan",
+        "repo_name": "org/repo",
+        "commit_hash": "a" * 40,
+        "run_id": "r" * 32,
+        "account_id": "123456789012",
+        "folder": "infra/vpc",
+        "deadline_at": "2999-01-01T00:00:00Z",
+        "step_index": 0,
+        "pipeline_plan_focus": False,
+    }
+    success_probe = {
+        "exec_id": "run.infra.0",
+        "attempt": 0,
+        "succeeded": True,
+        "credential_expired": False,
+        "steps": [{"step_name": "step-0", "status": "succeeded", "exit_code": 0}],
+        "error": None,
+        "step_failure": None,
+        "pointers": {"done": "s3://done/run.infra.0/done"},
+        "submitted_at": 1.0,
+        "probe_status": "complete",
+    }
+    state = {**base, "probe": success_probe}
+    resolved_success = resolve_task_parameters(parameters, state)
+    mirrored_success = collect_task_parameters(state, mutation=False)
+    for key, value in mirrored_success.items():
+        assert resolved_success[key] == value
+    assert resolved_success["step_failure"] is None
+    timeout_probe = {
+        **success_probe,
+        "succeeded": False,
+        "probe_status": "terminal",
+        "error": "codebuild_timed_out_without_result",
+        "steps": [],
+        "step_failure": None,
+    }
+    state = {**base, "probe": timeout_probe}
+    resolved = resolve_task_parameters(parameters, state)
+    assert resolved["step_failure"] is None
+    assert resolved["error"] == "codebuild_timed_out_without_result"
+    stale_probe = {
+        **success_probe,
+        "succeeded": False,
+        "probe_status": "terminal",
+        "error": "engine execution failed",
+        "step_failure": {
+            "step_name": "step-0",
+            "exit_code": 1,
+            "message": "Error: Saved plan is stale",
+        },
+        "steps": [{"step_name": "step-0", "status": "failed", "exit_code": 1}],
+    }
+    state = {**base, "probe": stale_probe}
+    mirrored = collect_task_parameters(state, mutation=False)
+    assert mirrored["step_failure"]["message"] == "Error: Saved plan is stale"
+    resolved_stale = resolve_task_parameters(parameters, state)
+    assert resolved_stale["step_failure"] == stale_probe["step_failure"]
+    for key, value in mirrored.items():
+        assert resolved_stale[key] == value
+
+
 def test_mutation_collect_lane_requires_source_plan_run_id():
     state = {
         **_plan_map_item(),
@@ -202,7 +284,7 @@ def test_mutation_collect_lane_requires_source_plan_run_id():
 
 def test_intent_create_lambda_receives_plan_retention_days():
     source = Path("infra/deploy/modules/openci_tf/lambdas.tf").read_text(encoding="utf-8")
-    assert 'contains(["api", "render-pr", "intent-create", "intent-confirm"], each.key)' in source
+    assert 'contains(["render-pr", "intent-create", "intent-confirm"], each.key)' in source
     assert "PLAN_RETENTION_DAYS" in source
 
 

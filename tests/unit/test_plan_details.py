@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Config0, Inc.
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Plan details: what is read from real plan text, what is hidden, and who may open it."""
+"""Plan details: what is read from real plan text and what is hidden for pull request display."""
 from __future__ import annotations
 
 import json
@@ -13,11 +13,6 @@ import pytest
 from src.domain.engine.artifact_limits import MAX_PLAN_CHANGES_BYTES, MAX_PLAN_FIELDS_PER_CHANGE
 from src.domain.engine.failure_details import parse_failure_details
 from src.domain.engine.plan_details import PlanDetails, parse_plan_details, redact_plan_text
-from src.services.api import handler as api
-from tests.unit.test_api_artifact_routes import (  # noqa: F401
-    _CALLER, _LATER, _UNAVAILABLE, _World, _entry, _folder, _publish_pr, _run, world,
-)
-from tests.unit.test_verified_comment_evidence import numeric_password_plan, port_beside_password_plan
 
 _FIXTURES = Path(__file__).parents[1] / "fixtures/plan_text"
 _TOOLS = ("terraform", "tofu")
@@ -221,21 +216,15 @@ def _long_plan(body: str, totals: str) -> str:
 @pytest.mark.parametrize(("action", "totals"), [
     ("delete", "700 to add, 0 to change, 1 to destroy"), ("replace", "701 to add, 0 to change, 1 to destroy"),
 ])
-def test_a_late_deletion_or_replacement_is_on_the_first_page(world, monkeypatch, action, totals):  # noqa: F811
+def test_a_late_deletion_or_replacement_stays_in_the_parsed_change_list(action, totals):
     text = _long_plan(_resources("create", 700, width=250) + _resources(action, 1, name="last"), totals)
-    _store(world, text)
-    status, body = _view(world, monkeypatch)
-    assert status == 200 and body["plan_counts"]["destroy"] == 1
-    last = body["changes"][-1]  # the rest keep the order of the plan
+    details = parse_plan_details(text)
+    changes = details.changes or []
+    last = changes[-1]
     assert (last["address"], last["action"], len(last["fields"])) == ("a_b.last[0]", action, 1)
-    others = [change["address"] for change in body["changes"][:-1]]
+    others = [change["address"] for change in changes[:-1]]
     assert others == [f"a_b.c[{index}]" for index in range(len(others))]
-    assert body["changes_omitted"] == 701 - len(body["changes"]) > 0
-    pages = [body["text"]]
-    while line := body.get("next_line"):
-        _, body = _view(world, monkeypatch, line=str(line))
-        pages.append(body["text"])
-    assert len(pages) > 1 and "\n".join(pages) == text
+    assert details.omitted == 701 - len(changes) > 0
 
 
 def test_large_deletions_lose_fields_before_a_deletion_is_lost():
@@ -255,129 +244,3 @@ def test_unknown_wording_beside_a_deletion_is_counted_as_omitted():
     unknown = "  # a_b.odd will be mutated\n\n"
     details = parse_plan_details(_long_plan(unknown + _resources("delete", 1), "0 to add, 1 to change, 1 to destroy"))
     assert [change["action"] for change in details.changes or []] == ["delete"] and details.omitted == 1
-
-
-def _view(world: _World, monkeypatch: pytest.MonkeyPatch, **query: str) -> tuple[int, Any]:
-    monkeypatch.setenv("API_CALLER_POLICY_JSON", json.dumps({_CALLER: world.policy}))
-    response = api.handler({
-        "requestContext": {
-            "routeKey": "GET /runs/{run_id}/folders/{folder}/artifacts",
-            "authorizer": {"iam": {"userArn": world.caller}},
-        },
-        "pathParameters": {"run_id": world.run_param, "folder": world.folder_param},
-        "queryStringParameters": {"view": "plan", **query},
-    }, None)
-    return response["statusCode"], json.loads(response["body"])
-
-
-def _store(world: _World, text: str | bytes) -> None:
-    world.put("tf/plan.out", text if isinstance(text, bytes) else text.encode())
-    world.entry("tf/plan.out")["expires_at"] = _LATER
-    world.sign()
-
-
-@pytest.mark.parametrize("tool", _TOOLS)
-@pytest.mark.parametrize("form", ["heredoc", "escaped"])
-def test_plan_view_hides_a_password_of_digits_in_yaml(world, monkeypatch, tool, form):  # noqa: F811
-    _, text = numeric_password_plan(tool, form, "739215")
-    _store(world, text)
-    status, body = _view(world, monkeypatch)
-    assert status == 200 and "739215" in text
-    assert "739215" not in body["text"] and "739215" not in json.dumps(body["changes"])
-    assert "SIZE" in body["text"] and body["text"].count("\n") == text.count("\n")
-    assert "terraform_data.rep" in [change["address"] for change in body["changes"]]
-
-
-@pytest.mark.parametrize("tool", _TOOLS)
-@pytest.mark.parametrize("form", ["heredoc", "escaped"])
-@pytest.mark.parametrize("style", ["", " |-", " >-"])
-def test_plan_view_shows_a_changed_port_beside_a_password(world, monkeypatch, tool, form, style):  # noqa: F811
-    _, text = port_beside_password_plan(tool, form, style)
-    _store(world, text)
-    status, body = _view(world, monkeypatch)
-    assert status == 200 and body["text"] == text.replace("739215", "***")
-    assert "739215" in text and "739215" not in json.dumps(body["changes"])
-    if form == "escaped":
-        [field] = [field for change in body["changes"] for field in change["fields"] if "PORT" in str(field)]
-        assert '"8080' in field["before"].replace("\\", "") and '"8081' in field["after"].replace("\\", "")
-
-
-@pytest.mark.parametrize("tool", _TOOLS)
-@pytest.mark.parametrize("action", ["api", "plan", "drift", "report"])
-def test_plan_view_of_api_and_pull_request_folders(world, monkeypatch, tool, action):  # noqa: F811
-    if action != "api":
-        _publish_pr(world, monkeypatch, action)
-    _store(world, _text(f"{tool}-details"))
-    status, body = _view(world, monkeypatch)
-    assert status == 200
-    assert (body["view"], body["artifact"], body["expires_at"]) == ("plan", "tf/plan.out", _LATER)
-    assert body["text"] == redact_plan_text(_text(f"{tool}-details"))
-    assert body["plan_counts"] == {"add": 1, "change": 1, "destroy": 1}
-    assert [change["action"] for change in body["changes"]] == ["replace", "update", "move"]
-    assert body["first_line"] == 1 and "next_line" not in body and "changes_omitted" not in body
-    assert not [sample for sample in _SAMPLES if sample in json.dumps(body)]
-    assert world.requests == ["GET"]
-
-
-def test_long_plan_text_is_read_in_pages(world, monkeypatch):  # noqa: F811
-    lines = [f"line {index} " + "é" * 50 for index in range(1_500)] + ["z" * 80_000, "end"]
-    _store(world, "\n".join(lines))
-    read: list[str] = []
-    line = 1
-    while line:
-        status, body = _view(world, monkeypatch, line=str(line))
-        assert status == 200 and body["first_line"] == line
-        assert len(body["text"].encode()) <= 65_536
-        assert "changes" not in body and "plan_counts" not in body
-        read += body["text"].split("\n")
-        line = body.get("next_line")
-    assert read[:1_500] == lines[:1_500] and read[-1] == "end" and len(read) == len(lines)
-    assert read[1_500].endswith("z ... (line cut)")
-    assert _view(world, monkeypatch, line="1503")[0] == 400
-
-
-def test_later_pages_do_not_repeat_the_details(world, monkeypatch):  # noqa: F811
-    _store(world, _text("terraform-mixed"))
-    status, body = _view(world, monkeypatch, line="2")
-    assert status == 200 and not {"changes", "plan_counts"} & body.keys()
-
-
-@pytest.mark.parametrize("query", [
-    {"view": "state"}, {"view": ""}, {"name": "tf/plan.out"}, {"name": "plan.tfplan"},
-    {"line": "0"}, {"line": "-1"}, {"line": "x"}, {"line": "٣"}, {"line": ""},
-])
-def test_plan_view_refuses_other_queries(world, monkeypatch, query):  # noqa: F811
-    assert _view(world, monkeypatch, **query)[0] == 400
-    assert world.requests == []
-
-
-@pytest.mark.parametrize(("change", "status"), [
-    (lambda world: world.policy.update(artifact_classes=["manifest", "json"]), 403),
-    (lambda world: world.policy.update(trigger_ids=["other"]), 403),
-    (lambda world: setattr(world, "caller", "arn:aws:iam::123456789012:role/other"), 403),
-    (_run(action="plan_destroy"), 403),
-    (_run(action="apply"), 403),
-    (_folder(manifest_sha256="0" * 64), 404),
-    (_entry("tf/plan.out", s3_uri="s3://tmp-bucket/elsewhere/plan.out"), 404),
-    (_entry("tf/plan.out", expires_at="2000-01-01T00:00:00Z"), 410),
-])
-def test_plan_view_is_refused_before_the_text_is_read(world, monkeypatch, change, status):  # noqa: F811
-    _store(world, _text("terraform-mixed"))
-    change(world)
-    assert _view(world, monkeypatch)[0] == status
-    assert world.requests == []
-
-
-def test_plan_view_needs_the_verified_bytes(world, monkeypatch):  # noqa: F811
-    _store(world, _text("terraform-mixed"))
-    world.swap("tf/plan.out", body=_text("terraform-mixed").replace("one", "two").encode())
-    assert _view(world, monkeypatch) == (404, {"error": "artifact checksum mismatch"})
-    world.denied.add("GET 2")
-    assert _view(world, monkeypatch) == (403, {"error": _UNAVAILABLE})
-
-
-def test_failed_plan_text_has_no_counts_or_changes(world, monkeypatch):  # noqa: F811
-    _store(world, b"Error: Unsupported argument\n\xff\n")
-    status, body = _view(world, monkeypatch)
-    assert status == 200 and body["text"].startswith("Error: Unsupported argument")
-    assert not {"changes", "plan_counts", "changes_omitted"} & body.keys()

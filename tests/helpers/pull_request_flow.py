@@ -78,7 +78,12 @@ class PullRequestFlow:
             self.clone_tokens.append(token)
             return str(clone)
 
-        monkeypatch.setenv("STEP_FUNCTION_ARN", "arn:aws:states:us-east-1:123456789012:stateMachine:openci-tf")
+        read_arn = "arn:aws:states:us-east-1:123456789012:stateMachine:openci-tf-plan"
+        monkeypatch.setenv("STEP_FUNCTION_ARN", read_arn)
+        monkeypatch.setenv("PLAN_STEP_FUNCTION_ARN", read_arn)
+        monkeypatch.setenv("PLAN_DESTROY_STEP_FUNCTION_ARN", read_arn)
+        monkeypatch.setenv("DRIFT_STEP_FUNCTION_ARN", read_arn)
+        monkeypatch.setenv("REPORT_STEP_FUNCTION_ARN", read_arn)
         monkeypatch.setattr(ssm, "get_parameter", read_parameter)
         monkeypatch.setattr(dynamo, "get_parameter", read_parameter)
         monkeypatch.setattr(

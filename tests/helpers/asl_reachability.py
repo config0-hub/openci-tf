@@ -18,6 +18,7 @@ _MOCK_LAMBDA = '"arn:aws:lambda:us-east-1:123456789012:function:mock"'
 _MOCK_READ_SFN = '"arn:aws:states:us-east-1:123456789012:stateMachine:mock-read"'
 _MOCK_APPLY_SFN = '"arn:aws:states:us-east-1:123456789012:stateMachine:mock-apply"'
 _MOCK_DESTROY_SFN = '"arn:aws:states:us-east-1:123456789012:stateMachine:mock-destroy"'
+_MOCK_DELIVERY_SFN = '"arn:aws:states:us-east-1:123456789012:stateMachine:mock-github-pr"'
 
 
 def _substitute_tf_expressions(inner: str) -> str:
@@ -30,7 +31,38 @@ def _substitute_tf_expressions(inner: str) -> str:
     )
     inner = inner.replace("var.run_folder_state_machine_arn", _MOCK_READ_SFN)
     inner = inner.replace("var.run_folder_max_concurrency", "40")
+    inner = inner.replace("local.github_pr_delivery_step_function_arn", _MOCK_DELIVERY_SFN)
     return inner
+
+
+def _combined_outer_locals_hcl() -> str:
+    stub = """
+variable "project_name" { default = "openci-tf" }
+variable "run_folder_max_concurrency" { default = 40 }
+variable "run_folder_state_machine_arn" {
+  default = "arn:aws:states:us-east-1:123456789012:stateMachine:mock-read"
+}
+locals {
+  region     = "us-east-1"
+  account_id = "123456789012"
+  lambda_arns = {
+    "render-pr"            = "arn:aws:lambda:us-east-1:123456789012:function:mock-render"
+    "validate-and-resolve" = "arn:aws:lambda:us-east-1:123456789012:function:mock-resolve"
+    "finalize-run"         = "arn:aws:lambda:us-east-1:123456789012:function:mock-finalize"
+    "intent-create"        = "arn:aws:lambda:us-east-1:123456789012:function:mock-intent"
+    "intent-confirm"       = "arn:aws:lambda:us-east-1:123456789012:function:mock-confirm"
+  }
+}
+"""
+    outer_locals = _substitute_tf_expressions(
+        (_OPENCI_TF_MODULE / "step_function_outer_locals.tf").read_text(encoding="utf-8")
+    )
+    mutation_source = (
+        _OPENCI_TF_MODULE / "step_function_mutation_outer.tf"
+    ).read_text(encoding="utf-8")
+    mutation_locals = mutation_source.split('resource "aws_iam_role" "stepfunction_apply"', 1)[0].strip()
+    mutation_locals = _substitute_tf_expressions(mutation_locals)
+    return stub + outer_locals + "\n" + mutation_locals
 
 
 def _extract_balanced_block(source: str, open_index: int) -> str:
@@ -85,10 +117,61 @@ def _terraform_eval_locals(locals_hcl: str, expression: str) -> dict[str, Any]:
     return json.loads(encoded)
 
 
-def render_read_outer_definition() -> dict[str, Any]:
-    source = (_OPENCI_TF_MODULE / "step_function.tf").read_text(encoding="utf-8")
+def render_read_outer_definition(action: str = "plan") -> dict[str, Any]:
+    _ = action  # Each read-lane machine shares the same ASL shape today.
+    hcl = (
+        _combined_outer_locals_hcl()
+        + """
+
+locals {
+  definition = {
+    StartAt = "ValidateAndResolve"
+    States  = merge(local.read_outer_workflow_states, local.outer_github_delivery_terminal_states)
+  }
+}
+"""
+    )
+    return _terraform_eval_locals(hcl, "local.definition")
+
+
+def _github_pr_delivery_retry_locals_hcl() -> str:
+    source = (_OPENCI_TF_MODULE / "step_function_github_pr_delivery.tf").read_text(encoding="utf-8")
+    resource_marker = 'resource "aws_cloudwatch_log_group" "github_pr_delivery_step_function"'
+    return source.split(resource_marker, 1)[0].strip()
+
+
+def render_github_pr_delivery_definition() -> dict[str, Any]:
+    source = (_OPENCI_TF_MODULE / "step_function_github_pr_delivery.tf").read_text(encoding="utf-8")
     inner = _extract_jsonencode_inner(source, "definition = jsonencode({")
-    locals_hcl = f"locals {{\n  definition = {{\n{inner}\n  }}\n}}\n"
+    locals_hcl = (
+        _combined_outer_locals_hcl()
+        + "\n\n"
+        + _github_pr_delivery_retry_locals_hcl()
+        + f"\n\nlocals {{\n  definition = {{\n{inner}\n  }}\n}}\n"
+    )
+    return _terraform_eval_locals(locals_hcl, "local.definition")
+
+
+def render_intent_request_definition(action: str = "apply") -> dict[str, Any]:
+    _ = action  # apply-request and destroy-request share one ASL shape today.
+    source = (_OPENCI_TF_MODULE / "step_function.tf").read_text(encoding="utf-8")
+    marker = 'resource "aws_sfn_state_machine" "intent_request"'
+    resource_block = source.split(marker, 1)[1]
+    definition_inner = _extract_jsonencode_inner(resource_block, "definition = jsonencode({")
+    locals_hcl = (
+        _combined_outer_locals_hcl()
+        + """
+
+locals {
+  intent_request_terminal_states = {
+    for name, state in local.outer_github_delivery_terminal_states :
+    name => state
+    if !contains(["RenderPR", "FinalizeAfterRenderFailure", "RenderPRFailed"], name)
+  }
+}
+"""
+        + f"\n\nlocals {{\n  definition = {{\n{definition_inner}\n  }}\n}}\n"
+    )
     return _terraform_eval_locals(locals_hcl, "local.definition")
 
 
@@ -96,20 +179,12 @@ def render_mutation_outer_definition(resource: str) -> dict[str, Any]:
     mutation_source = (
         _OPENCI_TF_MODULE / "step_function_mutation_outer.tf"
     ).read_text(encoding="utf-8")
-    shared_inner = _extract_balanced_block(
-        mutation_source,
-        mutation_source.index("mutation_outer_shared_terminal_states = {")
-        + len("mutation_outer_shared_terminal_states = "),
-    )
-    shared_inner = _substitute_tf_expressions(shared_inner)
     marker = f'resource "aws_sfn_state_machine" "{resource}"'
     resource_block = mutation_source.split(marker, 1)[1]
     definition_inner = _extract_jsonencode_inner(resource_block, "definition = jsonencode({")
     locals_hcl = (
-        f"locals {{\n"
-        f"  mutation_outer_shared_terminal_states = {{\n{shared_inner}\n  }}\n"
-        f"  definition = {{\n{definition_inner}\n  }}\n"
-        f"}}\n"
+        _combined_outer_locals_hcl()
+        + f"\n\nlocals {{\n  definition = {{\n{definition_inner}\n  }}\n}}\n"
     )
     return _terraform_eval_locals(locals_hcl, "local.definition")
 

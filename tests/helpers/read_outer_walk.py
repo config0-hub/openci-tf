@@ -8,6 +8,7 @@ fakes. The walk proves the graph and the code behind it, not how AWS runs them.
 from __future__ import annotations
 
 import copy
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -15,18 +16,22 @@ from typing import Any
 import pytest
 
 from src.core.errors import LockHeldError
-from src.platform.aws import run_registry
+from src.platform.aws import run_registry, s3 as aws_s3
 from src.platform.aws.run_registry.step_index import registry_step_index_from_state
 from src.services import unmerged_apply
 from src.services.orchestration import finalize_run
 from src.services.render import handler as render
+from src.services.render import publication as render_publication
 from src.services.resolve import validate_and_resolve as resolve
+from tests.helpers.asl_reachability import render_github_pr_delivery_definition
 from tests.helpers.comment_client import CommentClient
 
 RUN_ID = "1787660208876.7e34ddd6"
 ACCOUNT = "123456789012"
 _CHILD = "arn:aws:states:::states:startExecution.sync:2"
+_START_EXECUTION = "arn:aws:states:::states:startExecution"
 _FINALIZE = {"FinalizeRun", "FinalizeAfterRenderFailure"}
+_GITHUB_COMMENT_STATES = frozenset({"RenderPR", "DeliverGithubPR", "StartGithubDelivery"})
 _PLAN_OUTPUT = {"plan": "tf/plan.out", "plan_destroy": "destroy.plan.out", "drift": "tf/plan.out"}
 
 
@@ -63,12 +68,24 @@ def _resolve(template: dict[str, Any], state: dict[str, Any], item: Any = None) 
             name = name[:-2]
             if value == "$$.Execution.Id":
                 value = f"arn:aws:states:us-east-1:{ACCOUNT}:execution:openci-tf:{RUN_ID}"
+            elif isinstance(value, str) and value.startswith("States.Format("):
+                formatted = re.fullmatch(r"States\.Format\('([^']*)', (.+)\)", value)
+                if not formatted:
+                    raise ValueError(f"unsupported States.Format reference {value!r}")
+                pattern, path = formatted.group(1), formatted.group(2)
+                present, bound = _lookup(state, path)
+                assert present, f"{path} has no value"
+                value = pattern.format(bound)
             else:
                 source = {"$": item} if value.startswith("$$.Map.Item.Value") else None
                 path = value.replace("$$.Map.Item.Value", "$.$", 1) if source else value
                 present, value = _lookup(source or state, path)
                 assert present, f"{path} has no value"
-        resolved[name] = copy.deepcopy(value)
+        elif isinstance(value, dict) and any(str(key).endswith(".$") for key in value):
+            value = _resolve(value, state, item)
+        else:
+            value = copy.deepcopy(value)
+        resolved[name] = value
     return resolved
 
 
@@ -95,6 +112,9 @@ class ReadRun:
         self.comments: dict[str, str] = {}
         self.review_only: dict[str, list[str]] = {}
         self.busy: dict[str, Any] = {}
+        self._bundle_bytes: dict[str, bytes] = {}
+        self._publication_pending: dict[str, dict[str, Any]] = {}
+        self._github_delivery_graph: dict[str, Any] | None = None
         # An apply or destroy writes its one comment here.
         self.github = CommentClient()
         self._action = ""
@@ -128,9 +148,14 @@ class ReadRun:
                 "put_run_busy_folder": lambda _run, busy: self.busy.update(busy),
                 "get_run": lambda _run: None,
                 "put_run_review_only": lambda _run, folders: self.review_only.update(folders),
+                "boto3": SimpleNamespace(resource=lambda *_: tables),
             },
-            resolve.boto3: {"resource": lambda *_: tables},
             resolve.run_lock: {
+                "acquire": self._acquire,
+                "release": self._release,
+                "release_all": self._release_all,
+            },
+            render.run_lock: {
                 "acquire": self._acquire,
                 "release": self._release,
                 "release_all": self._release_all,
@@ -141,6 +166,7 @@ class ReadRun:
                 "_artifact_list_prefix": lambda **scope: scope["folder"],
                 "list_text_prefix": self._artifacts,
                 "_plan_artifact_metadata": lambda *_, **__: None,
+                "_grant_pipeline_checkpoint_registry": lambda *_a, **_k: None,
                 "_delete_and_repost": self._comment,
                 "_delete_and_repost_unmanaged": lambda _c, _r, _p, body: self._comment(
                     None, None, None, body, "pipeline-failure", ""
@@ -149,6 +175,7 @@ class ReadRun:
                 "_delete_transient_status_comment": lambda *_: [],
                 "_cleanup_terminal_mutation_comments": lambda *_: None,
                 "delete_acknowledged_command_comment": lambda *_: None,
+                "boto3": SimpleNamespace(resource=lambda *_: tables),
             },
             run_registry: {
                 "put_folder_record": self._put_row,
@@ -159,6 +186,10 @@ class ReadRun:
                 "get_run": lambda _run: self.run,
                 "find_latest_successful_pipeline_checkpoint": lambda **_: None,
                 "update_run_status": self._end_run,
+            },
+            aws_s3: {
+                "put_text": self._put_bundle_text,
+                "get_object_bytes": self._get_bundle_bytes,
             },
             unmerged_apply: {"get_folder_submission": lambda *_: None},
             finalize_run: {
@@ -171,6 +202,13 @@ class ReadRun:
         for target, replacements in fakes.items():
             for name, fake in replacements.items():
                 monkeypatch.setattr(target, name, fake)
+        monkeypatch.setattr(render_publication, "put_run_publication_pending", self._put_publication_pending)
+        monkeypatch.setattr(
+            render_publication, "get_run_publication_pending", lambda run_id: self._publication_pending.get(run_id)
+        )
+        monkeypatch.setattr(render_publication, "mark_run_publication_delivered", self._mark_publication_delivered)
+        monkeypatch.setattr(render_publication, "put_text", self._put_bundle_text)
+        monkeypatch.setattr(render_publication, "get_object_bytes", self._get_bundle_bytes)
 
     # Tables
 
@@ -193,6 +231,29 @@ class ReadRun:
             del self.locks[folder]
         return len(owned)
 
+    def _put_publication_pending(self, run_id: str, **fields: Any) -> None:
+        self._publication_pending[run_id] = dict(fields)
+
+    def _mark_publication_delivered(self, run_id: str, *, commit_hash: str) -> bool:
+        pending = self._publication_pending.get(run_id)
+        if not pending:
+            return False
+        if str(pending.get("commit_hash") or "").lower() != commit_hash.lower():
+            return False
+        pending["delivered_at"] = 1
+        return True
+
+    def _put_bundle_text(self, *, bucket: str, key: str, body: str | bytes) -> None:
+        self._bundle_bytes[f"s3://{bucket}/{key}"] = body if isinstance(body, bytes) else body.encode("utf-8")
+
+    def _get_bundle_bytes(self, bucket: str, key: str, _max_bytes: int) -> bytes | None:
+        return self._bundle_bytes.get(f"s3://{bucket}/{key}")
+
+    def _load_github_delivery_graph(self) -> dict[str, Any]:
+        if self._github_delivery_graph is None:
+            self._github_delivery_graph = render_github_pr_delivery_definition()
+        return self._github_delivery_graph
+
     def _put_row(self, **row: Any) -> None:
         """The first row of an attempt stays. A replay must agree with it, as in the registry."""
         stored = self.rows.setdefault(row["folder"], row)
@@ -209,7 +270,7 @@ class ReadRun:
     # GitHub and S3
 
     def _comment(self, _client: Any, _repo: Any, _pr: Any, body: str, action: str, folder: str, **_: Any) -> int:
-        if self.broken_comments and "RenderPR" in self.path:
+        if self.broken_comments and _GITHUB_COMMENT_STATES.intersection(self.path):
             raise RuntimeError("GitHub is down")
         self.comments[folder or action] = body
         return len(self.comments)
@@ -250,8 +311,21 @@ class ReadRun:
         if name in self.broken_states:
             raise RuntimeError(f"{name} is down")
         payload = _resolve(step["Parameters"], state) if "Parameters" in step else copy.deepcopy(state)
-        if step["Resource"] == _CHILD:
+        resource = step.get("Resource", "")
+        if resource == _CHILD:
             return self._child(payload["Input"])
+        if resource == _START_EXECUTION or name == "StartGithubDelivery":
+            nested = payload.get("Input")
+            delivery_event = _resolve(nested, state) if isinstance(nested, dict) else payload
+            # startExecution (not .sync) returns after the child is started. Delivery failures are
+            # independent; the outer run still routes through RouteAfterGithubDelivery.
+            try:
+                self._walk(self._load_github_delivery_graph(), delivery_event, self.path)
+            except AssertionError:
+                raise
+            except Exception:
+                pass
+            return None
         if name == "ValidateAndResolve":
             return resolve.handler(payload, None)
         return (finalize_run if name in _FINALIZE else render).handler(payload, None)

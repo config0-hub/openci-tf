@@ -14,6 +14,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from src.core.logging import get_logger
 from src.core.models import DEFAULT_APPLY_GRACE_SECONDS, DEFAULT_DESTROY_GRACE_SECONDS
+from src.core.mutation_execution_target import normalize_mutation_execution_target
 from src.core.terminal_evidence import redact_and_bound_terminal_evidence
 from src.domain.command.grammar import pipeline_plan_command
 from src.domain.engine.artifact_limits import (
@@ -67,18 +68,23 @@ from src.domain.engine.artifact_paths import pr_pointer_key
 from src.platform.aws.s3 import UNVERIFIED_TEXT, list_text_prefix
 from src.platform.aws.ssm import get_commit_status_token, get_github_token
 from src.services.commit_status import CommitStatusPublisher
-from src.platform.github.client import GitHubClient, comment_url
+from src.platform.github.client import GitHubClient, comment_url, delivery_github_error_mapping
 from src.platform.github.command_comment_cleanup import (
     delete_acknowledged_command_comment,
     delete_acknowledged_command_comments,
     delete_stale_confirm_token_comments,
 )
 from src.domain.github.comment_object_id import (
+    body_has_trailing_managed_marker,
     body_is_confirm_intent_comment,
+    find_mutation_run_marker,
+    find_read_run_marker,
     format_mutation_run_marker,
     format_read_run_marker,
+    hidden_line,
     should_emit_comment_object_marker,
 )
+from src.platform.github.client import find_bot_comments
 from src.services.render.artifact_access import (
     _artifact_list_prefix,
     _fetch_source_plan_text,
@@ -101,18 +107,40 @@ from src.services.render.comments import (
     _managed_comment_marker as _comments_managed_comment_marker,
     _folders_answered_since,
     _retire_answered_skip_notices,
+    _skip_answer_started_comment_id,
     _run_list_key,
     _skip_notice_key,
+    attach_unmerged_warning_in_details,
+    strip_shared_skip_list_busy_advice,
     _with_command_context,
     SKIPPED_LIST,
 )
+from src.services.render.publication import (
+    GitHubDelivery,
+    bounded_event_snapshot,
+    complete_publication_delivery,
+    deferred_render_handler_output,
+    load_delivered_publication_bundle,
+    load_pending_for_delivery,
+    publication_already_delivered,
+    publication_checkpoint_credit_recorded,
+    publication_ref_url,
+    pull_request_url,
+    record_publication_checkpoint_credit,
+    replay_delivery_steps,
+    save_publication_bundle,
+)
 from src.services.render.registry_update import (
+    _grant_pipeline_checkpoint_registry,
+    grant_pipeline_checkpoint_from_publication_bundle,
     _load_folder_evidence,
     _load_folder_rows,
+    _persist_terminal_job_result,
     _pipeline_progress,
     _recorded_stop_reason,
     _resolve_run_id,
     _run_drift_detected as _registry_run_drift_detected,
+    _terminalize_run_registry,
     _terminal_status,
     _update_run_registry,
 )
@@ -193,7 +221,76 @@ def _mutation_grace_seconds(item: dict[str, Any], action: str) -> int:
     raise ValueError(f"missing grace_seconds for mutation action {action}")
 
 
-def _mutation_codebuild_url(outcome: dict[str, Any]) -> str | None:
+def _recorded_execution_target(*sources: dict[str, Any] | None) -> str | None:
+    for source in sources:
+        if not source:
+            continue
+        raw = source.get("execution_target")
+        if raw == "lambda":
+            return "lambda"
+        if raw == "codebuild":
+            return "codebuild"
+    anchor_ids = {
+        source.get("execution_id")
+        for source in sources
+        if source and isinstance(source.get("execution_id"), str) and source.get("execution_id")
+    }
+    if len(anchor_ids) == 0:
+        from src.core.aws_ids import is_valid_codebuild_build_id
+
+        for source in sources:
+            if not source:
+                continue
+            build_id = source.get("codebuild_build_id")
+            if isinstance(build_id, str) and is_valid_codebuild_build_id(build_id):
+                return "codebuild"
+        return None
+    if len(anchor_ids) != 1:
+        return None
+    anchor = next(iter(anchor_ids))
+    for source in sources:
+        if not source or source.get("execution_id") != anchor:
+            continue
+        build_id = source.get("codebuild_build_id")
+        if isinstance(build_id, str) and build_id.strip():
+            return "codebuild"
+    return None
+
+
+def _mutation_outcome_execution_target(run_id: str, outcome: dict[str, Any]) -> str | None:
+    recorded = _recorded_execution_target(outcome)
+    if recorded is not None:
+        return recorded
+    if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+        return None
+    folder = outcome.get("folder")
+    if not isinstance(folder, str) or not folder:
+        return None
+    attempt_value = outcome.get("attempt", 0)
+    attempt = int(attempt_value) if type(attempt_value) is int else 0
+    from src.platform.aws.run_registry import RunRegistryError, get_folder_submission
+
+    try:
+        submission = get_folder_submission(run_id, folder, attempt)
+    except (BotoCoreError, ClientError, RunRegistryError) as error:
+        logger.warning(
+            "folder submission not read for execution target: %s",
+            type(error).__name__,
+            extra={"run_id": run_id, "folder": folder},
+        )
+        return None
+    if submission and submission.get("execution_id") == outcome.get("execution_id"):
+        return _recorded_execution_target(submission, outcome)
+    return None
+
+
+def _mutation_codebuild_url(outcome: dict[str, Any], *, execution_target: str | None = None) -> str | None:
+    target = _recorded_execution_target(
+        {"execution_target": execution_target} if execution_target is not None else None,
+        outcome,
+    )
+    if target != "codebuild":
+        return None
     build_id = outcome.get("codebuild_build_id")
     project = os.environ.get("ENGINE_CODEBUILD_PROJECT_NAME", "")
     if not project:
@@ -260,8 +357,7 @@ def _pipeline_mutation_footer(
     if step_index < step_count:
         return (
             "> [!NOTE]\n"
-            f"> Replan with `{pipeline_plan_command(action, pipeline)}`.\n"
-            f"> After reviewing the result, post `tf {action} pipeline {pipeline} step {step_index + 1}`."
+            f"> Pipeline `{pipeline}` recorded step {step_index} of {step_count}."
         )
     verb = "applied" if action == "apply" else "destroyed"
     return f"> [!NOTE]\n> Every step of pipeline `{pipeline}` has a confirmed success ({step_count} folders {verb})."
@@ -398,6 +494,251 @@ def _pipeline_aggregate_cumulative_counts(
         elif prior_succeeded is False and current_succeeded is not True:
             failed -= 1
     return succeeded, failed
+
+
+def _managed_comment_run_owner(body: str) -> str | None:
+    read_marker = find_read_run_marker(body)
+    if read_marker:
+        return read_marker["run_id"]
+    mutation_marker = find_mutation_run_marker(body)
+    return mutation_marker["run_id"] if mutation_marker else None
+
+
+def _publication_run_id_order(run_id: str) -> tuple[int, str]:
+    head, _, tail = run_id.partition(".")
+    return (int(head) if head.isdigit() else 0, tail)
+
+
+def _delivery_superseded_managed_comment(
+    client: GitHubClient,
+    repo: str,
+    pr: int,
+    action: str,
+    folder: str,
+    *,
+    delivery_run_id: str,
+    delivery_commit_hash: str,
+    report_all: bool = False,
+) -> int | None:
+    """Return the live comment id when another run already owns this identity on the same commit."""
+    commit = delivery_commit_hash.lower()
+    marker = _comments_managed_comment_marker(
+        repo,
+        pr,
+        action,
+        folder,
+        report_all=report_all,
+    )
+
+    def matches_managed(comment_body: str) -> bool:
+        return body_has_trailing_managed_marker(comment_body, marker)
+
+    for comment in find_bot_comments(client, repo, pr, (marker, matches_managed)):
+        run = find_read_run_marker(comment["body"])
+        if run is None:
+            continue
+        if str(run.get("commit") or "").lower() != commit:
+            continue
+        owner = run["run_id"]
+        if owner == delivery_run_id:
+            return None
+        if _publication_run_id_order(owner) > _publication_run_id_order(delivery_run_id):
+            return int(comment["id"])
+    return None
+
+
+def _delivery_answered_skip_folders(
+    client: GitHubClient,
+    bundle: dict[str, Any],
+    repo: str,
+    pr: int,
+    action: str,
+) -> list[str]:
+    """Folders whose skip notices may retire after deferred GitHub delivery."""
+    outcomes = bundle.get("outcomes")
+    if not isinstance(outcomes, list):
+        outcomes = []
+    skipped_items = list(bundle.get("skipped") or [])
+    answered = [
+        str(item["folder"])
+        for item in outcomes
+        if isinstance(item, dict)
+        and not is_config_failure(item)
+        and item.get("status") != "in_progress"
+    ]
+    snapshot = bundle.get("event_snapshot")
+    if not isinstance(snapshot, dict):
+        return sorted({folder for folder in answered if folder})
+    webhook = snapshot.get("webhook_info")
+    if not isinstance(webhook, dict):
+        return sorted({folder for folder in answered if folder})
+    commit_hash = webhook.get("commit_hash")
+    if not isinstance(commit_hash, str) or len(commit_hash) != 40:
+        return sorted({folder for folder in answered if folder})
+    run_id = str(bundle.get("delivery_run_id") or snapshot.get("run_id") or "")
+    busy_folders = [
+        str(item["folder"])
+        for item in skipped_items
+        if isinstance(item, dict) and item.get("folder")
+    ]
+    if not busy_folders:
+        return sorted({folder for folder in answered if folder})
+    holders = {
+        str(item["folder"]): str(item["holder_run_id"])
+        for item in skipped_items
+        if isinstance(item, dict) and item.get("holder_run_id")
+    }
+    command_comment_id = webhook.get("comment_id")
+    cid = command_comment_id if isinstance(command_comment_id, int) else None
+    skip_answer_started_id = bundle.get("skip_answer_started_id")
+    started_override = skip_answer_started_id if isinstance(skip_answer_started_id, int) else None
+    answered += _folders_answered_since(
+        client,
+        repo,
+        pr,
+        action,
+        {folder: _folder_comment_key(action, folder) for folder in busy_folders},
+        commit_hash,
+        run_id=run_id,
+        command_comment_id=cid,
+        holders=holders,
+        skip_answer_started_id=started_override,
+    )
+    return sorted({folder for folder in answered if folder})
+
+
+def _skip_retire_context_from_bundle(
+    bundle: dict[str, Any],
+) -> tuple[str, int | None, dict[str, str], int | None]:
+    snapshot = bundle.get("event_snapshot")
+    if not isinstance(snapshot, dict):
+        return "", None, {}, None
+    webhook = snapshot.get("webhook_info")
+    if not isinstance(webhook, dict):
+        return "", None, {}, None
+    run_id = str(bundle.get("delivery_run_id") or snapshot.get("run_id") or "")
+    command_comment_id = webhook.get("comment_id")
+    cid = command_comment_id if isinstance(command_comment_id, int) else None
+    holders = {
+        str(item["folder"]): str(item["holder_run_id"])
+        for item in list(bundle.get("skipped") or [])
+        if isinstance(item, dict) and item.get("holder_run_id")
+    }
+    skip_answer_started_id = bundle.get("skip_answer_started_id")
+    started = skip_answer_started_id if isinstance(skip_answer_started_id, int) else None
+    return run_id, cid, holders, started
+
+
+def _retire_answered_skip_notices_for_delivery(
+    client: GitHubClient,
+    repo: str,
+    pr: int,
+    action: str,
+    _folders: list[str],
+    commit_hash: str,
+    *,
+    bundle: dict[str, Any],
+) -> None:
+    answered = _delivery_answered_skip_folders(client, bundle, repo, pr, action)
+    if not answered:
+        return
+    skip_run_id, command_comment_id, holders, skip_answer_started_id = _skip_retire_context_from_bundle(bundle)
+    _retire_answered_skip_notices(
+        client,
+        repo,
+        pr,
+        action,
+        answered,
+        commit_hash,
+        skip_run_id=skip_run_id,
+        command_comment_id=command_comment_id,
+        holders=holders,
+        skip_answer_started_id=skip_answer_started_id,
+    )
+
+
+def _delete_generated_comment_for_delivery(
+    client: GitHubClient,
+    repo: str,
+    pr: int,
+    action: str,
+    folder: str,
+    *,
+    delivery_run_id: str,
+    delivery_commit_hash: str,
+    report_all: bool = False,
+) -> None:
+    if _delivery_superseded_managed_comment(
+        client,
+        repo,
+        pr,
+        action,
+        folder,
+        delivery_run_id=delivery_run_id,
+        delivery_commit_hash=delivery_commit_hash,
+        report_all=report_all,
+    ) is not None:
+        return
+    _delete_generated_comment(
+        client, repo, pr, action, folder, report_all=report_all
+    )
+
+
+def _delete_pipeline_plan_preview_placeholder_for_delivery(
+    client: GitHubClient,
+    repo: str,
+    pr: int,
+    mutation_action: str,
+    *,
+    delivery_run_id: str,
+    delivery_commit_hash: str,
+) -> None:
+    preview_action = "plan_destroy" if mutation_action == "destroy" else "plan"
+    report_all = _summary_uses_report_all(preview_action)
+    if (
+        _delivery_superseded_managed_comment(
+            client,
+            repo,
+            pr,
+            preview_action,
+            "all",
+            delivery_run_id=delivery_run_id,
+            delivery_commit_hash=delivery_commit_hash,
+            report_all=report_all,
+        )
+        is not None
+    ):
+        return
+    _delete_pipeline_plan_preview_placeholder(client, repo, pr, mutation_action)
+
+
+def _delete_and_repost_for_delivery(
+    client: GitHubClient,
+    repo: str,
+    pr: int,
+    body: str,
+    action: str,
+    folder: str,
+    *,
+    delivery_run_id: str | None = None,
+    delivery_commit_hash: str = "",
+    **kwargs: Any,
+) -> int:
+    """Replace a managed comment unless another run already owns that identity on the same commit."""
+    if delivery_run_id:
+        existing = _delivery_superseded_managed_comment(
+            client,
+            repo,
+            pr,
+            action,
+            folder,
+            delivery_run_id=delivery_run_id,
+            delivery_commit_hash=delivery_commit_hash,
+            report_all=bool(kwargs.get("report_all")),
+        )
+        if existing is not None:
+            return existing
+    return _delete_and_repost(client, repo, pr, body, action, folder, **kwargs)
 
 
 def _delete_pipeline_plan_preview_placeholder(
@@ -555,7 +896,8 @@ def _mutation_folder_comment(
         )
         if source is not None:
             plan_pointer, plan_show = source
-    codebuild_url = _mutation_codebuild_url(outcome)
+    execution_target = _mutation_outcome_execution_target(run_id, outcome)
+    codebuild_url = _mutation_codebuild_url(outcome, execution_target=execution_target)
     terminal_error = None
     if not succeeded:
         terminal_error = redact_and_bound_terminal_evidence(
@@ -590,6 +932,7 @@ def _mutation_folder_comment(
         apply_result=outcome.get("apply_result"),
         failure_details=outcome.get("failure_details"),
         config_failed=is_config_failure({**outcome, "folder": folder}),
+        execution_target=execution_target,
     )
 
 
@@ -629,6 +972,8 @@ def _render_folder_body(
     warning: str = "",
     pipeline: str | None = None,
     run_succeeded: bool = True,
+    include_compact_summary: bool = False,
+    folder_urls: dict[str, str] | None = None,
 ) -> str:
     if action in {"apply", "destroy"}:
         return _mutation_folder_comment(
@@ -664,9 +1009,10 @@ def _render_folder_body(
         approved_plan_pointer_key=approved_plan_pointer_key,
         pipeline=pipeline,
         run_succeeded=run_succeeded,
+        include_compact_summary=include_compact_summary,
+        folder_urls=folder_urls,
     )
-    # Above the collapsed block, where GitHub renders an alert and nobody has to open it.
-    return f"{warning}\n\n{body}" if warning else body
+    return attach_unmerged_warning_in_details(body, warning) if warning else body
 
 
 def _pipeline_plan_focus_enabled(event: dict[str, Any]) -> bool:
@@ -679,10 +1025,25 @@ def _should_post_final_summary(
     *,
     pipeline_plan_focus: bool = False,
 ) -> bool:
-    """Post a linked multi-folder summary for report and any multi-folder execution (e.g. plan all)."""
+    """Post a linked multi-folder summary when more than one folder row is rendered."""
     if pipeline_plan_focus:
         return False
-    return action == "report" or len(render_items) > 1
+    return len(render_items) > 1
+
+
+def _placeholder_posts_shared_pending(
+    action: str,
+    *,
+    folder_count: int,
+    skipped: bool,
+    pipeline_plan_focus: bool,
+) -> bool:
+    """Whether the placeholder pass posts the shared pending list comment."""
+    if pipeline_plan_focus:
+        return True
+    if skipped or folder_count > 1:
+        return True
+    return action != "report"
 
 
 def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
@@ -773,7 +1134,12 @@ def _render_placeholder(event: dict[str, Any]) -> dict[str, Any]:
             "all",
             report_all=_summary_uses_report_all(action),
         )
-    else:
+    elif _placeholder_posts_shared_pending(
+        action,
+        folder_count=len(folders),
+        skipped=bool(skipped),
+        pipeline_plan_focus=False,
+    ):
         _delete_and_repost(
             client,
             repo,
@@ -804,29 +1170,142 @@ def _resolved_no_op_reason(event: dict[str, Any]) -> str | None:
     return reason.strip()
 
 
+def _complete_deferred_github_publication(
+    event: dict[str, Any],
+    *,
+    repo: str,
+    pr: int,
+    run_id: str,
+    commit_hash: str,
+    action: str,
+    delivery: GitHubDelivery,
+    outcomes: list[dict[str, Any]],
+    skipped: list[dict[str, Any]],
+    execution_failed: bool,
+    statuses_delivered: bool,
+    unmerged: dict[str, UnmergedApply] | None = None,
+    deferred_lock_releases: list[tuple[Any, str, dict[str, Any], dict[str, Any]]] | None = None,
+    release_all_locks: bool = False,
+    terminal_override: str | None = None,
+    error: str | None = None,
+    blocked: bool | None = None,
+    skip_answer_started_id: int | None = None,
+) -> dict[str, Any]:
+    """Persist terminal registry state and a delivery bundle, then release locks."""
+    if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+        raise ValueError("defer_github_publication requires RUN_REGISTRY_TABLE_NAME")
+    from src.services.render.registry_update import (
+        _persist_folder_records,
+        _terminalize_run_registry,
+    )
+
+    terminal = _persist_folder_records(
+        event, outcomes, action, skipped=skipped, unmerged=unmerged
+    )
+    if terminal_override is not None:
+        terminal = terminal_override
+    save_publication_bundle(
+        repo_name=repo,
+        run_id=run_id,
+        commit_hash=commit_hash,
+        bundle={
+            "version": 1,
+            "terminal": terminal,
+            "execution_failed": execution_failed,
+            "action": action,
+            "steps": delivery.steps,
+            "outcomes": outcomes,
+            "skipped": skipped,
+            "event_snapshot": bounded_event_snapshot(event),
+            "report_all": action == "report" and isinstance(pr, int),
+            "delivery_run_id": run_id,
+            **(
+                {"skip_answer_started_id": skip_answer_started_id}
+                if isinstance(skip_answer_started_id, int)
+                else {}
+            ),
+        },
+        statuses_delivered=statuses_delivered,
+    )
+    _terminalize_run_registry(event, outcomes, action, terminal, skipped=skipped)
+    if deferred_lock_releases:
+        for lock_table, lock_repo, lock_event, lock_outcome in deferred_lock_releases:
+            _release_folder_lock(lock_table, lock_repo, lock_event, lock_outcome)
+    if release_all_locks:
+        table = cast(Any, boto3.resource("dynamodb")).Table(os.environ["LOCKS_TABLE_NAME"])
+        run_lock.release_all(table, run_id)
+    logger.info(
+        "render deferred github publication",
+        extra={"run_id": run_id, "action": action, "terminal": terminal},
+    )
+    return deferred_render_handler_output(
+        execution_failed=execution_failed,
+        error=error,
+        blocked=blocked,
+    )
+
+
 def _render_no_op(event: dict[str, Any], reason: str) -> dict[str, Any]:
     run_id = _resolve_run_id(event)
     action = event["action"]
+    defer_publication = event.get("defer_github_publication") is True
+    skipped: list[dict[str, Any]] = []
+    outcomes: list[dict[str, Any]] = []
     if _uses_github_pr(event):
         webhook = event["webhook_info"]
         repo, pr = webhook["repo_name"], webhook["pr_number"]
+        commit_hash = webhook.get("commit_hash") or ""
         token = get_github_token(event["settings"]["ssm_openci_tf_github_token"])
         client = GitHubClient(token)
-        _delete_and_repost(
+        delivery = GitHubDelivery(record=defer_publication)
+        skip_body = _with_command_context(event, f"## Plan skipped\n\n{reason}.", run_id=run_id)
+        delivery.delete_and_repost(
+            _delete_and_repost,
             client,
             repo,
             pr,
-            _with_command_context(event, f"## Plan skipped\n\n{reason}.", run_id=run_id),
+            skip_body,
             "plan",
             SKIPPED_LIST,
         )
-        _delete_transient_status_comment(client, repo, pr, run_id)
-        delete_acknowledged_command_comment(
+        delivery.call_void(
+            "delete_transient_status_comment",
+            _delete_transient_status_comment,
             client,
             repo,
-            webhook.get("comment_id") if isinstance(webhook.get("comment_id"), int) else None,
+            pr,
+            run_id,
         )
-    _update_run_registry(event, [], action, skipped=[])
+        comment_id = webhook.get("comment_id") if isinstance(webhook.get("comment_id"), int) else None
+        if comment_id is not None:
+            delivery.call_void(
+                "delete_acknowledged_command_comment",
+                delete_acknowledged_command_comment,
+                client,
+                repo,
+                comment_id,
+            )
+        if defer_publication:
+            if not isinstance(commit_hash, str) or len(commit_hash) != 40:
+                raise ValueError("commit_hash is required for deferred publication")
+            deferred = _complete_deferred_github_publication(
+                event,
+                repo=repo,
+                pr=pr,
+                run_id=run_id,
+                commit_hash=commit_hash,
+                action=action,
+                delivery=delivery,
+                outcomes=outcomes,
+                skipped=skipped,
+                execution_failed=False,
+                statuses_delivered=True,
+                release_all_locks=True,
+            )
+            return {**deferred, "no_op": True, "no_op_reason": reason}
+    if defer_publication:
+        raise ValueError("defer_github_publication requires a pull request target")
+    _update_run_registry(event, outcomes, action, skipped=skipped)
     return {
         "execution_failed": False,
         "rendered": True,
@@ -961,7 +1440,7 @@ def _cleanup_terminal_mutation_comments(
 
 
 def _folder_submission(run_id: str, folder: str, row: dict[str, Any] | None) -> dict[str, Any]:
-    """Return the recorded CodeBuild submission of this attempt. A folder without a row has its last one."""
+    """Return the recorded executor submission of this attempt. A folder without a row has its last one."""
     from src.platform.aws.run_registry import get_folder_submission
 
     if row is None:
@@ -1015,12 +1494,52 @@ def _stopped_folder_links(
             names, source_run_id, approved_plan_key = _verified_mutation_files(event, folder, row, action)
     except (BotoCoreError, ClientError) as error:
         logger.warning("folder manifest not read: %s", type(error).__name__, extra={"run_id": run_id, "folder": folder})
+    from src.platform.aws.run_registry import get_folder_submission
+
+    recorded_submission = submission
+    if not recorded_submission and row:
+        attempt = int(row.get("attempt") or 0)
+        try:
+            recorded_submission = get_folder_submission(run_id, folder, attempt) or {}
+        except (BotoCoreError, ClientError) as error:
+            logger.warning(
+                "folder submission not read for links: %s",
+                type(error).__name__,
+                extra={"run_id": run_id, "folder": folder},
+            )
+            recorded_submission = {}
+    submission_matches_row = bool(
+        recorded_submission
+        and (not row or recorded_submission.get("execution_id") == row.get("execution_id"))
+    )
+    submission_for_target = submission
+    if submission and row and not submission_matches_row:
+        target_only = submission.get("execution_target")
+        submission_for_target = (
+            {"execution_target": target_only} if target_only in {"lambda", "codebuild"} else {}
+        )
+    execution_target = _recorded_execution_target(submission_for_target, row)
+    if (
+        execution_target is None
+        and recorded_submission.get("codebuild_build_id")
+        and row
+        and row.get("status") not in {"skipped", "not_applicable"}
+    ):
+        execution_target = "codebuild"
     try:
-        if submission or (row and row.get("status") not in {"skipped", "not_applicable"}):
-            codebuild_url = _mutation_codebuild_url({
-                "codebuild_build_id": submission.get("codebuild_build_id"),
-                "execution_id": submission.get("execution_id") or (row or {}).get("execution_id"),
-            })
+        if execution_target == "codebuild" and (
+            recorded_submission or (row and row.get("status") not in {"skipped", "not_applicable"})
+        ):
+            probe = {
+                "execution_id": (row or {}).get("execution_id")
+                or recorded_submission.get("execution_id"),
+            }
+            if submission_matches_row:
+                probe["codebuild_build_id"] = recorded_submission.get("codebuild_build_id")
+            codebuild_url = _mutation_codebuild_url(
+                probe,
+                execution_target=execution_target,
+            )
     except (BotoCoreError, ClientError) as error:
         logger.warning("folder build not read: %s", type(error).__name__, extra={"run_id": run_id, "folder": folder})
     return stopped_folder_links(
@@ -1039,19 +1558,21 @@ def _stopped_folder_links(
         hub_account_id=os.environ.get("ENGINE_CODEBUILD_ACCOUNT_ID") or None,
         identity_center_start_url=os.environ.get("AWS_CONSOLE_START_URL") or None,
         identity_center_role_name=os.environ.get("AWS_CONSOLE_ROLE_NAME") or None,
+        execution_target=execution_target,
     )
 
 
 def _stopped_mutation_links(
     event: dict[str, Any], folders: list[str], rows: list[dict[str, Any]], action: str
-) -> tuple[dict[str, str], frozenset[str]]:
-    """Return the links of each shown folder, and the folders without a row that were sent to CodeBuild.
+) -> tuple[dict[str, str], frozenset[str], dict[str, str]]:
+    """Return folder links, unsubmitted sends, and the executor named in recorded submissions.
 
     The result of the run must be posted even when nothing here can be read.
     """
     by_folder = {str(row.get("folder")): row for row in rows if not is_config_failure(row)}
     links: dict[str, str] = {}
     submitted = set()
+    execution_targets: dict[str, str] = {}
     for folder in shown_stopped_folders(folders, rows):
         row = by_folder.get(folder)
         try:
@@ -1059,6 +1580,9 @@ def _stopped_mutation_links(
         except (BotoCoreError, ClientError) as error:
             logger.warning("folder submission not read: %s", type(error).__name__, extra={"run_id": _resolve_run_id(event)})
             submission = {}
+        recorded = _recorded_execution_target(submission, row)
+        if recorded is not None:
+            execution_targets[folder] = recorded
         if submission and row is None:
             submitted.add(folder)
         try:
@@ -1069,7 +1593,7 @@ def _stopped_mutation_links(
             continue
         if text:
             links[folder] = text
-    return links, frozenset(submitted)
+    return links, frozenset(submitted), execution_targets
 
 
 def _post_run_failure(
@@ -1081,7 +1605,8 @@ def _post_run_failure(
     failure_label: str,
     rows: list[dict[str, Any]] | None,
     reason: str | None,
-) -> None:
+    delivery: GitHubDelivery | None = None,
+) -> str:
     """Post the one comment of a run that stopped before its normal result."""
     webhook = event["webhook_info"]
     run_id = _resolve_run_id(event)
@@ -1089,8 +1614,11 @@ def _post_run_failure(
     folders = [folder for folder in event.get("folders") or [] if isinstance(folder, str)]
     links: dict[str, str] = {}
     submitted: frozenset[str] = frozenset()
+    stopped_execution_targets: dict[str, str] = {}
     if action in {"apply", "destroy"} and rows is not None and folders_started(failed_step):
-        links, submitted = _stopped_mutation_links(event, folders, rows, action)
+        links, submitted, stopped_execution_targets = _stopped_mutation_links(
+            event, folders, rows, action
+        )
     body = pipeline_failure_comment(
         action=action,
         failed_step=failed_step,
@@ -1103,13 +1631,29 @@ def _post_run_failure(
         pipeline_step=step_index if type(step_index) is int else None,
         links=links,
         submitted=submitted,
+        execution_targets=stopped_execution_targets,
     )
     mutation = action in MUTATION_ACTIONS
     body = _with_command_context(event, body, run_id=run_id, comments_removed=mutation)
+    bounded_reason = redact_and_bound_terminal_evidence(reason)
+    safe_error = bounded_reason if isinstance(bounded_reason, str) and bounded_reason else failure_label
     if mutation:
-        _mutation_comment(client, event).show_stop(body)
+        mutation_comment = _mutation_comment(client, event)
+        if delivery is not None:
+            delivery.mutation_show("mutation_show_stop", mutation_comment.show_stop, body)
+        else:
+            mutation_comment.show_stop(body)
+    elif delivery is not None:
+        delivery.unmanaged_repost(
+            _delete_and_repost_unmanaged,
+            client,
+            webhook["repo_name"],
+            webhook["pr_number"],
+            body,
+        )
     else:
         _delete_and_repost_unmanaged(client, webhook["repo_name"], webhook["pr_number"], body)
+    return safe_error
 
 
 def _publish_stopped_statuses(event: dict[str, Any], action: str, rows: list[dict[str, Any]]) -> None:
@@ -1133,6 +1677,7 @@ def _publish_stopped_statuses(event: dict[str, Any], action: str, rows: list[dic
 def _render_pipeline_failure(event: dict[str, Any]) -> dict[str, Any]:
     event = _event_with_recovered_intent_metadata(event)
     run_id = _resolve_run_id(event)
+    defer_publication = event.get("defer_github_publication") is True
     failure = redact_and_bound_terminal_evidence(event.get("pipeline_failure"))
     if not isinstance(failure, dict):
         raise TypeError("pipeline_failure is required")
@@ -1152,27 +1697,84 @@ def _render_pipeline_failure(event: dict[str, Any]) -> dict[str, Any]:
         or (webhook_for_action.get("action") if isinstance(webhook_for_action, dict) else "")
         or ""
     )
+    outcomes = [_outcome(item) for item in event.get("outcomes", []) if isinstance(item, dict)]
+    skipped_items = [item for item in event.get("skipped", []) if isinstance(item, dict)]
+    safe_error = failure_label
+    statuses_delivered = True
     if _uses_github_pr(event):
         webhook = event["webhook_info"]
         repo, pr = webhook["repo_name"], webhook["pr_number"]
+        commit_hash = webhook.get("commit_hash") or ""
         token = get_github_token(event["settings"]["ssm_openci_tf_github_token"])
         client = GitHubClient(token)
+        delivery = GitHubDelivery(record=defer_publication)
         rows = _load_folder_rows(event)
-        _post_run_failure(
+        stop_reason = _recorded_stop_reason(event)
+        safe_error = _post_run_failure(
             client,
             event,
             action=event_action,
             failed_step=failed_step,
             failure_label=failure_label,
             rows=rows,
-            reason=_recorded_stop_reason(event),
+            reason=stop_reason,
+            delivery=delivery if defer_publication else None,
         )
         if event_action in MANAGED_COMMENT_ACTIONS:
-            _delete_pending_comments(client, repo, pr, run_id)
-        _delete_transient_status_comment(client, repo, pr, run_id)
-        _cleanup_terminal_mutation_comments(client, repo, pr, event)
+            if defer_publication:
+                delivery.call_void(
+                    "delete_pending_comments", _delete_pending_comments, client, repo, pr, run_id
+                )
+            else:
+                _delete_pending_comments(client, repo, pr, run_id)
+        if defer_publication:
+            delivery.call_void(
+                "delete_transient_status_comment",
+                _delete_transient_status_comment,
+                client,
+                repo,
+                pr,
+                run_id,
+            )
+            delivery.call_void(
+                "cleanup_terminal_mutation_comments",
+                _cleanup_terminal_mutation_comments,
+                client,
+                repo,
+                pr,
+                event,
+            )
+        else:
+            _delete_transient_status_comment(client, repo, pr, run_id)
+            _cleanup_terminal_mutation_comments(client, repo, pr, event)
         if rows is not None and folders_started(failed_step) and event_action in {"plan", "plan_destroy"}:
             _publish_stopped_statuses(event, event_action, rows)
+        if defer_publication:
+            if not isinstance(commit_hash, str) or len(commit_hash) != 40:
+                raise ValueError("commit_hash is required for deferred publication")
+            deferred = _complete_deferred_github_publication(
+                event,
+                repo=repo,
+                pr=pr,
+                run_id=run_id,
+                commit_hash=commit_hash,
+                action=event_action or "plan",
+                delivery=delivery,
+                outcomes=outcomes,
+                skipped=skipped_items,
+                execution_failed=True,
+                statuses_delivered=statuses_delivered,
+                release_all_locks=True,
+                terminal_override="failed",
+                error=safe_error,
+            )
+            return {
+                **deferred,
+                "pipeline_failure_rendered": False,
+                "failed_step": failed_step,
+            }
+    if defer_publication:
+        raise ValueError("defer_github_publication requires a pull request target")
     return {"pipeline_failure_rendered": True, "failed_step": failed_step}
 
 
@@ -1276,6 +1878,272 @@ def _normalize_config_resolution_error(event: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _finish_report_all_pointer_publication(
+    run_id: str,
+    *,
+    commit_hash: str,
+    repo_name: str,
+    pr_number: int,
+    terminal: str,
+) -> None:
+    """Publish the report-all execution pointer once GitHub delivery is already marked complete."""
+    from src.platform.aws.run_registry.runs import (
+        get_run_publication_pending,
+        mark_publication_report_pointer_published,
+    )
+
+    pending = get_run_publication_pending(run_id)
+    if pending and pending.get("report_pointer_published_at"):
+        return
+    _publish_report_all_pointer(
+        repo_name=repo_name,
+        pr_number=pr_number,
+        run_id=run_id,
+        terminal=terminal,
+    )
+    mark_publication_report_pointer_published(run_id, commit_hash=commit_hash)
+
+
+def _finish_publication_checkpoint_credit(
+    run_id: str,
+    commit_hash: str,
+    bundle: dict[str, Any],
+) -> None:
+    """Grant pipeline checkpoint credit once per delivered bundle, including retried delivery steps."""
+    if publication_checkpoint_credit_recorded(run_id, commit_hash=commit_hash):
+        return
+    outcomes = bundle.get("outcomes")
+    if not isinstance(outcomes, list):
+        outcomes = []
+    skipped_items = list(bundle.get("skipped") or [])
+    terminal = str(bundle.get("terminal") or _terminal_status(outcomes, skipped_items))
+    action = str(bundle.get("action") or "plan")
+    if action not in {"apply", "destroy"} or terminal != "succeeded":
+        return
+    grant_pipeline_checkpoint_from_publication_bundle(bundle, run_id=run_id)
+    record_publication_checkpoint_credit(run_id, commit_hash=commit_hash)
+
+
+def _deliver_pending_github_publication(event: dict[str, Any]) -> dict[str, Any]:
+    """Retry only bounded GitHub delivery for a run whose outcomes are already persisted."""
+    if not _uses_github_pr(event):
+        raise ValueError("publish_pending_github_pr requires a pull request target")
+    if not os.environ.get("RUN_REGISTRY_TABLE_NAME") or not os.environ.get("TMP_BUCKET_NAME"):
+        raise ValueError("publication delivery requires registry and tmp bucket")
+    run_id = _resolve_run_id(event)
+    webhook = event["webhook_info"]
+    commit_hash = webhook.get("commit_hash") or ""
+    if not isinstance(commit_hash, str) or len(commit_hash) != 40:
+        raise ValueError("commit_hash is required for publication delivery")
+    if publication_already_delivered(run_id, commit_hash=commit_hash):
+        loaded = load_delivered_publication_bundle(run_id, commit_hash=commit_hash)
+        if loaded is not None:
+            _, delivered_bundle = loaded
+            _finish_publication_checkpoint_credit(run_id, commit_hash, delivered_bundle)
+            if delivered_bundle.get("report_all") is True:
+                pr_number = webhook.get("pr_number")
+                if not isinstance(pr_number, int):
+                    raise TypeError("pr_number is required")
+                outcomes = delivered_bundle.get("outcomes")
+                if not isinstance(outcomes, list):
+                    outcomes = []
+                skipped_items = list(delivered_bundle.get("skipped") or [])
+                terminal = str(
+                    delivered_bundle.get("terminal") or _terminal_status(outcomes, skipped_items)
+                )
+                _finish_report_all_pointer_publication(
+                    run_id,
+                    commit_hash=commit_hash,
+                    repo_name=webhook["repo_name"],
+                    pr_number=pr_number,
+                    terminal=terminal,
+                )
+        return {"publication_delivered": True, "rendered": True, "idempotent": True}
+    event = _event_with_recovered_intent_metadata(event)
+    _pending, bundle = load_pending_for_delivery(run_id, event)
+    snapshot = bundle["event_snapshot"]
+    deliver_event = {**snapshot, "run_id": run_id}
+    repo = webhook["repo_name"]
+    pr = webhook["pr_number"]
+    if not isinstance(pr, int):
+        raise TypeError("pr_number is required")
+    token = get_github_token(deliver_event["settings"]["ssm_openci_tf_github_token"])
+    client = GitHubClient(token)
+    with delivery_github_error_mapping(client):
+        return _replay_pending_github_publication(
+            client,
+            event=event,
+            deliver_event=deliver_event,
+            bundle=bundle,
+            run_id=run_id,
+            webhook=webhook,
+            commit_hash=commit_hash,
+            repo=repo,
+            pr=pr,
+        )
+
+
+def _replay_pending_github_publication(
+    client: GitHubClient,
+    *,
+    event: dict[str, Any],
+    deliver_event: dict[str, Any],
+    bundle: dict[str, Any],
+    run_id: str,
+    webhook: dict[str, Any],
+    commit_hash: str,
+    repo: str,
+    pr: int,
+) -> dict[str, Any]:
+    mutation = _mutation_comment(client, deliver_event)
+
+    delivery_run_id = str(bundle.get("delivery_run_id") or run_id)
+    delivery_commit_hash = commit_hash.lower()
+    delivery_skip_started: dict[str, int | None] = {"id": None}
+
+    def _bundle_with_delivery_skip_started() -> dict[str, Any]:
+        started = delivery_skip_started["id"]
+        if isinstance(started, int):
+            return {**bundle, "skip_answer_started_id": started}
+        return bundle
+
+    def _capture_skip_answer_started_for_delivery() -> None:
+        if delivery_skip_started["id"] is not None:
+            return
+        skip_run_id, command_comment_id, _, _ = _skip_retire_context_from_bundle(bundle)
+        delivery_action = str(bundle.get("action") or deliver_event.get("action") or "plan")
+        if not skip_run_id or delivery_action in MUTATION_ACTIONS:
+            return
+        delivery_skip_started["id"] = _skip_answer_started_comment_id(
+            client,
+            repo,
+            pr,
+            delivery_action,
+            skip_run_id,
+            command_comment_id,
+        )
+
+    def _delete_pending_comments_for_delivery(*args: Any, **kwargs: Any) -> None:
+        _capture_skip_answer_started_for_delivery()
+        _delete_pending_comments(client, *args, **kwargs)
+
+    def _retire_answered_skip_notices_replay(*args: Any, **_kwargs: Any) -> None:
+        if delivery_skip_started["id"] is None:
+            _capture_skip_answer_started_for_delivery()
+        _retire_answered_skip_notices_for_delivery(
+            client,
+            *args,
+            bundle=_bundle_with_delivery_skip_started(),
+        )
+
+    _folder_urls, mutation_comment_id = replay_delivery_steps(
+        bundle["steps"],
+        delete_and_repost=lambda *args, **kwargs: _delete_and_repost_for_delivery(
+            client,
+            *args,
+            **{
+                **kwargs,
+                "delivery_run_id": kwargs.get("delivery_run_id") or delivery_run_id,
+                "delivery_commit_hash": delivery_commit_hash,
+            },
+        ),
+        delete_and_repost_unmanaged=lambda *args, **kwargs: _delete_and_repost_unmanaged(
+            client, *args, **kwargs
+        ),
+        void_ops={
+            "delete_generated_comment": lambda *args, **kwargs: _delete_generated_comment_for_delivery(
+                client,
+                *args,
+                **{
+                    **kwargs,
+                    "delivery_run_id": delivery_run_id,
+                    "delivery_commit_hash": delivery_commit_hash,
+                },
+            ),
+            "delete_pending_comments": lambda *args, **kwargs: _delete_pending_comments_for_delivery(
+                *args, **kwargs
+            ),
+            "delete_transient_status_comment": lambda *args, **kwargs: _delete_transient_status_comment(
+                client, *args, **kwargs
+            ),
+            "cleanup_terminal_mutation_comments": lambda *args, **kwargs: _cleanup_terminal_mutation_comments(
+                client, *args, **kwargs
+            ),
+            "retire_answered_skip_notices": _retire_answered_skip_notices_replay,
+            "delete_shared_aggregate": lambda *args, **kwargs: _delete_shared_aggregate(
+                client, *args, **kwargs
+            ),
+            "delete_pipeline_plan_preview_placeholder": lambda *args, **kwargs: _delete_pipeline_plan_preview_placeholder_for_delivery(
+                client,
+                *args,
+                **kwargs,
+                delivery_run_id=delivery_run_id,
+                delivery_commit_hash=delivery_commit_hash,
+            ),
+            "delete_acknowledged_command_comment": lambda *args, **kwargs: delete_acknowledged_command_comment(
+                client, *args, **kwargs
+            ),
+        },
+        mutation_ops={
+            "mutation_show_result": mutation.show_result,
+            "mutation_show_stop": mutation.show_stop,
+            "mutation_show_progress": mutation.show_progress,
+        },
+    )
+    delivery_action = str(bundle.get("action") or deliver_event.get("action") or "plan")
+    if delivery_action not in MUTATION_ACTIONS:
+        reconcile_bundle = _bundle_with_delivery_skip_started()
+        reconciled = _delivery_answered_skip_folders(client, reconcile_bundle, repo, pr, delivery_action)
+        if reconciled:
+            skip_run_id, command_comment_id, holders, skip_answer_started_id = _skip_retire_context_from_bundle(
+                reconcile_bundle
+            )
+            _retire_answered_skip_notices(
+                client,
+                repo,
+                pr,
+                delivery_action,
+                reconciled,
+                delivery_commit_hash,
+                skip_run_id=skip_run_id,
+                command_comment_id=command_comment_id,
+                holders=holders,
+                skip_answer_started_id=skip_answer_started_id,
+            )
+    for step in bundle["steps"]:
+        if step.get("op") == "pipeline_aggregate_checkpoint" and os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+            from src.platform.aws.run_registry.pipeline_aggregate import save_pipeline_aggregate_state
+
+            identity = step.get("identity")
+            rows = step.get("checkpoint_rows")
+            if isinstance(identity, dict) and isinstance(rows, list) and type(mutation_comment_id) is int:
+                save_pipeline_aggregate_state(
+                    **identity,
+                    comment_id=mutation_comment_id,
+                    checkpoint_rows=rows,
+                )
+    outcomes = bundle["outcomes"]
+    skipped_items = list(bundle.get("skipped") or [])
+    action = str(bundle.get("action") or deliver_event.get("action") or "plan")
+    terminal = str(bundle.get("terminal") or _terminal_status(outcomes, skipped_items))
+    if not complete_publication_delivery(run_id, commit_hash=commit_hash):
+        return {"publication_delivered": False, "rendered": False, "stale": True}
+    _finish_publication_checkpoint_credit(run_id, commit_hash, bundle)
+    if bundle.get("report_all") is True:
+        _finish_report_all_pointer_publication(
+            run_id,
+            commit_hash=commit_hash,
+            repo_name=repo,
+            pr_number=pr,
+            terminal=terminal,
+        )
+    return {
+        "execution_failed": bundle.get("execution_failed", terminal != "succeeded"),
+        "rendered": True,
+        "publication_delivered": True,
+    }
+
+
 def _release_folder_lock(
     table: Any, repo: str, event: dict[str, Any], outcome: dict[str, Any]
 ) -> None:
@@ -1291,6 +2159,8 @@ def _release_folder_lock(
 
 def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     logger.info("render handler invoked", extra={"action": event.get("action")})
+    if event.get("publish_pending_github_pr") is True:
+        return _deliver_pending_github_publication(event)
     if event.get("normalize_config_error") is True:
         return _normalize_config_resolution_error(event)
     if event.get("normalize_folder_outcome") is True:
@@ -1341,6 +2211,9 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     console_url = _console_url(event.get("execution_arn"))
     token = get_github_token(event["settings"]["ssm_openci_tf_github_token"])
     client = GitHubClient(token)
+    defer_publication = event.get("defer_github_publication") is True
+    delivery = GitHubDelivery(record=defer_publication)
+    mutation_comment = _mutation_comment(client, event)
     artifacts_by_folder: dict[str, dict[str, str]] = {}
     folder_urls: dict[str, str] = {}
     table = cast(Any, boto3.resource("dynamodb")).Table(os.environ["LOCKS_TABLE_NAME"])
@@ -1358,6 +2231,34 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         pr_number=pr,
         read_token=lambda: token,
     )
+    command_comment_id = (
+        webhook.get("comment_id") if type(webhook.get("comment_id")) is int else None
+    )
+    skip_holders = {
+        str(item["folder"]): str(item["holder_run_id"])
+        for item in skipped_items
+        if isinstance(item.get("folder"), str) and isinstance(item.get("holder_run_id"), str)
+    }
+    pending_skip_keys = {
+        str(item["folder"]): _folder_comment_key(action, str(item["folder"]))
+        for item in skipped_items
+        if isinstance(item.get("folder"), str)
+    }
+    skip_notice_preanswered: set[str] = set()
+    if pending_skip_keys and not defer_publication:
+        skip_notice_preanswered = set(
+            _folders_answered_since(
+                client,
+                repo,
+                pr,
+                action,
+                pending_skip_keys,
+                commit_hash,
+                run_id=run_id,
+                command_comment_id=command_comment_id,
+                holders=skip_holders,
+            )
+        )
     statuses = CommitStatusPublisher(
         repo_name=repo, commit_hash=commit_hash, action=action, run_id=run_id,
         read_token=lambda: get_commit_status_token(event["settings"]["ssm_openci_tf_github_token"]),
@@ -1366,6 +2267,15 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     unmerged_findings: list[UnmergedApplyFinding] = []
     source_plan_run_ids: dict[str, str | None] = {}
     mutation_results: list[tuple[dict[str, Any], str]] = []
+    deferred_lock_releases: list[tuple[Any, str, dict[str, Any], dict[str, Any]]] = []
+    single_folder_compact = (
+        action in ("plan", "plan_destroy", "drift")
+        and len(outcomes) == 1
+        and not skipped_items
+        and not pipeline_plan_focus
+        and not pipeline_mutation
+        and not _should_post_final_summary(action, render_items)
+    )
     for outcome in render_items:
         folder = outcome["folder"]
         warning = ""
@@ -1432,7 +2342,7 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                         folder, earlier, plan_destroy_count(_human_plan_text(action, artifacts))
                     )
                     unmerged_findings.append(finding)
-                    warning = unmerged_apply_warning(repo, [finding], action)
+                    warning = unmerged_apply_warning(repo, [finding], action, brief=True)
             source_plan_run_id = (
                 _source_plan_run_id(outcome, manifest)
                 if action in {"apply", "destroy"}
@@ -1457,6 +2367,8 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                     warning=warning,
                     pipeline=pipeline,
                     run_succeeded=run_succeeded,
+                    include_compact_summary=single_folder_compact,
+                    folder_urls=folder_urls or None,
                 )
                 if action in MUTATION_ACTIONS:
                     mutation_results.append((outcome, folder_body))
@@ -1466,32 +2378,49 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                     if busy and action == "report":
                         # A report comment has no command line, and the reader has to see the commit.
                         folder_body += f"\n\n{command_commit(commit_hash)}"
-                    comment_id = _delete_and_repost(
-                        client,
-                        repo,
-                        pr,
-                        _with_command_context(
-                            event,
-                            folder_body,
-                            run_id=run_id,
-                            comments_removed=True,
-                            account_id=str(outcome.get("account_id") or "")
-                            if isinstance(outcome.get("account_id"), str)
-                            else None,
-                        ),
-                        action,
-                        _skip_notice_key(folder)
-                        if busy
-                        else _folder_comment_key(action, folder, config_failed=is_config_failure(outcome)),
-                        evidence=evidence,
-                    )
-                    folder_urls[folder] = comment_url(repo, pr, comment_id)
+                    if busy and folder in skip_notice_preanswered:
+                        pass
+                    else:
+                        comment_id = delivery.delete_and_repost(
+                            _delete_and_repost,
+                            client,
+                            repo,
+                            pr,
+                            _with_command_context(
+                                event,
+                                folder_body,
+                                run_id=run_id,
+                                comments_removed=True,
+                                account_id=str(outcome.get("account_id") or "")
+                                if isinstance(outcome.get("account_id"), str)
+                                else None,
+                            ),
+                            action,
+                            _skip_notice_key(folder)
+                            if busy
+                            else _folder_comment_key(action, folder, config_failed=is_config_failure(outcome)),
+                            evidence=evidence,
+                        )
+                        if defer_publication and delivery.last_comment_ref is not None:
+                            folder_urls[folder] = publication_ref_url(
+                                repo, pr, delivery.last_comment_ref
+                            )
+                        else:
+                            folder_urls[folder] = comment_url(repo, pr, comment_id)
+            status_target = (
+                pull_request_url(repo, pr)
+                if defer_publication
+                else folder_urls.get(folder)
+            )
             statuses.publish(
                 outcome, plan_text=_human_plan_text(action, artifacts), verified=manifest is not None,
-                target_url=folder_urls.get(folder),
+                target_url=status_target,
             )
         finally:
-            _release_folder_lock(table, repo, event, outcome)
+            if defer_publication:
+                deferred_lock_releases.append((table, repo, event, outcome))
+            else:
+                _release_folder_lock(table, repo, event, outcome)
     busy = next((item["busy"] for item in outcomes if item.get("busy")), None)
     if action in MUTATION_ACTIONS and busy:
         # No folder started, so the stored pipeline results and the preview stay as they are.
@@ -1499,8 +2428,10 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             busy, action=action, folders=[str(folder) for folder in event.get("folders") or []],
             pipeline=pipeline, pipeline_step=webhook.get("pipeline_step_index"), console_url=console_url,
         )
-        _mutation_comment(client, event).show_result(
-            _with_command_context(event, body, run_id=run_id, comments_removed=True, include_account=False)
+        delivery.mutation_show(
+            "mutation_show_result",
+            mutation_comment.show_result,
+            _with_command_context(event, body, run_id=run_id, comments_removed=True, include_account=False),
         )
     elif pipeline_mutation and config_stop:
         # No step ran, so the stored results of the pipeline and the preview stay as they are.
@@ -1523,11 +2454,34 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             source_plan_run_id=source_plan_run_ids.get(outcomes[0]["folder"]),
         )
         identity = _pipeline_aggregate_identity(event, action)
-        _delete_pipeline_plan_preview_placeholder(client, repo, pr, action)
+        delivery.call_void(
+            "delete_pipeline_plan_preview_placeholder",
+            _delete_pipeline_plan_preview_placeholder,
+            client,
+            repo,
+            pr,
+            action,
+        )
         # Each step is its own run with its own comment. The comments of earlier steps stay as history.
-        comment_id = _mutation_comment(client, event).show_result(aggregate_body)
-        _delete_shared_aggregate(client, repo, pr, action, prior_comment_id)
-        if identity is not None and os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+        comment_id = delivery.mutation_show(
+            "mutation_show_result",
+            mutation_comment.show_result,
+            aggregate_body,
+        )
+        delivery.call_void(
+            "delete_shared_aggregate",
+            _delete_shared_aggregate,
+            client,
+            repo,
+            pr,
+            action,
+            prior_comment_id,
+        )
+        if (
+            not defer_publication
+            and identity is not None
+            and os.environ.get("RUN_REGISTRY_TABLE_NAME")
+        ):
             from src.platform.aws.run_registry.pipeline_aggregate import (
                 save_pipeline_aggregate_state,
             )
@@ -1537,13 +2491,22 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                 comment_id=comment_id,
                 checkpoint_rows=checkpoint_rows,
             )
+        elif defer_publication and identity is not None:
+            delivery.note(
+                "pipeline_aggregate_checkpoint",
+                identity=identity,
+                checkpoint_rows=checkpoint_rows,
+                prior_comment_id=prior_comment_id,
+            )
     elif action in MUTATION_ACTIONS:
-        _mutation_comment(client, event).show_result(
-            _mutation_result_body(event, mutation_results, source_plan_run_ids)
+        delivery.mutation_show(
+            "mutation_show_result",
+            mutation_comment.show_result,
+            _mutation_result_body(event, mutation_results, source_plan_run_ids),
         )
     elif pipeline_plan_focus:
         steps = event.get("steps") if isinstance(event.get("steps"), list) else None
-        preview_warning = unmerged_apply_warning(repo, unmerged_findings, action)
+        preview_warning = unmerged_apply_warning(repo, unmerged_findings, action, brief=True)
         preview_body = pipeline_plan_preview_comment(
             outcomes,
             artifacts_by_folder,
@@ -1555,8 +2518,9 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             run_id=run_id,
         )
         if preview_warning:
-            preview_body = f"{preview_warning}\n\n{preview_body}"
-        _delete_and_repost(
+            preview_body = attach_unmerged_warning_in_details(preview_body, preview_warning)
+        delivery.delete_and_repost(
+            _delete_and_repost,
             client,
             repo,
             pr,
@@ -1578,23 +2542,27 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
     # A configuration stop has its own comment. The shared list may hold the results of another run.
     elif not config_stop and _should_post_final_summary(action, render_items):
         commit_line = f"\n\n{command_commit(commit_hash)}" if skipped_run and action == "report" else ""
-        _delete_and_repost(
+        summary_body = summary(
+            render_items,
+            artifacts_by_folder,
+            action=action,
+            folder_urls=folder_urls,
+            commit_hash=commit_hash,
+            console_url=console_url,
+            steps=event.get("steps") if isinstance(event.get("steps"), list) else None,
+            pipeline=pipeline,
+            run_succeeded=run_succeeded,
+        ) + commit_line
+        if skipped_run:
+            summary_body = strip_shared_skip_list_busy_advice(summary_body)
+        delivery.delete_and_repost(
+            _delete_and_repost,
             client,
             repo,
             pr,
             _with_command_context(
                 event,
-                summary(
-                    render_items,
-                    artifacts_by_folder,
-                    action=action,
-                    folder_urls=folder_urls,
-                    commit_hash=commit_hash,
-                    console_url=console_url,
-                    steps=event.get("steps") if isinstance(event.get("steps"), list) else None,
-                    pipeline=pipeline,
-                    run_succeeded=run_succeeded,
-                ) + commit_line,
+                summary_body,
                 run_id=run_id,
                 comments_removed=True,
                 include_account=False,
@@ -1608,7 +2576,9 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         )
     # A run that stopped or skipped a folder did not post the shared list, so it may not delete it.
     elif not skipped_run and not config_stop:
-        _delete_generated_comment(
+        delivery.call_void(
+            "delete_generated_comment",
+            _delete_generated_comment,
             client,
             repo,
             pr,
@@ -1616,25 +2586,120 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
             "all",
             report_all=_summary_uses_report_all(action),
         )
+    skip_answer_command_id = (
+        webhook.get("comment_id") if type(webhook.get("comment_id")) is int else None
+    )
+    skip_answer_holders = {
+        str(item["folder"]): str(item["holder_run_id"])
+        for item in skipped_items
+        if item.get("holder_run_id")
+    }
+    skip_answer_started_id: int | None = None
+    if (
+        skipped_run
+        and action not in MUTATION_ACTIONS
+        and run_id
+        and not defer_publication
+    ):
+        skip_answer_started_id = _skip_answer_started_comment_id(
+            client, repo, pr, action, run_id, skip_answer_command_id
+        )
     answered = [str(item["folder"]) for item in outcomes if not is_config_failure(item) and item.get("status") != "in_progress"]
     if skipped_run:
-        busy_folders = [str(item["folder"]) for item in render_items if item.get("status") == "in_progress"]
-        answered += _folders_answered_since(
-            client, repo, pr, action, {folder: _folder_comment_key(action, folder) for folder in busy_folders},
-            commit_hash, run_id=run_id,
-            command_comment_id=webhook.get("comment_id") if type(webhook.get("comment_id")) is int else None,
-            holders={str(item["folder"]): str(item["holder_run_id"]) for item in skipped_items if item.get("holder_run_id")},
+        if not defer_publication:
+            busy_folders = [str(item["folder"]) for item in render_items if item.get("status") == "in_progress"]
+            answered += _folders_answered_since(
+                client,
+                repo,
+                pr,
+                action,
+                {folder: _folder_comment_key(action, folder) for folder in busy_folders},
+                commit_hash,
+                run_id=run_id,
+                command_comment_id=skip_answer_command_id,
+                holders=skip_answer_holders,
+                skip_answer_started_id=skip_answer_started_id,
+            )
+        delivery.call_void(
+            "delete_pending_comments",
+            _delete_pending_comments,
+            client,
+            repo,
+            pr,
+            run_id,
         )
-        _delete_generated_comment(client, repo, pr, action, _run_list_key(run_id))
     if answered and action not in MUTATION_ACTIONS:
-        _retire_answered_skip_notices(client, repo, pr, action, answered, commit_hash)
+        retire_skip_kwargs: dict[str, Any] = {
+            "skip_run_id": run_id,
+            "command_comment_id": skip_answer_command_id,
+            "holders": skip_answer_holders,
+        }
+        if skip_answer_started_id is not None:
+            retire_skip_kwargs["skip_answer_started_id"] = skip_answer_started_id
+        delivery.call_void(
+            "retire_answered_skip_notices",
+            _retire_answered_skip_notices,
+            client,
+            repo,
+            pr,
+            action,
+            answered,
+            commit_hash,
+            **retire_skip_kwargs,
+        )
     if action in MUTATION_ACTIONS:
         # A run that started before an upgrade can have progress comments in the older layout.
-        _delete_pending_comments(client, repo, pr, run_id)
-        _delete_transient_status_comment(client, repo, pr, run_id)
-        _cleanup_terminal_mutation_comments(client, repo, pr, event)
-    _update_run_registry(event, outcomes, action, skipped=skipped_items, unmerged=unmerged)
+        delivery.call_void("delete_pending_comments", _delete_pending_comments, client, repo, pr, run_id)
+        delivery.call_void(
+            "delete_transient_status_comment",
+            _delete_transient_status_comment,
+            client,
+            repo,
+            pr,
+            run_id,
+        )
+        delivery.call_void(
+            "cleanup_terminal_mutation_comments",
+            _cleanup_terminal_mutation_comments,
+            client,
+            repo,
+            pr,
+            event,
+        )
     terminal = _terminal_status(outcomes, skipped_items)
+    if defer_publication:
+        execution_failed = terminal != "succeeded"
+        terminal_error: str | None = None
+        if execution_failed:
+            for item in outcomes:
+                if item.get("succeeded") is False or str(item.get("status") or "") in {
+                    "failed",
+                    "infrastructure_error",
+                }:
+                    bounded = redact_and_bound_terminal_evidence(item.get("error"))
+                    if isinstance(bounded, str) and bounded:
+                        terminal_error = bounded
+                        break
+        blocked = action in MUTATION_ACTIONS and bool(busy)
+        return _complete_deferred_github_publication(
+            event,
+            repo=repo,
+            pr=pr,
+            run_id=run_id,
+            commit_hash=commit_hash,
+            action=action,
+            delivery=delivery,
+            outcomes=outcomes,
+            skipped=skipped_items,
+            execution_failed=execution_failed,
+            statuses_delivered=True,
+            unmerged=unmerged,
+            deferred_lock_releases=deferred_lock_releases,
+            error=terminal_error,
+            blocked=blocked if blocked else None,
+            skip_answer_started_id=skip_answer_started_id,
+        )
+    _update_run_registry(event, outcomes, action, skipped=skipped_items, unmerged=unmerged)
     if action == "report" and isinstance(pr, int):
         _publish_report_all_pointer(
             repo_name=repo,

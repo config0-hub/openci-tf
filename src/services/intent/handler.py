@@ -23,7 +23,11 @@ from src.domain.formatters.artifacts import (
 )
 from src.domain.formatters.command_text import normalized_command_context_line
 from src.domain.formatters.intent import folder_review, intent_failure_comment, intent_success_comment
-from src.domain.formatters.unmerged_apply import UnmergedApplyFinding, unmerged_apply_warning
+from src.domain.formatters.unmerged_apply import (
+    UnmergedApplyFinding,
+    unmerged_apply_intent_details,
+    unmerged_apply_warning,
+)
 from src.domain.github.comment_object_id import body_is_confirm_intent_comment
 from src.domain.intent.models import (
     IntentGateFailure,
@@ -473,7 +477,10 @@ def create_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         if earlier is not None:
             findings.append(UnmergedApplyFinding(pin.folder, earlier, plan_destroy_count(output)))
     body = intent_success_comment(
-        intent, reviews=reviews, warning=unmerged_apply_warning(repo_name, findings, action),
+        intent,
+        reviews=reviews,
+        warning=unmerged_apply_warning(repo_name, findings, action, brief=True),
+        unmerged_details=unmerged_apply_intent_details(findings),
         request=_request_line(webhook),
     )
     try:

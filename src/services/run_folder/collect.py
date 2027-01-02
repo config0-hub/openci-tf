@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from botocore.exceptions import BotoCoreError, ClientError
 
 from src.core.logging import get_logger
-from src.core.terminal_evidence import redact_and_bound_terminal_evidence, redact_split_secrets
+from src.core.terminal_evidence import redact_and_bound_terminal_evidence
 from src.domain.engine.artifact_limits import MAX_DONE_MARKER_BYTES, MAX_MANIFEST_BYTES, MAX_RAW_ARTIFACT_BYTES
 from src.domain.engine.artifact_paths import pr_pointer_key
 from src.domain.engine.apply_result import parse_apply_result
@@ -31,8 +31,10 @@ from src.domain.engine.manifest import (
 )
 from src.domain.engine.plan_artifacts import MAX_PLAN_METADATA_BYTES
 from src.domain.engine.plan_summary import parse_plan_summary
-from src.domain.engine.result import ExecutionResult
+from src.domain.engine.result import ExecutionResult, derive_error_from_steps
+from src.domain.engine.step_terminal import probe_terminal_error, structured_step_failure
 from src.domain.engine.summary import bounded_summary, validate_outer_child_output
+from src.core.mutation_execution_target import normalize_mutation_execution_target
 from src.domain.engine.pointer_publish import publish_execution_pointer
 from src.platform.aws.run_registry import (
     RunRegistryError,
@@ -57,7 +59,6 @@ logger = get_logger(__name__)
 
 _MAX_COLLECT_ATTEMPTS = 3
 _MAX_DRIFT_RESULT_BYTES = 1_024
-_STEP_OUTPUT_TAIL_CHARS = 300
 # The command order of one run. The last output with an error names the stage that failed.
 _STAGE_OUTPUTS = (
     ("init.out", "init"),
@@ -70,25 +71,44 @@ _STAGE_OUTPUTS = (
 )
 
 
+def _collect_step_failure(event: dict) -> dict[str, object] | None:
+    """Structured step evidence wired from ProbeDone; steps in state omit raw output."""
+    if "step_failure" in event:
+        raw = event["step_failure"]
+        return raw if isinstance(raw, dict) else None
+    steps = event.get("steps")
+    if isinstance(steps, list) and steps:
+        last = steps[-1]
+        if isinstance(last, dict) and isinstance(last.get("output"), str):
+            return structured_step_failure(last)
+    return None
+
+
 def _step_failure_evidence(done_uri: str) -> str:
-    """Name the engine step exit code and redacted output tail from the done marker."""
+    """Name the engine step exit code and one bounded terminal message from the done marker."""
     bucket, key = done_uri.removeprefix("s3://").split("/", 1)
     marker = get_bounded_json(bucket, key, MAX_DONE_MARKER_BYTES)
     steps = marker.get("steps") if isinstance(marker, dict) else None
     if not isinstance(steps, list) or not steps or not isinstance(steps[-1], dict):
         return f"done marker {done_uri} has no step evidence"
     step = steps[-1]
-    output = step.get("output")
-    lines: list[str] = []
-    if isinstance(output, str):
-        covered = 0
-        for line in reversed(redact_split_secrets(output).splitlines()):
-            lines.insert(0, str(redact_and_bound_terminal_evidence(line)))
-            covered += len(line) + 1
-            if covered >= _STEP_OUTPUT_TAIL_CHARS:
-                break
-    tail = "\n".join(lines)[-_STEP_OUTPUT_TAIL_CHARS:]
-    return f"step {step.get('step_name')} exit_code {step.get('exit_code')}, output tail: {tail}"
+    message = derive_error_from_steps([step]) or "step failed"
+    bounded = redact_and_bound_terminal_evidence(message)
+    if not isinstance(bounded, str):
+        raise TypeError("collect step failure message must be a string")
+    return (
+        f"step {step.get('step_name')} exit_code {step.get('exit_code')}: {bounded}"
+    )
+
+
+def _recorded_execution_target(event: dict) -> str | None:
+    for key in ("result", "probe"):
+        block = event.get(key)
+        if isinstance(block, dict) and block.get("execution_target") is not None:
+            return normalize_mutation_execution_target(block.get("execution_target"))
+    if event.get("execution_target") is not None:
+        return normalize_mutation_execution_target(event.get("execution_target"))
+    return None
 
 
 def _submitted_at(event: dict) -> datetime | None:
@@ -286,6 +306,7 @@ def _persist_manifest_registry(
     checks: list[dict[str, str]] | None = None,
     plan_summary: dict[str, object] | None = None,
     outcome_evidence: dict[str, object] | None = None,
+    execution_target: str | None = None,
 ) -> None:
     if not run_id or not folder or not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
         return
@@ -310,6 +331,7 @@ def _persist_manifest_registry(
         checks=checks,
         plan_summary=plan_summary,
         outcome_evidence=outcome_evidence,
+        execution_target=execution_target,
     )
 
 
@@ -396,8 +418,12 @@ def handler(event: dict, _context: object) -> dict:
     package_uri = f"s3://{package_bucket}/{exec_id}.zip" if package_bucket else None
     failure_reason = None
     if not event.get("succeeded"):
+        raw_terminal = probe_terminal_error(
+            error=event.get("error"),
+            step_failure=_collect_step_failure(event),
+        )
         bounded_failure = redact_and_bound_terminal_evidence(
-            event.get("error") or "execution failed"
+            raw_terminal or "execution failed"
         )
         if not isinstance(bounded_failure, str):
             raise TypeError("collect terminal error must be a string")
@@ -594,6 +620,7 @@ def handler(event: dict, _context: object) -> dict:
                 checks=evidence.checks if evidence else None,
                 plan_summary=plan_summary,
                 outcome_evidence=outcome_evidence,
+                execution_target=_recorded_execution_target(event),
             )
             registry_error = None
             break

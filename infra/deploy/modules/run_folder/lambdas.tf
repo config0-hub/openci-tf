@@ -29,12 +29,20 @@ resource "aws_lambda_function" "this" {
         LANE_MODE               = var.lane
       },
       local.mutation_lane ? {
+        AWS_CONSOLE_START_URL   = var.aws_console_start_url
+        AWS_CONSOLE_ROLE_NAME   = var.aws_console_role_name
+        RUN_REGISTRY_TABLE_NAME = "${var.project_name}-run-registry"
+      } : {},
+      local.mutation_lane ? {
         ENGINE_CODEBUILD_STATE_MACHINE_ARN = var.engine_codebuild_state_machine_arn
         ENGINE_CODEBUILD_PROJECT_NAME      = local.engine_codebuild_project_name
         ENGINE_CODEBUILD_ACCOUNT_ID        = data.aws_caller_identity.current.account_id
-        AWS_CONSOLE_START_URL              = var.aws_console_start_url
-        AWS_CONSOLE_ROLE_NAME              = var.aws_console_role_name
-        RUN_REGISTRY_TABLE_NAME            = "${var.project_name}-run-registry"
+      } : {},
+      each.key == "prepare-and-submit" && contains(["apply", "destroy"], var.lane) ? {
+        OPENCI_TF_INSTALL_MODE = var.install_mode
+      } : {},
+      each.key == "prepare-and-submit" && local.integrated_mutation && var.engine_worker_timeout_seconds != null ? {
+        OPENCI_TF_WORKER_TIMEOUT_SECONDS = tostring(var.engine_worker_timeout_seconds)
       } : {},
       each.key == "persist-retry-attempt" || each.key == "write-failure-manifest" || each.key == "collect" || each.key == "prepare-and-submit" ? {
         RUN_REGISTRY_TABLE_NAME    = "${var.project_name}-run-registry"

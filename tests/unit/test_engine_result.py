@@ -56,6 +56,15 @@ def test_parse_result_derives_error_when_top_level_error_missing():
     assert result.error == "Error: tofu plan failed"
 
 
+def test_derive_error_scrubs_unlabeled_secret_repeat():
+    secret = "SYNTHFAKESECRET9"
+    output = f"password={secret}\nError: Bad request {secret}\n"
+    derived = derive_error_from_steps([{"status": "failed", "output": output, "exit_code": 1}])
+    assert derived is not None
+    assert secret not in derived
+    assert "***" in derived
+
+
 def test_parse_result_preserves_explicit_top_level_error():
     marker = {
         "trigger_id": "run",

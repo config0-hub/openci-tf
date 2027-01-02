@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Config0, Inc.
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""A comment suggests only a command that the webhook accepts, and that means exactly what the comment says."""
+"""Read-only PR comments must not suggest the next tf command. Grammar tests stay here."""
 from __future__ import annotations
 
 import re
@@ -34,13 +34,12 @@ _UNWRITABLE = ["confirm deadbeef", "pipeline core", "infra/a b", "infra/a,infra/
 
 
 def _commands(body: str) -> list[str]:
-    """Return every command that a reader can copy, without the line that repeats the request."""
+    """Return every copy-paste tf command outside run-details disclosures."""
     shown = "\n".join(line for line in body.splitlines() if not line.startswith(("**Command:**", "**Requested command:**", "- Comment")))
     return re.findall(r"`(tf [^`]+)`", shown.split("<summary>Run details and files</summary>", 1)[0])
 
 
 def _meaning(command: str) -> tuple[str, list[str], str | None, int | None]:
-    """Follow one comment through the parser and the request builder of the webhook."""
     parsed = parse_command(command)
     assert parsed.confirm_token is None
     request = github_run_request(
@@ -53,6 +52,14 @@ def _meaning(command: str) -> tuple[str, list[str], str | None, int | None]:
 
 def _outcome(folder: str, **fields: Any) -> dict[str, Any]:
     return {"folder": folder, "account_id": ACCOUNT, "execution_id": "run.child", "status": "succeeded", "succeeded": True, **fields}
+
+
+def _assert_no_operational_advice(body: str) -> None:
+    assert "**Next:**" not in body
+    assert "To request" not in body
+    assert "Review the new plan" not in body
+    assert "comment `tf " not in body
+    assert _commands(body) == []
 
 
 # One command for one meaning
@@ -98,7 +105,6 @@ def test_a_pipeline_that_no_command_can_start_gets_none() -> None:
 
 
 def _bodies(folder: str) -> list[tuple[str, str]]:
-    """Every result that names a next command for one folder, with the kind of its run."""
     busy = {"status": "in_progress", "succeeded": None}
     failed = {"status": "failed", "succeeded": False, "error": "sample"}
     bodies = []
@@ -123,35 +129,22 @@ def _bodies(folder: str) -> list[tuple[str, str]]:
 
 
 @pytest.mark.parametrize("folder", ["infra/a", "confirmed", *_RESERVED, *_UNWRITABLE, "x" * 190])
-def test_every_printed_command_targets_the_folder_of_its_comment(folder: str) -> None:
-    printed = 0
-    for action, body in _bodies(folder):
-        assert "deadbeef`" not in body or folder == "confirm deadbeef"
-        for command in _commands(body):
-            kind, folders, pipeline, _ = _meaning(command)
-            printed += 1
-            if kind == "drift":
-                assert pipeline == "core"
-            elif kind == "report":
-                assert action == "report"
-            else:
-                assert folders == [folder] and pipeline is None, command
-    assert printed
+def test_read_only_comments_suggest_no_tf_command(folder: str) -> None:
+    for _action, body in _bodies(folder):
+        _assert_no_operational_advice(body)
 
 
 @pytest.mark.parametrize("folder", ["all", "pipeline", "infra/a b"])
-def test_a_folder_without_a_command_gets_a_way_that_works(folder: str) -> None:
+def test_unnameable_folders_still_post_facts_without_commands(folder: str) -> None:
     body = folder_comment(folder, _outcome(folder), {"tf/plan.out": _CHANGES}, action="plan")
-    assert _commands(body) == []
-    only = f"through a pipeline that lists only this folder, because no direct command can name `{folder}`"
-    assert f"To request this apply, plan and then apply it {only}" in body
+    _assert_no_operational_advice(body)
     destroy = folder_comment(folder, _outcome(folder), {"destroy.plan.out": "Plan: 0 to add, 0 to change, 1 to destroy."}, action="plan_destroy")
-    assert f"To request this destroy, plan and then destroy it {only}" in destroy
-    for action, first in (("apply", "plan it"), ("destroy", "plan the destroy of it")):
+    _assert_no_operational_advice(destroy)
+    for action in ("apply", "destroy"):
         stopped = pipeline_failure_comment(
             action=action, failed_step="RunFoldersSequential", failure_label="x", folders=[folder], rows=[], reason=None, console_url=None,
         )
-        assert f"then {first} {only}. Review the new plan, then request the {action} the same way." in stopped
+        _assert_no_operational_advice(stopped)
 
 
 def test_a_backslash_is_not_sent_to_a_pipeline_that_refuses_it() -> None:
@@ -159,39 +152,35 @@ def test_a_backslash_is_not_sent_to_a_pipeline_that_refuses_it() -> None:
         parse_pipeline("steps:\n  - folder: 'infra\\a'\n")
     assert parse_pipeline("steps:\n  - folder: all\n  - folder: 'infra/a b'\n  - folder: 'a,b'\n").steps
     body = folder_comment("infra\\a", _outcome("infra\\a"), {"tf/plan.out": _CHANGES}, action="plan")
-    assert _commands(body) == [] and "neither a command nor a pipeline can name `infra\\a`" in body
-    assert "through a pipeline" not in body
+    _assert_no_operational_advice(body)
+    assert "**Review only:**" not in body or "tf apply" not in body
 
 
-def test_a_list_leaves_out_only_the_folder_that_cannot_be_named() -> None:
+def test_a_list_still_shows_the_summary_table() -> None:
     texts = {folder: {"tf/plan.out": _CHANGES} for folder in ("infra/a", "infra/b", "infra/c d")}
     body = summary([_outcome(folder) for folder in texts], texts, action="plan")
-    assert _commands(body) == ["tf apply infra/a,infra/b"]
-    assert "plan and then apply it through a pipeline that lists only this folder, because no direct command can name `infra/c d`" in body
+    assert "| Folder | Setup | Plan |" in body
+    _assert_no_operational_advice(body)
 
 
-def test_several_destroys_are_requested_one_by_one() -> None:
+def test_several_destroy_plans_stay_on_one_summary_without_commands() -> None:
     texts = {folder: {"destroy.plan.out": "Plan: 0 to add, 0 to change, 1 to destroy."} for folder in ("a", "b")}
     both = summary([_outcome(folder) for folder in texts], texts, action="plan_destroy")
-    assert _commands(both) == [] and "A destroy takes one folder" in both
-    one = summary([_outcome("a")], texts, action="plan_destroy")
-    assert _commands(one) == ["tf destroy a"]
+    _assert_no_operational_advice(both)
 
 
-def test_a_pipeline_named_confirm_keeps_its_step_number() -> None:
+def test_a_pipeline_named_confirm_keeps_preview_evidence_only() -> None:
     stopped = pipeline_failure_comment(
         action="apply", failed_step="RunFoldersSequential", failure_label="x", folders=["all"], rows=[], reason=None,
         console_url=None, pipeline="confirm", pipeline_step=2,
     )
-    assert _commands(stopped) == ["tf plan pipeline confirm", "tf apply pipeline confirm step 2"]
+    _assert_no_operational_advice(stopped)
     preview = pipeline_plan_preview_comment(
         [_outcome("all"), _outcome("confirm")], {name: {"tf/plan.out": _CHANGES} for name in ("all", "confirm")},
         steps=[["all"], ["confirm"]], pipeline="confirm", last_step=1,
     )
-    assert "continue with `tf apply pipeline confirm step 2` for `confirm`" in preview
-    for command in _commands(preview):
-        if command != "tf plan":  # The preview names it as a kind of run, not as the next command.
-            assert _meaning(command)[2] == "confirm"
+    _assert_no_operational_advice(preview)
+    assert "Step 1/2" in preview and "Step 2/2" in preview
 
 
 # Plan checks, through the real handler
@@ -212,7 +201,6 @@ def run(monkeypatch: pytest.MonkeyPatch) -> Any:
     github, bucket = FakeGitHub(monkeypatch, pat=_TOKEN), FakeS3(monkeypatch)
 
     def post(action: str, folders: dict[str, str], *, rules: bool) -> tuple[dict[str, str], str]:
-        """Post one run. Each folder passes, is denied, breaks, or is held by another run."""
         rows, outcomes, skipped = {}, [], []
         text = "Plan: 0 to add, 0 to change, 1 to destroy." if action == "plan_destroy" else _CHANGES
         for folder, result in folders.items():
@@ -251,46 +239,23 @@ _RESULTS = {
 @pytest.mark.parametrize("action", ["plan", "plan_destroy"])
 @pytest.mark.parametrize("rules", [True, False])
 @pytest.mark.parametrize("result", list(_RESULTS))
-def test_a_passing_folder_is_offered_only_what_the_gate_accepts(run: Any, action: str, rules: bool, result: str) -> None:
-    """With plan checks, the gate needs a run that succeeded as a whole. Without them, a folder is enough."""
+def test_rendered_plan_comments_carry_no_apply_commands(run: Any, action: str, rules: bool, result: str) -> None:
     bodies, status = run(action, _RESULTS[result], rules=rules)
     assert status == {"all pass": "succeeded", "busy": "skipped"}.get(result, "failed")
-    verb = "destroy" if action == "plan_destroy" else "apply"
+    for body in bodies.values():
+        _assert_no_operational_advice(body)
     usable = status == "succeeded" or not rules
-    for folder in ("infra/a", "infra/c"):
-        assert [_meaning(command)[:2] for command in _commands(bodies[folder])] == [(verb if usable else action, [folder])]
-    offered = [_meaning(command)[:2] for command in _commands(bodies["list"])]
-    both = ["infra/a", "infra/c"]
-    if result == "busy":
-        assert offered.pop(0) == (action, ["infra/b"])
-    if not usable:
-        assert offered == [(action, both)]
-        assert "its whole run succeeded" in bodies["list"] and "its whole run succeeded" in bodies["infra/a"]
-    else:
-        assert offered == ([] if verb == "destroy" else [("apply", both)])
+    if not usable and result != "busy":
+        assert "its whole run succeeded" in bodies["list"] or "This plan cannot be used" in bodies["list"]
 
 
 @pytest.mark.parametrize("others", [{}, {"infra/a": "deny"}])
 @pytest.mark.parametrize("action", ["plan", "plan_destroy"])
-def test_a_denied_folder_is_never_offered_an_apply(run: Any, action: str, others: dict[str, str]) -> None:
+def test_a_denied_folder_still_posts_checks_without_apply_offer(run: Any, action: str, others: dict[str, str]) -> None:
     bodies, status = run(action, {"infra/b": "deny", **others}, rules=True)
     assert status == "failed" and "not allowed" in bodies["infra/b"]
     for body in bodies.values():
-        assert all(_meaning(command)[0] == action for command in _commands(body))
-    assert [_meaning(command)[1] for command in _commands(bodies["infra/b"])] == [["infra/b"]]
-
-
-@pytest.mark.parametrize(("action", "first"), [("apply", "plan it"), ("destroy", "plan the destroy of it")])
-def test_recovery_of_a_folder_named_confirm_plans_once_through_its_pipeline(action: str, first: str) -> None:
-    """A command can plan the folder, but none can apply it. The pipeline file is a new commit, so it needs its own plan."""
-    stopped = pipeline_failure_comment(
-        action=action, failed_step="RunFoldersSequential", failure_label="x", folders=["confirm"], rows=[], reason=None, console_url=None,
-    )
-    assert (
-        f"then {first} through a pipeline that lists only this folder, because no direct {action} command can name `confirm`. "
-        f"Review the new plan, then request the {action} the same way."
-    ) in stopped
-    assert "plan and then" not in stopped and _commands(stopped) == []
+        _assert_no_operational_advice(body)
 
 
 def test_only_a_pipeline_run_is_called_a_pipeline() -> None:

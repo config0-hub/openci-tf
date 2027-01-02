@@ -37,7 +37,7 @@ def _mutation_terminal_body(
 
 def _assert_plan_in_collapsed_details(body: str) -> None:
     assert "<details>" in body
-    assert "<summary>Show the approved plan</summary>" in body
+    assert "<summary>Approved plan</summary>" in body
     assert body.index("<details>") < body.index("```")
 
 
@@ -47,7 +47,7 @@ _PLAN_TRUNCATION_NOTE = "> Plan output is cut to fit a GitHub comment."
 def _assert_plan_truncation_note_outside_fence(body: str) -> None:
     assert body.count(_PLAN_TRUNCATION_NOTE) == 1
     before_note, _, _after_note = body.partition(_PLAN_TRUNCATION_NOTE)
-    plan_start = before_note.index("<summary>Show the approved plan</summary>")
+    plan_start = before_note.index("<summary>Approved plan</summary>")
     plan_section = before_note[plan_start:]
     fence_start = plan_section.index("```diff")
     fence_end = plan_section.index("```", fence_start + len("```diff"))
@@ -87,16 +87,26 @@ def test_clean_summary_is_one_line_and_one_disclosure():
         [{"folder": "infra/a", "succeeded": True, "account_id": "123456789012"}],
         {
             "infra/a": {
+                "init.out": "Terraform has been successfully initialized!",
+                "validate.out": "Success! The configuration is valid.",
                 "tf/plan.out": "Plan: 0 to add, 0 to change, 0 to destroy",
                 "tfsec.json": '{"results":[]}',
                 "infracost.json": '{"totalMonthlyCost":"0"}',
             }
         },
     )
-    assert rendered == (
-        "## Plan of 1 folder: 1 unchanged\n\n<details>\n<summary>✅ 1 folder without changes</summary>\n\n"
-        "- ✅ `infra/a`: no resource changes · Security: no findings · Cost: $0/mo\n\n</details>"
+    prefix = "\n".join(
+        [
+            "## Plan of 1 folder: 1 unchanged",
+            "",
+            "| Folder | Setup | Plan | Security | Cost |",
+            "|--------|-------|------|----------|------|",
+            "| `infra/a` | ✅ | ✅ +0 ~0 -0 | ✅ none | ✅ $0/mo |",
+        ]
     )
+    assert rendered.startswith(prefix)
+    assert rendered.endswith("</details>")
+    assert rendered.count("<details>") == rendered.count("</details>")
 
 
 def _stub_render_mutation_dependencies(monkeypatch) -> CommentClient:
@@ -152,7 +162,8 @@ def test_render_mutation_terminal_comment_names_only_its_own_run(monkeypatch):
     # No later run finds and replaces this history by folder.
     assert "#openci-tf:::" not in body and "comment_object_id" not in body
     assert body.endswith("\n\n<!-- openci-tf:mutation-run run:1787000000000.abc12345 state:result -->")
-    assert body.startswith("## Apply succeeded ✅: `terraform/eu-west-1/02-ec2`")
+    assert body.startswith("## Apply succeeded ✅\n")
+    assert "| `terraform/eu-west-1/02-ec2` |" in body
     assert "**Requested command:** `tf apply`" in body
     _assert_plan_in_collapsed_details(body)
     assert "Apply complete!" not in body
@@ -276,15 +287,12 @@ def _assert_pipeline_body_order(body: str, *, note: str, action: str = "apply") 
     assert body.count(note) == 1
 
 
-@pytest.mark.parametrize("action,flag", [("apply", ""), ("destroy", " --destroy")])
-def test_render_pipeline_next_step_body_order(monkeypatch, action, flag):
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+def test_render_pipeline_next_step_body_order(monkeypatch, action):
     body = _capture_pipeline_terminal_body(
         monkeypatch, action=action, step_index=1, step_count=2
     )
-    note = (
-        f"> [!NOTE]\n> Replan with `tf plan{flag} pipeline data/primary`.\n"
-        f"> After reviewing the result, post `tf {action} pipeline data/primary step 2`."
-    )
+    note = "> [!NOTE]\n> Pipeline `data/primary` recorded step 1 of 2."
     _assert_pipeline_body_order(body, action=action, note=note)
     assert " · approved plan</summary>\n\n```diff\n" in body
 
@@ -328,15 +336,17 @@ def test_mutation_summary_two_folder_success_golden(action):
         action=action,
         folder_urls=_folder_urls(comment_ids),
     )
-    verb = "Apply" if action == "apply" else "Destroy"
+    col = "Apply" if action == "apply" else "Destroy"
+    noun = "Apply" if action == "apply" else "Destroy"
+    sep = "|--------|---------------|" + "-" * (len(col) + 2) + "|"
     assert rendered == "\n".join(
         [
-            f"## {verb} of 2 folders: 2 succeeded",
+            f"## {noun} of 2 folders: 2 succeeded",
             "",
-            "### Succeeded",
-            "",
-            f"- ✅ [`{_FOLDER_B}`]({comment_url(_REPO, _PR, 102)}): totals not recorded",
-            f"- ✅ [`{_FOLDER_A}`]({comment_url(_REPO, _PR, 101)}): totals not recorded",
+            f"| Folder | Approved plan | {col} |",
+            sep,
+            f"| [`{_FOLDER_B}`]({comment_url(_REPO, _PR, 102)}) | ❔ | ✅ totals not recorded |",
+            f"| [`{_FOLDER_A}`]({comment_url(_REPO, _PR, 101)}) | ❔ | ✅ totals not recorded |",
         ]
     )
 
@@ -361,15 +371,14 @@ def test_mutation_summary_orders_attention_first_and_counts_honestly():
         folder_urls=_folder_urls(comment_ids),
     )
     assert rendered.startswith("## Destroy of 4 folders: 1 failed, 1 result unknown, 1 not run, 1 succeeded")
-    rows = [line for line in rendered.splitlines() if "[`folder/" in line]
+    rows = [line for line in rendered.splitlines() if line.startswith("| [`folder/")]
     assert [row.split("`", 2)[1] for row in rows] == [
         "folder/failed",
         "folder/unknown",
         "folder/skipped",
         "folder/succeeded",
     ]
-    assert [row.split()[1] for row in rows] == ["❌", "❔", "⏭️", "✅"]
-    assert "`folder/failed`](" in rows[0] and rows[0].endswith("what changed is unknown")
+    assert "❌ what changed is unknown" in rows[0]
 
 
 def test_mutation_summary_escapes_markdown_and_omits_account_columns():
@@ -381,7 +390,7 @@ def test_mutation_summary_escapes_markdown_and_omits_account_columns():
     )
     assert "CodeBuild" not in rendered
     assert "commit:" not in rendered
-    assert "[`infra/|pipe| tick`](https://example.test/comment)" in rendered
+    assert "| [`infra/\\|pipe\\|tick`](https://example.test/comment) | ❔ | ✅ totals not recorded |" in rendered
 
 
 def _stub_multi_folder_destroy_render(monkeypatch):
@@ -442,9 +451,9 @@ def test_render_multi_folder_destroy_posts_one_comment_and_succeeds(monkeypatch)
     assert result["rendered"] is True
     [summary_body] = client.posted
     assert summary_body.startswith("## Destroy of 2 folders: 2 succeeded")
+    assert "| Folder | Approved plan | Destroy |" in summary_body
     for folder in (_FOLDER_A, _FOLDER_B):
-        assert f"- ✅ `{folder}`: " in summary_body
-        assert f"<summary>✅ <code>{folder}</code></summary>" in summary_body
+        assert f"`{folder}`" in summary_body
         assert f"**Folder `{folder}`**" in summary_body
     assert "deadbee" not in summary_body
     assert "confirm <redacted>" in summary_body

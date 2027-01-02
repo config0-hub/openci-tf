@@ -108,7 +108,7 @@ resource "aws_iam_role_policy" "poll_done" {
     { Effect = "Allow", Action = "s3:ListBucket", Resource = var.done_bucket_arn },
     { Effect = "Allow", Action = "kms:Decrypt", Resource = var.kms_key_arn, Condition = merge(local.done_kms_context, local.foundation_kms_via_s3) },
     { Effect = "Allow", Action = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"], Resource = "*" }
-    ], var.lane != "read" ? [
+    ], local.mutation_lane ? [
     { Effect = "Allow", Action = ["codebuild:BatchGetBuilds", "codebuild:ListBuildsForProject"], Resource = local.engine_codebuild_project_arn },
   ] : []) })
 }

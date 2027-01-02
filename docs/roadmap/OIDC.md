@@ -2,31 +2,17 @@
 
 This is a low priority idea. Nothing here is built or scheduled.
 
-"OIDC support" could mean three different things. They differ in who signs the token
+"OIDC support" could mean different things. They differ in who signs the token
 and what it unlocks.
 
-## 1. GitHub Actions calls the openci-tf API
+## 1. GitHub Actions automation
 
-GitHub signs the token. A workflow exchanges it for a role in your AWS account, then
-calls the [core API](../API.md) with SigV4. The API needs no change to accept it.
-
-The role needs two separate grants. One without the other is refused.
-
-- An IAM policy on the role must allow `execute-api:Invoke` on the API stage routes
-  the workflow calls, such as `POST /runs` and `GET /runs/*`. Without it API Gateway
-  refuses the request before openci-tf sees it.
-- The [caller policy](../API.md#caller-policy) must list the role. That entry limits the
-  role to `plan`, `drift` or `report` and to named repositories. Without it openci-tf
-  refuses the request.
-
-Give the workflow the API endpoint and its AWS Region as plain settings. The endpoint
-is the `api_url` output of the install. The workflow signs requests for that endpoint
-directly and never reads Terraform state. The `just api-*` recipes look the endpoint up
-in the deployment's state, so they do not suit a workflow as they are. The workflow
-role needs no access to the state bucket.
+GitHub signs the token. A workflow could exchange it for a role in your AWS account
+for other AWS work. OpenCI-TF run control today is through GitHub pull request
+comments and webhooks, not a separate HTTP runs API on this install.
 
 Apply and destroy stay in the pull request. A tested example workflow would be the
-useful addition.
+useful addition when a concrete integration is chosen.
 
 See [Configuring OpenID Connect in AWS](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws).
 

@@ -32,6 +32,7 @@ def _resolve_run_id(event: dict[str, Any]) -> str:
 
 
 _CHECKED_ACTIONS = frozenset({"plan", "report", "plan_destroy"})
+_MUTATION_ACTIONS = frozenset({"apply", "destroy"})
 
 
 def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]], action: str) -> None:
@@ -78,6 +79,8 @@ def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]],
                 raise ValueError("plan checks do not match the winning folder attempt")
             outcome["checks"] = winner["checks"]
         _attach_result(outcome, winner, verified=verified and same_attempt)
+        if action in _MUTATION_ACTIONS:
+            _attach_mutation_execution_target(_resolve_run_id(event), outcome, winner)
 
 
 def _comment_fact(event: dict[str, Any], read: Callable[[str], dict[str, Any]]) -> dict[str, Any] | None:
@@ -94,18 +97,66 @@ def _comment_fact(event: dict[str, Any], read: Callable[[str], dict[str, Any]]) 
         return None
 
 
+def _attach_mutation_execution_target(
+    run_id: str, outcome: dict[str, Any], winner: dict[str, Any]
+) -> None:
+    if outcome.get("execution_target") in {"lambda", "codebuild"}:
+        return
+    target = winner.get("execution_target")
+    if target in {"lambda", "codebuild"}:
+        outcome["execution_target"] = target
+        return
+    if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+        return
+    from src.platform.aws.run_registry import RunRegistryError, get_folder_submission
+
+    attempt_value = outcome.get("attempt", winner.get("attempt", 0))
+    attempt = int(attempt_value) if type(attempt_value) is int else 0
+    folder = str(outcome.get("folder") or winner.get("folder") or "")
+    if not folder or winner.get("execution_id") != outcome.get("execution_id"):
+        return
+    try:
+        submission = get_folder_submission(run_id, folder, attempt)
+    except (BotoCoreError, ClientError, RunRegistryError) as error:
+        logger.warning(
+            "folder submission not read for execution target: %s",
+            type(error).__name__,
+            extra={"run_id": run_id, "folder": folder},
+        )
+        return
+    if submission and submission.get("execution_id") == outcome.get("execution_id"):
+        recorded = submission.get("execution_target")
+        if recorded in {"lambda", "codebuild"}:
+            outcome["execution_target"] = recorded
+        else:
+            build_id = submission.get("codebuild_build_id")
+            if isinstance(build_id, str) and build_id.strip():
+                outcome["execution_target"] = "codebuild"
+
+
 def _attach_result(outcome: dict[str, Any], winner: dict[str, Any], *, verified: bool) -> None:
     """Copy the recorded result of the same attempt. It never turns a failure into a success."""
     if verified and winner.get("manifest_sha256") != outcome["manifest_sha256"]:
         return
     if verified and isinstance(winner.get("apply_result"), dict):
         outcome["apply_result"] = winner["apply_result"]
-    if outcome.get("succeeded") is True or winner.get("status") != "failed":
+    if outcome.get("succeeded") is True:
+        return
+    row_status = winner.get("status")
+    recorded = winner.get("outcome")
+    if row_status == "unknown":
+        if (
+            outcome.get("status") == "infrastructure_error"
+            and isinstance(recorded, dict)
+            and recorded.get("error")
+        ):
+            outcome["error"] = recorded["error"]
+        return
+    if row_status != "failed":
         return
     for name in ("apply_result", "failure_details"):
         if isinstance(winner.get(name), dict):
             outcome[name] = winner[name]
-    recorded = winner.get("outcome")
     # A failed child reaches the outer run as a bare infrastructure error. Its row has the cause.
     if outcome.get("status") == "infrastructure_error" and isinstance(recorded, dict) and recorded.get("error"):
         outcome["error"] = recorded["error"]
@@ -282,20 +333,18 @@ def _save_unmerged_applies(
             )
 
 
-def _update_run_registry(
+def _persist_folder_records(
     event: dict[str, Any],
     outcomes: list[dict[str, Any]],
     action: str,
     *,
     skipped: list[dict[str, Any]] | None = None,
     unmerged: dict[str, UnmergedApply] | None = None,
-) -> None:
+) -> str:
+    """Write folder rows and console warnings. Leave the run row non-terminal."""
     if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
-        return
-    from src.platform.aws.run_registry import (
-        put_folder_record,
-        update_run_status,
-    )
+        return _terminal_status(outcomes, skipped or list(event.get("skipped", [])))
+    from src.platform.aws.run_registry import put_folder_record
 
     run_id = _resolve_run_id(event)
     skipped_items = skipped if skipped is not None else list(event.get("skipped", []))
@@ -365,16 +414,105 @@ def _update_run_registry(
             else None,
             step_index=registry_step_index_from_state(outcome.get("step_index")),
         )
-    # The console stops polling at the terminal status, so the warnings go first.
     _save_unmerged_applies(run_id, outcomes, unmerged or {})
+    return terminal
+
+
+def _terminalize_run_registry(
+    event: dict[str, Any],
+    outcomes: list[dict[str, Any]],
+    action: str,
+    terminal: str,
+    *,
+    skipped: list[dict[str, Any]] | None = None,
+) -> None:
+    """Set the run row to a terminal status without granting pipeline checkpoint credit."""
+    if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+        return
+    from src.platform.aws.run_registry import update_run_status
+
+    run_id = _resolve_run_id(event)
+    skipped_items = skipped if skipped is not None else list(event.get("skipped", []))
     update_run_status(
         run_id,
         terminal,
         drift_detected=_run_drift_detected(outcomes + skipped_items, action),
     )
-    if action in {"apply", "destroy"} and terminal == "succeeded":
-        metadata = _successful_pipeline_checkpoint_metadata(event)
-        if metadata is not None:
-            from src.platform.aws.run_registry import mark_pipeline_checkpoint_succeeded
 
-            mark_pipeline_checkpoint_succeeded(run_id, **metadata)
+
+def _grant_pipeline_checkpoint_registry(
+    event: dict[str, Any],
+    action: str,
+    terminal: str,
+) -> bool:
+    """Index a successful pipeline mutation step after GitHub publication is durable."""
+    if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+        return False
+    if action not in {"apply", "destroy"} or terminal != "succeeded":
+        return False
+    from src.platform.aws.run_registry import mark_pipeline_checkpoint_succeeded
+
+    metadata = _successful_pipeline_checkpoint_metadata(event)
+    if metadata is None:
+        return False
+    return mark_pipeline_checkpoint_succeeded(_resolve_run_id(event), **metadata)
+
+
+def grant_pipeline_checkpoint_from_publication_bundle(bundle: dict[str, Any], *, run_id: str) -> bool:
+    """Grant checkpoint credit described by a deferred delivery bundle."""
+    snapshot = bundle.get("event_snapshot")
+    if not isinstance(snapshot, dict):
+        return False
+    deliver_event = {**snapshot, "run_id": run_id}
+    outcomes = bundle.get("outcomes")
+    if not isinstance(outcomes, list):
+        outcomes = []
+    skipped_items = list(bundle.get("skipped") or [])
+    action = str(bundle.get("action") or deliver_event.get("action") or "plan")
+    terminal = str(bundle.get("terminal") or _terminal_status(outcomes, skipped_items))
+    return _grant_pipeline_checkpoint_registry(deliver_event, action, terminal)
+
+
+def _finalize_run_registry(
+    event: dict[str, Any],
+    outcomes: list[dict[str, Any]],
+    action: str,
+    terminal: str,
+    *,
+    skipped: list[dict[str, Any]] | None = None,
+) -> None:
+    """Terminalize the run row and grant pipeline checkpoint credit when publication already happened."""
+    _terminalize_run_registry(event, outcomes, action, terminal, skipped=skipped)
+    _grant_pipeline_checkpoint_registry(event, action, terminal)
+
+
+def _persist_terminal_job_result(
+    event: dict[str, Any],
+    outcomes: list[dict[str, Any]],
+    action: str,
+    *,
+    skipped: list[dict[str, Any]] | None = None,
+    unmerged: dict[str, UnmergedApply] | None = None,
+    terminal_override: str | None = None,
+) -> str:
+    """Persist folder evidence and terminal run status before deferred GitHub delivery."""
+    computed = _persist_folder_records(
+        event, outcomes, action, skipped=skipped, unmerged=unmerged
+    )
+    terminal = terminal_override if terminal_override is not None else computed
+    _terminalize_run_registry(event, outcomes, action, terminal, skipped=skipped)
+    return terminal
+
+
+def _update_run_registry(
+    event: dict[str, Any],
+    outcomes: list[dict[str, Any]],
+    action: str,
+    *,
+    skipped: list[dict[str, Any]] | None = None,
+    unmerged: dict[str, UnmergedApply] | None = None,
+) -> None:
+    terminal = _persist_folder_records(
+        event, outcomes, action, skipped=skipped, unmerged=unmerged
+    )
+    _finalize_run_registry(event, outcomes, action, terminal, skipped=skipped)

@@ -95,3 +95,21 @@ variable "aws_console_role_name" {
   type        = string
   default     = ""
 }
+
+variable "install_mode" {
+  description = "Trusted installation flavor: standalone (CodeBuild-only mutations) or config0-addon (Config0 chooses Lambda or CodeBuild per run at submit time)."
+  type        = string
+  default     = "standalone"
+
+  validation {
+    condition     = contains(["standalone", "config0-addon"], var.install_mode)
+    error_message = "install_mode must be 'standalone' or 'config0-addon'."
+  }
+}
+
+variable "engine_worker_timeout_seconds" {
+  description = "Deployed engine worker Lambda timeout (seconds); set for config0-addon apply prepare only."
+  type        = number
+  nullable    = true
+  default     = null
+}

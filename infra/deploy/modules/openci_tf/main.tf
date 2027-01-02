@@ -20,9 +20,15 @@ locals {
       "kms:ViaService" = "s3.${local.region}.amazonaws.com"
     }
   }
-  report_all_pointer_kms_context = {
+  publication_bundle_tmp_object = "${var.tmp_bucket_arn}/openci-tf/*/*/publication/github-deliver.json"
+  report_all_pointer_tmp_object = "${var.tmp_bucket_arn}/openci-tf/*/pr-*/report-all.env"
+  deferred_publication_tmp_writes = [
+    local.report_all_pointer_tmp_object,
+    local.publication_bundle_tmp_object,
+  ]
+  deferred_publication_kms_context = {
     StringLike = {
-      "kms:EncryptionContext:aws:s3:arn" = "${var.tmp_bucket_arn}/openci-tf/*/pr-*/report-all.env"
+      "kms:EncryptionContext:aws:s3:arn" = local.deferred_publication_tmp_writes
     }
   }
 
@@ -30,9 +36,11 @@ locals {
   # Lambda env vars/IAM need the Step Function ARN, and the Step Function definition/IAM
   # needs Lambda ARNs. By constructing both from predictable naming, neither terraform
   # resource depends on the other's attributes.
-  step_function_arn         = "arn:aws:states:${local.region}:${local.account_id}:stateMachine:${var.project_name}"
   apply_step_function_arn   = "arn:aws:states:${local.region}:${local.account_id}:stateMachine:${var.project_name}-apply"
   destroy_step_function_arn = "arn:aws:states:${local.region}:${local.account_id}:stateMachine:${var.project_name}-destroy"
+
+  # Legacy alias: first read-lane machine for callers that still read STEP_FUNCTION_ARN.
+  step_function_arn = local.read_outer_step_function_arns["plan"]
 
   lambda_arns = {
     for name, _ in local.lambdas :

@@ -57,6 +57,7 @@
         "rules_commit.$": "$.rules_commit",
         "rules_tree.$": "$.rules_tree",
         "run_id.$": "$.run_id",
+        "step_failure.$": "$.probe.step_failure",
         "step_index.$": "$.step_index",
         "steps.$": "$.probe.steps",
         "submitted_at.$": "$.probe.submitted_at",

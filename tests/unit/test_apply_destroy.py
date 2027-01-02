@@ -30,6 +30,7 @@ from src.domain.intent.plan_lookup import PlanLookupResult
 from src.domain.intent.gates import evaluate_confirm_gates, evaluate_intent_gates
 from src.domain.intent.models import FolderPlanPin, IntentGateFailure, IntentRecord
 from src.domain.formatters.command_audit import append_audit_row, parse_audit_rows
+from src.domain.formatters.intent import intent_confirmation_payload, parse_intent_confirmation_json
 from src.domain.intent.token import mint_token
 from src.services.intent.confirm import confirm_intent
 from src.services.intent.create import IntentCreationError, create_intent
@@ -666,10 +667,12 @@ def test_prompt_shows_verified_plan_and_exact_token_block(monkeypatch, mutation,
     else:
         assert "unknown" in body.lower() and "0 to destroy" not in body
     assert f"tf {mutation} confirm {intent.token}" in body
-    assert body.endswith("```json\n" + json.dumps({
-        "intent_id": intent.intent_id, "confirm_token": intent.token, "expires_at": intent.expires_at,
-        "pipeline": None, "step": None,
-    }) + "\n```")
+    assert body.count(f"```\ntf {mutation} confirm {intent.token}\n```") == 1
+    expires_label = datetime.fromtimestamp(intent.expires_at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    assert f"**To confirm, post this command before {expires_label} UTC:**" in body
+    assert parse_intent_confirmation_json(body) == intent_confirmation_payload(intent)
+    assert "Machine-readable confirmation" in body
+    assert not body.rstrip().endswith("```")
 
 
 @pytest.mark.parametrize("mutation", ["apply", "destroy"])
@@ -1363,11 +1366,11 @@ def test_pipeline_apply_footer_renders_next_step_and_completion():
     }
     outcomes = [{"folder": "infra/vpc", "status": "succeeded", "succeeded": True}]
 
-    assert (
-        _pipeline_mutation_footer(event, "apply", outcomes, [])
-        == "> [!NOTE]\n> Replan with `tf plan pipeline data/primary`.\n"
-        "> After reviewing the result, post `tf apply pipeline data/primary step 2`."
-    )
+    mid_footer = _pipeline_mutation_footer(event, "apply", outcomes, [])
+    assert mid_footer == "> [!NOTE]\n> Pipeline `data/primary` recorded step 1 of 2."
+    assert "Replan with" not in mid_footer
+    assert "After reviewing" not in mid_footer
+    assert "tf apply pipeline" not in mid_footer
 
     complete_event = {
         "webhook_info": {
@@ -1376,10 +1379,12 @@ def test_pipeline_apply_footer_renders_next_step_and_completion():
             "pipeline_step_count": 2,
         }
     }
+    complete_footer = _pipeline_mutation_footer(complete_event, "apply", outcomes, [])
     assert (
-        _pipeline_mutation_footer(complete_event, "apply", outcomes, [])
+        complete_footer
         == "> [!NOTE]\n> Every step of pipeline `data/primary` has a confirmed success (2 folders applied)."
     )
+    assert "Replan with" not in complete_footer
     assert _pipeline_mutation_footer(event, "apply", [{"status": "failed"}], []) is None
 
 
@@ -1392,11 +1397,11 @@ def test_pipeline_apply_footer_destroy_renders_next_step():
         }
     }
     outcomes = [{"folder": "infra/vpc", "status": "succeeded", "succeeded": True}]
-    assert (
-        _pipeline_mutation_footer(event, "destroy", outcomes, [])
-        == "> [!NOTE]\n> Replan with `tf plan --destroy pipeline data/primary`.\n"
-        "> After reviewing the result, post `tf destroy pipeline data/primary step 2`."
-    )
+    footer = _pipeline_mutation_footer(event, "destroy", outcomes, [])
+    assert footer == "> [!NOTE]\n> Pipeline `data/primary` recorded step 1 of 2."
+    assert "Replan with" not in footer
+    assert "tf destroy pipeline" not in footer
+    assert "tf plan" not in footer
 
 
 @patch("src.domain.accounts.aliases.get_account_alias")

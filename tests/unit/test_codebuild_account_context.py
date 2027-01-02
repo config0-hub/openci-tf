@@ -119,7 +119,30 @@ def test_mutation_terminal_labels_codebuild_hub_account() -> None:
         codebuild_account_id="REPLACE_MAIN_ACCOUNT",
         plan_show_text=None,
         plan_show_pointer=None,
+        execution_target="codebuild",
     )
 
     assert "hub account `REPLACE_MAIN_ACCOUNT`" in body
     assert "Switch the AWS console to this account first." in body
+    assert "This apply ran on Lambda." not in body
+    assert "cannot be stopped" not in body
+
+
+def test_mutation_terminal_infers_codebuild_from_recorded_build_link() -> None:
+    """Older records may omit execution_target while still recording the build URL."""
+    body = mutation_terminal_comment(
+        action="destroy",
+        folder="infra/ec2",
+        account_id="REPLACE_SECONDARY_ACCOUNT",
+        commit_hash="a" * 40,
+        succeeded=True,
+        pinned_plan_artifact="destroy.plan.tfplan",
+        console_url="https://example.test/states",
+        codebuild_url="https://example.test/codebuild",
+        codebuild_account_id="REPLACE_MAIN_ACCOUNT",
+        plan_show_text=None,
+        plan_show_pointer=None,
+    )
+
+    assert "hub account `REPLACE_MAIN_ACCOUNT`" in body
+    assert "This destroy ran on Lambda." not in body

@@ -15,11 +15,6 @@ output "webhook_url" {
   value       = module.openci_tf.webhook_url
 }
 
-output "api_url" {
-  description = "AWS IAM core API base URL"
-  value       = module.openci_tf.api_url
-}
-
 output "run_registry_table_name" {
   description = "DynamoDB run registry table"
   value       = module.openci_tf.run_registry_table_name

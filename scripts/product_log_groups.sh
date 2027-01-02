@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
 
+# Log groups for removed hub Lambdas (standalone core API). Still listed so
+# operator cleanup and `just verify-clean` detect legacy footprint.
+legacy_product_log_group_names() {
+  printf '/aws/lambda/%s-api\n' "$1"
+}
+
 product_log_group_names() {
   local p="$1"
   local hub_lambdas=(
-    trigger-stepf parse-command validate-and-resolve render-pr api
+    trigger-stepf parse-command validate-and-resolve render-pr
     intent-create intent-confirm finalize-run wake console
   )
   local engine_lambdas=(init-job worker finalizer)
@@ -26,9 +32,10 @@ product_log_group_names() {
     done
     printf '/aws/vendedlogs/states/%s-run-folder%s\n' "$p" "$suffix"
   done
-  printf '/aws/vendedlogs/states/%s\n' "$p"
-  printf '/aws/vendedlogs/states/%s-apply\n' "$p"
-  printf '/aws/vendedlogs/states/%s-destroy\n' "$p"
+  for lane in plan plan-destroy drift report apply-request destroy-request github-pr apply destroy; do
+    printf '/aws/vendedlogs/states/%s-%s\n' "$p" "$lane"
+  done
+  legacy_product_log_group_names "$p"
 }
 
 # Print the names above that exist in the account, one per line. Fails when a

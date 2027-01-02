@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.domain.command.grammar import ParseError, parse_command
+from src.domain.command.grammar import ParseError, parse_command, pipeline_plan_command
 from src.domain.config.pipeline import Pipeline, Step, checkpoint_count, flatten_pipeline_folders
 from src.domain.formatters.artifacts import pipeline_mutation_aggregate_comment
 from src.domain.intent.models import IntentGateFailure, IntentRecord
@@ -165,7 +165,9 @@ def test_later_checkpoint_requires_the_printed_replan(monkeypatch, action, folde
         "pipeline": pipeline.name, "pipeline_step_index": 1, "pipeline_step_count": 4,
     }}
     footer = _pipeline_mutation_footer(event, action, [{"status": "succeeded", "succeeded": True}], [])
-    plan, step = footer.split("`")[1::2]
+    assert footer is not None and "recorded step 1 of 4" in footer
+    plan = pipeline_plan_command(action, pipeline.name)
+    step = f"tf {action} pipeline {pipeline.name} step 2"
     preview, request = parse_command(plan), parse_command(step)
     assert preview.effective_action == ("plan_destroy" if action == "destroy" else "plan")
     assert preview.pipeline == request.pipeline == pipeline.name
@@ -639,16 +641,13 @@ def test_large_checkpoint_post_keeps_commands_and_metadata(monkeypatch, action, 
     # Each step is its own run, so the results of the earlier steps stay as they were.
     assert len(client.posted) == len(client.comments) == 7
     body = client.posted[-1]
-    plan = f"`tf plan{flag} pipeline data/primary`"
-    request = f"`tf {action} pipeline data/primary step 8`"
     assert f"**Requested command:** `tf {action} pipeline data/primary step 7`" in body
     assert "- Step 1/10 · `infra/f1`: " in body and "<summary>Step 7/10" in body
     # Every stored plan is already cut, so all seven still fit.
     assert "> Plan output is cut to fit a GitHub comment." in body
     assert body.count("approved plan</summary>") == 7
     assert len(state["checkpoint_rows"]) == 7
-    assert plan in body and request in body
-    assert body.index(plan) < body.index(request) < body.index("<summary>Run details and files</summary>")
+    assert "> Pipeline `data/primary` recorded step 7 of 10." in body
     assert f"- Run ID: `{event['run_id']}`" in body
     assert "- Source plan run ID: `1786000000000.abc12345`" in body
     assert body.endswith(f"<!-- openci-tf:mutation-run run:{event['run_id']} state:result -->")

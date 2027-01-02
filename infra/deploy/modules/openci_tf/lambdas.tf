@@ -22,11 +22,6 @@ locals {
       timeout     = 300
       description = "Render bounded artifact summaries into PR comments"
     }
-    api = {
-      handler     = "src.services.api.handler.handler"
-      timeout     = 30
-      description = "AWS IAM core API for run registry and artifact reads"
-    }
     intent-create = {
       handler     = "src.services.intent.handler.create_handler"
       timeout     = 60
@@ -50,7 +45,7 @@ resource "aws_lambda_function" "functions" {
   for_each = local.lambdas
 
   function_name = "${var.project_name}-${each.key}"
-  role          = each.key == "api" ? aws_iam_role.api_lambda.arn : aws_iam_role.lambda.arn
+  role          = aws_iam_role.lambda.arn
   package_type  = "Image"
   image_uri     = var.ecr_image_uri
   timeout       = each.value.timeout
@@ -69,21 +64,25 @@ resource "aws_lambda_function" "functions" {
   environment {
     variables = merge(
       {
-        STEP_FUNCTION_ARN          = local.step_function_arn
-        APPLY_STEP_FUNCTION_ARN    = local.apply_step_function_arn
-        DESTROY_STEP_FUNCTION_ARN  = local.destroy_step_function_arn
-        LOG_LEVEL                  = "INFO"
-        SETTINGS_TABLE_NAME        = aws_dynamodb_table.settings.name
-        LOCKS_TABLE_NAME           = aws_dynamodb_table.locks.name
-        RUN_REGISTRY_TABLE_NAME    = aws_dynamodb_table.run_registry.name
-        RUN_HISTORY_RETENTION_DAYS = tostring(var.run_history_retention_days)
-        TMP_BUCKET_NAME            = var.tmp_bucket_name
-        DONE_BUCKET_NAME           = var.done_bucket_name
+        STEP_FUNCTION_ARN                    = local.step_function_arn
+        PLAN_STEP_FUNCTION_ARN               = local.read_outer_step_function_arns["plan"]
+        PLAN_DESTROY_STEP_FUNCTION_ARN       = local.read_outer_step_function_arns["plan_destroy"]
+        DRIFT_STEP_FUNCTION_ARN              = local.read_outer_step_function_arns["drift"]
+        REPORT_STEP_FUNCTION_ARN             = local.read_outer_step_function_arns["report"]
+        APPLY_REQUEST_STEP_FUNCTION_ARN      = local.intent_request_step_function_arns["apply"]
+        DESTROY_REQUEST_STEP_FUNCTION_ARN    = local.intent_request_step_function_arns["destroy"]
+        APPLY_STEP_FUNCTION_ARN              = local.apply_step_function_arn
+        DESTROY_STEP_FUNCTION_ARN            = local.destroy_step_function_arn
+        GITHUB_PR_DELIVERY_STEP_FUNCTION_ARN = local.github_pr_delivery_step_function_arn
+        LOG_LEVEL                            = "INFO"
+        SETTINGS_TABLE_NAME                  = aws_dynamodb_table.settings.name
+        LOCKS_TABLE_NAME                     = aws_dynamodb_table.locks.name
+        RUN_REGISTRY_TABLE_NAME              = aws_dynamodb_table.run_registry.name
+        RUN_HISTORY_RETENTION_DAYS           = tostring(var.run_history_retention_days)
+        TMP_BUCKET_NAME                      = var.tmp_bucket_name
+        DONE_BUCKET_NAME                     = var.done_bucket_name
       },
-      each.key == "api" ? {
-        API_CALLER_POLICY_JSON = jsonencode(var.api_caller_policy_json)
-      } : {},
-      contains(["api", "render-pr", "intent-create", "intent-confirm"], each.key) ? {
+      contains(["render-pr", "intent-create", "intent-confirm"], each.key) ? {
         TMP_LIFECYCLE_DAYS     = tostring(var.tmp_lifecycle_days)
         PACKAGE_LIFECYCLE_DAYS = tostring(var.package_lifecycle_days)
         DONE_LIFECYCLE_DAYS    = tostring(var.done_lifecycle_days)

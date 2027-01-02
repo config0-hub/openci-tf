@@ -32,7 +32,6 @@ from src.domain.engine.manifest import (
     validate_manifest_binding,
     validate_manifest_schema,
 )
-from src.domain.run.api_authorization import ApiAuthorizationError, _load_policies
 from src.domain.run.folder_id import decode_folder_id, encode_folder_id
 from src.domain.run.outcome import normalize_map_outcome
 from src.platform.aws.run_registry.keys import (
@@ -565,24 +564,6 @@ def test_eventbridge_terminal_event_rejects_unsafe_execution_name(monkeypatch):
     finalized.assert_not_called()
 
 
-def test_policy_parser_rejects_noncanonical_types(monkeypatch):
-    monkeypatch.setenv(
-        "API_CALLER_POLICY_JSON",
-        json.dumps(
-            {
-                "arn:aws:iam::123456789012:role/reader": {
-                    "trigger_ids": ["repo"],
-                    "actions": ["plan"],
-                    "artifact_classes": ["manifest"],
-                    "binary_plan": "true",
-                }
-            }
-        ),
-    )
-    with pytest.raises(ApiAuthorizationError, match="boolean"):
-        _load_policies()
-
-
 def test_manifest_entry_schema_rejects_unknown_fields():
     manifest = {
         "version": 1,
@@ -873,6 +854,7 @@ def test_render_defers_registry_terminalization_until_after_github(monkeypatch):
     from types import SimpleNamespace
 
     from src.services.render import handler as render_handler
+    from tests.helpers.comment_client import CommentClient
 
     updates: list[tuple[str, str]] = []
     monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
@@ -880,7 +862,8 @@ def test_render_defers_registry_terminalization_until_after_github(monkeypatch):
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
     monkeypatch.setattr(render_handler, "_uses_github_pr", lambda _event: True)
     monkeypatch.setattr(render_handler, "get_github_token", lambda _path: "token")
-    monkeypatch.setattr(render_handler, "_retire_answered_skip_notices", lambda *_: None)
+    monkeypatch.setattr(render_handler, "GitHubClient", lambda _token: CommentClient())
+    monkeypatch.setattr(render_handler, "_retire_answered_skip_notices", lambda *_a, **_k: None)
     monkeypatch.setattr("src.services.unmerged_apply.get_folder_submission", lambda *_: None)
     monkeypatch.setattr(
         render_handler, "list_text_prefix", lambda *_args, **_kwargs: {}

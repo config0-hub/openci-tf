@@ -9,8 +9,13 @@ Apply and destroy always require human confirmation through the gated token flow
 | Mutation risk | `none` = read-only lane; `intent` = posts token only; `confirmed` = poweruser after confirm |
 | PR-visible | What appears in the GitHub PR comment thread |
 | Artifacts | S3 manifest keys under `openci-tf/<repo>/<execution_id>/<folder>/` |
-| Step Functions | Outer and inner execution state |
-| CodeBuild | Engine build when the mutation lane or configured folder execution uses it |
+| Step Functions | Outer machine per verb (`openci-tf-plan`, `openci-tf-drift`, `openci-tf-apply-request`, `openci-tf-apply`, …) plus inner `openci-tf-run-folder*`; deferred comments use `openci-tf-github-pr` |
+| CodeBuild | Standalone apply and destroy; integrated mutations when Config0 chose CodeBuild; read folders when `execution_target: codebuild` |
+| Mutation executor | Standalone: CodeBuild only for apply and destroy. Config0 add-on: integration supplies Lambda or CodeBuild per confirmed mutation with the approved saved plan. Folder `execution_target` does not override. |
+| Locks | Per-folder DynamoDB lock for the duration of validate-and-resolve through terminal finalize |
+| Stop | Stopping the outer execution aborts before the next folder; EventBridge + `finalize-run` release locks on FAILED/TIMED_OUT/ABORTED |
+| Replay | Webhook redelivery reuses the same idempotency key and does not start a second run |
+| Checkpoint | Pipeline apply/destroy intents address one `step <n>` per confirmation token |
 
 ## US-01 — Plan one folder
 
@@ -82,14 +87,17 @@ Expected behavior:
 - `tf apply <folder>` creates an intent and posts a single-use confirmation token.
 - Confirmation rechecks token, PR head SHA, and the pinned plan before starting
   the apply lane.
-- The apply lane waits the configured grace period, runs CodeBuild only, executes
-  `tofu show` against the pinned plan, then applies that exact plan.
+- The apply lane waits the configured grace period, then runs the pinned apply on the executor
+  for the installation: CodeBuild on standalone (`tofu show` then `tofu apply` on the saved plan),
+  or on config0 add-on whichever executor the integration chose for that approved plan.
 - The terminal comment shows success or failure, and what the command recorded: the printed
   totals of a success, or the bounded error and the finished and unfinished resources of a failure.
 - After a success or a failure, **Run details and files** has the target account, the source plan
-  run ID, the CodeBuild link, and the links to the approved plan and the log, when trusted records
-  supply them. The Step Functions link is there even when they do not
-  (see [Apply and destroy](APPLY.md#terminal-mutation-comment-structure)).
+  run ID, a CodeBuild link only when the folder ran on CodeBuild, and the links to the approved
+  plan and the log when trusted records supply them. The Step Functions link is there even when
+  they do not (see [Apply and destroy](APPLY.md#terminal-mutation-comment-structure)).
+- Progress text names CodeBuild or Lambda to match the recorded executor. CodeBuild links allow
+  stopping the mutation. Lambda progress states that an active mutation cannot be stopped.
 - After a failure the comment asks for a new plan before another apply.
 - The confirmation prompt becomes the progress and then the result, in one comment for the run.
 - If another run holds the folder, the comment says that nothing started and who holds it.
@@ -107,8 +115,8 @@ Expected behavior:
 
 - The destroy plan writes `tf/destroy.plan.tfplan` and destroy-plan metadata.
 - Destroy intent creation refuses stale, missing, or mismatched plans.
-- Confirmation starts the destroy lane, which uses CodeBuild only and applies the
-  pinned destroy plan.
+- Confirmation starts the destroy lane, which applies the pinned destroy plan on
+  CodeBuild (standalone) or on the executor the integration chose (config0 add-on).
 - The terminal comment shows the result, account, source plan run ID, and links as in US-03.
   The destroy log is linked as `destroy.out`, not printed.
 - The prompt, the progress, and the result are one comment, as in US-03.
@@ -138,9 +146,10 @@ Expected behavior:
 Expected behavior:
 
 - In-progress and terminal comments link to the relevant Step Functions execution.
-- The comment of one applied or destroyed folder links to the CodeBuild build when available. So
-  does the comment of a stopped apply or destroy, for each folder it shows.
-- The CodeBuild link names the hub account to switch to. The target account is named apart from it.
+- The comment of one applied or destroyed folder links to the CodeBuild build when that folder ran
+  on CodeBuild. Lambda mutations omit a build link and may note that the mutation cannot be stopped.
+- When a CodeBuild link is present, it names the hub account to switch to. The target account is
+  named apart from it.
 - The comment that collects the confirmed steps of a pipeline has no CodeBuild links.
 - Registry rows, manifest paths, and PR comments agree on execution ID.
 
@@ -173,8 +182,6 @@ Expected behavior:
 Expected behavior:
 
 - Each step creates its own intent and confirmation token.
-- When another step remains, the comment shows the full pipeline replan first,
-  then the next numbered step.
 - Each step has its own comment, and its result also lists the steps confirmed before it.
 - The result of a step shows the fresh-plan safety explanation only while a
   checkpoint is waiting for confirmation, not on terminal success or failure.

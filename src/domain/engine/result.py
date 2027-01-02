@@ -9,7 +9,8 @@ import re
 from dataclasses import dataclass
 
 from src.core.errors import MalformedResultError, TriggerMismatchError
-from src.core.terminal_evidence import redact_and_bound_terminal_evidence, redact_split_secrets
+from src.core.terminal_evidence import redact_and_bound_terminal_evidence
+from src.domain.engine.step_terminal import bounded_step_output_message
 from src.domain.engine.artifact_limits import (
     MAX_DONE_MARKER_ERROR_CHARS,
     MAX_ENGINE_EXIT_CODE,
@@ -31,9 +32,6 @@ _FINALIZER_FAILURES = frozenset({
 _TOP_LEVEL_CONTRACT_KEYS = frozenset({"trigger_id", "status", "steps", "error"})
 _STEP_CONTRACT_KEYS = frozenset({"step_name", "status", "exit_code", "duration_seconds", "output"})
 _STEP_STATUSES = frozenset({"succeeded", "failed"})
-_CURL_PROGRESS_RE = re.compile(r"^\s*\d+\s+\d+.*--:--:--")
-_NOISE_PREFIXES = ("% Total", "Dload", "Upload", "Speed", "Current")
-_ACTIONABLE_RE = re.compile(r"(?i)(failed|fatal|not found|not set|permission denied|exit code)")
 
 
 def has_credential_expiry_signature(message: str) -> bool:
@@ -58,24 +56,6 @@ def _marker_error(message: str) -> str:
     return redacted
 
 
-def _sanitize_error_line(line: str) -> str:
-    redacted = redact_and_bound_terminal_evidence(line)
-    if not isinstance(redacted, str):
-        raise TypeError("terminal error redactor must return a string")
-    return redacted
-
-
-def _is_noise_line(line: str) -> bool:
-    stripped = line.strip()
-    if stripped in {"", "***"}:  # a hidden key leaves a line that says nothing
-        return True
-    if _CURL_PROGRESS_RE.match(stripped):
-        return True
-    if stripped.startswith(_NOISE_PREFIXES):
-        return True
-    return stripped.startswith("{") and stripped.endswith("}")
-
-
 def _failed_step_outputs(steps: list) -> list[tuple[dict, str]]:
     outputs: list[tuple[dict, str]] = []
     for step in steps:
@@ -93,26 +73,10 @@ def derive_error_from_steps(steps: list) -> str | None:
     if not outputs:
         return None
     combined = "\n".join(output for _, output in outputs)
-    lines = redact_split_secrets(combined).splitlines()
-    for line in reversed(lines):
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if stripped.startswith("Error:") or "AccessDenied" in stripped:
-            return _sanitize_error_line(stripped)
-    for line in reversed(lines):
-        stripped = line.strip()
-        if stripped and not _is_noise_line(stripped) and _ACTIONABLE_RE.search(stripped):
-            return _sanitize_error_line(stripped)
-    for line in reversed(lines):
-        stripped = line.strip()
-        if stripped and not _is_noise_line(stripped):
-            return _sanitize_error_line(stripped)
-    for step, _ in reversed(outputs):
-        exit_code = step.get("exit_code")
-        if type(exit_code) is int:
-            return f"step failed with exit code {exit_code}"
-    return None
+    step, _ = outputs[-1]
+    exit_code = step.get("exit_code")
+    code = exit_code if type(exit_code) is int else None
+    return bounded_step_output_message(combined, exit_code=code)
 
 
 def _bounded_metadata_string(field: str, value: object) -> str:

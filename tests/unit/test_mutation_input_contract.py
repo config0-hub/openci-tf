@@ -80,9 +80,7 @@ def test_mutation_state_machine_logging_omits_execution_data_but_read_lane_keeps
         block = _logging_configuration_block(mutation_source, resource)
         assert 'level                  = "ERROR"' in block
         assert "include_execution_data = false" in block
-    read_block = _logging_configuration_block(
-        _READ_TF.read_text(encoding="utf-8"), "openci_tf"
-    )
+    read_block = _READ_TF.read_text(encoding="utf-8").split("logging_configuration {", 1)[1].split("\n  }", 1)[0]
     assert "include_execution_data = true" in read_block
 
 
@@ -136,6 +134,15 @@ def test_every_mutation_parameters_block_reading_optional_keys_is_fed_by_start_i
 
 
 @pytest.mark.parametrize("resource", ["openci_tf_apply", "openci_tf_destroy"])
+def test_render_pipeline_failure_defers_github_publication(resource: str) -> None:
+    definition = render_mutation_outer_definition(resource)
+    render_failure = definition["States"]["RenderPipelineFailure"]
+    assert render_failure["Parameters"]["defer_github_publication"] is True
+    assert render_failure["ResultPath"] == "$.render_flags"
+    assert render_failure["Next"] == "RouteAfterRender"
+
+
+@pytest.mark.parametrize("resource", ["openci_tf_apply", "openci_tf_destroy"])
 def test_render_pr_failure_posts_failure_comment_before_finalizing(resource):
     definition = render_mutation_outer_definition(resource)
     render_pr = definition["States"]["RenderPR"]
@@ -150,8 +157,11 @@ def test_render_pr_failure_posts_failure_comment_before_finalizing(resource):
     render_failure = definition["States"]["RenderPRFailureComment"]
     assert render_failure["Parameters"]["pipeline_failure.$"] == "$.pipeline_failure"
     assert render_failure["Parameters"]["confirm_token.$"] == "$.confirm_token"
+    assert "defer_github_publication" not in render_failure["Parameters"]
     assert render_failure["Next"] == "FinalizeAfterRenderFailure"
     assert render_failure["Catch"][0]["Next"] == "FinalizeAfterRenderFailure"
+    assert "StartGithubDelivery" not in render_failure.values()
+    assert render_failure["ResultPath"] is None
 
 
 @pytest.mark.parametrize("resource", ["openci_tf_apply", "openci_tf_destroy"])

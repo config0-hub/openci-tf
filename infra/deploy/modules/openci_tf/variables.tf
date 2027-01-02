@@ -66,18 +66,6 @@ variable "package_bucket_name" {
   type = string
 }
 
-variable "api_caller_policy_json" {
-  description = "Map of IAM principal patterns to allowed API operations"
-  type = map(object({
-    trigger_ids      = list(string)
-    actions          = list(string)
-    artifact_classes = list(string)
-    binary_plan      = bool
-    read_classes     = optional(list(string), [])
-  }))
-  default = {}
-}
-
 variable "tmp_lifecycle_days" {
   type    = number
   default = 3

@@ -35,3 +35,7 @@ data "aws_s3_bucket" "done" {
 data "aws_lambda_function" "engine_init" {
   function_name = "${local.engine_name}-init-job"
 }
+
+data "aws_lambda_function" "engine_worker" {
+  function_name = "${local.engine_name}-worker"
+}

@@ -1,5 +1,28 @@
 # Design
 
+| Trigger | Stored `action` | Outer Step Function (default project `openci-tf`) | Inner Step Function | Target role |
+|---------|-----------------|---------------------------------------------------|---------------------|-------------|
+| `tf plan …`, automatic plan | `plan` | `openci-tf-plan` | `openci-tf-run-folder` | `openci-tf-executor-readonly` |
+| `tf plan --destroy …` | `plan_destroy` | `openci-tf-plan-destroy` | `openci-tf-run-folder` | readonly |
+| `tf drift pipeline …` | `drift` | `openci-tf-drift` | `openci-tf-run-folder` | readonly |
+| `tf report` | `report` | `openci-tf-report` | `openci-tf-run-folder` | readonly |
+| `tf apply …` (intent) | `apply` | `openci-tf-apply-request` | (intent gate only) | n/a |
+| `tf destroy …` (intent) | `destroy` | `openci-tf-destroy-request` | (intent gate only) | n/a |
+| `tf apply confirm <token>` | `apply` | `openci-tf-apply` | `openci-tf-run-folder-apply` | poweruser |
+| `tf destroy confirm <token>` | `destroy` | `openci-tf-destroy` | `openci-tf-run-folder-destroy` | poweruser |
+| Deferred GitHub delivery | (from registry) | `openci-tf-github-pr` | n/a | n/a |
+
+Confirmed **apply** and **destroy** on the inner mutation machines submit
+CodeBuild only when `install_mode` is `standalone` (default). When
+`install_mode` is `config0-addon`, each confirmed mutation uses the executor
+the integration records with the approved saved plan (Lambda via engine init or
+CodeBuild). OpenCI-TF does not hardcode Lambda for integrated mutations, infer
+the executor from folder settings or deadlines, or fall back between services.
+Integrated deploy wiring sets `OPENCI_TF_INSTALL_MODE` and
+`OPENCI_TF_WORKER_TIMEOUT_SECONDS` on apply and destroy prepare Lambdas from the
+deployed engine worker timeout. Folder `execution_target` still routes read jobs
+only.
+
 `openci-tf` is a safe-path GitHub PR automation service. Authentication requires a
 collaborator with write or admin permission, a pinned PR head SHA, and a non-fork
 pull request. The webhook starts runs for
@@ -31,9 +54,15 @@ confirmation comments are deleted only by the terminal render. The confirmation
 prompt becomes the progress and the result of its run. Stale token
 sweeps touch bot-authored comments only. See GITHUB_WEBHOOK.md.
 
-The outer state machine routes the safe verbs, resolves folders, renders in-progress
-placeholders, applies locks, starts a bounded-concurrency Map, and renders final
-comments. Each webhook invocation derives a unique `run_id` from GitHub delivery
+Each read verb (`plan`, `plan_destroy`, `drift`, `report`) and each apply/destroy
+intent request runs on its own outer Step Functions state machine. Confirmed
+apply and destroy keep dedicated outer machines. Job completion defers GitHub
+PR publication (`defer_github_publication`); a separate `github-pr` machine
+retries delivery from durable registry state without re-running folders.
+
+The outer workflow resolves folders, renders in-progress placeholders, applies
+locks, starts a bounded-concurrency Map, persists terminal outcomes, and may
+start asynchronous GitHub delivery. Each webhook invocation derives a unique `run_id` from GitHub delivery
 or comment identity so synchronize replays and distinct comments never reuse S3
 execution keys. `PollDone` rejects done markers that predate engine submission.
 

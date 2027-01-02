@@ -95,6 +95,8 @@ module "run_folder_apply" {
   source                             = "./modules/run_folder"
   project_name                       = var.project_name
   lane                               = "apply"
+  install_mode                       = var.install_mode
+  engine_worker_timeout_seconds      = var.install_mode == "config0-addon" ? data.aws_lambda_function.engine_worker.timeout : null
   ecr_image_uri                      = local.ecr_image_uri
   kms_key_arn                        = data.aws_kms_alias.foundation.target_key_arn
   package_bucket_name                = data.aws_s3_bucket.package.bucket
@@ -121,6 +123,8 @@ module "run_folder_destroy" {
   source                             = "./modules/run_folder"
   project_name                       = var.project_name
   lane                               = "destroy"
+  install_mode                       = var.install_mode
+  engine_worker_timeout_seconds      = var.install_mode == "config0-addon" ? data.aws_lambda_function.engine_worker.timeout : null
   ecr_image_uri                      = local.ecr_image_uri
   kms_key_arn                        = data.aws_kms_alias.foundation.target_key_arn
   package_bucket_name                = data.aws_s3_bucket.package.bucket
@@ -167,7 +171,6 @@ module "openci_tf" {
   run_folder_apply_state_machine_arn   = module.run_folder_apply.state_machine_arn
   run_folder_destroy_state_machine_arn = module.run_folder_destroy.state_machine_arn
   assume_role_arns                     = compact([module.hub_setup.executor_local_role_arn, module.hub_setup.executor_readonly_role_arn])
-  api_caller_policy_json               = var.api_caller_policy_json
   aws_console_start_url                = var.aws_console_start_url
   aws_console_role_name                = var.aws_console_role_name
 }

@@ -233,6 +233,7 @@ def test_render_pr_input_for_a_one_folder_plan(
     )
 
     assert run.render_pr_input == {
+        "defer_github_publication": True,
         "webhook_info": _WEBHOOK_INFO,
         "settings": _SETTINGS,
         "action": "plan",

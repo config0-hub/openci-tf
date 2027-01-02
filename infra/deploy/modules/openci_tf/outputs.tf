@@ -7,7 +7,16 @@ output "settings_table_name" {
 
 # Step Function
 output "state_machine_arn" {
-  value = aws_sfn_state_machine.openci_tf.arn
+  description = "Primary read-lane state machine (plan); kept for install tooling compatibility."
+  value       = aws_sfn_state_machine.read_outer["plan"].arn
+}
+
+output "read_outer_state_machine_arns" {
+  value = { for action, machine in aws_sfn_state_machine.read_outer : action => machine.arn }
+}
+
+output "github_pr_delivery_state_machine_arn" {
+  value = aws_sfn_state_machine.github_pr_delivery.arn
 }
 
 # API Gateway
@@ -21,11 +30,6 @@ output "webhook_url" {
 
 output "run_registry_table_name" {
   value = aws_dynamodb_table.run_registry.name
-}
-
-output "api_url" {
-  description = "Base URL for AWS IAM core API routes (no trailing slash)"
-  value       = trimsuffix(aws_apigatewayv2_stage.default.invoke_url, "/")
 }
 
 output "alarm_topic_arn" { value = aws_sns_topic.alarms.arn }

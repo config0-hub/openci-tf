@@ -22,6 +22,7 @@ from src.domain.engine.manifest import (
 )
 from src.domain.engine.plan_artifacts import plan_retention_days
 from src.services.run_folder import collect
+from tests.helpers.asl_reachability import render_read_outer_definition
 from tests.unit.manifest_fixtures import (
     committed_success_plan_manifest,
     complete_plan_object_mocks,
@@ -29,7 +30,9 @@ from tests.unit.manifest_fixtures import (
 
 
 def _outer_states() -> dict[str, str]:
-    definition = (Path(__file__).parents[2] / "infra/deploy/modules/openci_tf/step_function.tf").read_text()
+    definition = (
+        Path(__file__).parents[2] / "infra/deploy/modules/openci_tf/step_function_outer_locals.tf"
+    ).read_text()
     states: dict[str, str] = {}
     for match in re.finditer(r"^      (?P<name>\w+) = \{", definition, re.MULTILINE):
         block = definition.split(f"{match.group('name')} = {{", 1)[1].split("\n      }", 1)[0]
@@ -225,11 +228,45 @@ def test_collect_missing_artifact_names_step_exit_code_and_output_tail(monkeypat
             object(),
         )
     message = str(raised.value)
-    assert message.startswith("expected artifact missing: init.out; step step-0 exit_code 0, output tail: ")
-    assert message.endswith(slowdown)
+    assert message.startswith("expected artifact missing: init.out; step step-0 exit_code 0:")
     assert "ghp_" not in message
-    assert len(message.split("output tail: ", 1)[1]) <= 300
+    assert "output tail:" not in message
+    evidence = message.split("exit_code 0: ", 1)[1]
+    assert len(evidence) <= 300
     assert reads == [("done", f"{exec_id}/done")]
+
+    marker["steps"][0]["status"] = "failed"
+    marker["steps"][0]["exit_code"] = 1
+    reads.clear()
+    with pytest.raises(ValueError) as failed_step:
+        collect.handler(
+            {
+                "rules_commit": None,
+                "rules_tree": None,
+                "exec_id": exec_id,
+                "attempt": 0,
+                "succeeded": True,
+                "credential_expired": False,
+                "steps": [{"step_name": "step-0", "status": "failed", "exit_code": 1}],
+                "error": None,
+                "pointers": {"done": f"s3://done/{exec_id}/done"},
+                "action": "drift",
+                "repo_name": "org/repo",
+                "commit_hash": "c" * 40,
+                "account_id": "123456789012",
+                "folder": "infra/a",
+                "run_id": "run",
+                "submitted_at": 1_700_000_000.0,
+            },
+            object(),
+        )
+    failed_message = str(failed_step.value)
+    assert "step step-0 exit_code 1:" in failed_message
+    assert "SlowDown: Please reduce your request rate." in failed_message
+    assert slowdown not in failed_message
+    assert "openci-tf-tmp" not in failed_message
+    assert "123456789012" not in failed_message
+    assert "ghp_" not in failed_message
 
 
 @pytest.mark.parametrize(
@@ -295,19 +332,31 @@ def test_collect_rejects_mismatched_existing_binding(field: str, value: object, 
 
 
 def test_map_failure_asl_routes_through_render_before_finalize():
-    states = _outer_states()
-    run_folders = states["RunFolders"]
-    assert 'Next = "FailRunFolders"' in run_folders
-    fail_run_folders = states["FailRunFolders"]
-    assert 'Next       = "RenderPipelineFailure"' in fail_run_folders
-    render_pipeline_failure = states["RenderPipelineFailure"]
-    assert 'local.lambda_arns["render-pr"]' in render_pipeline_failure
-    assert 'Next       = "FinalizeRun"' in render_pipeline_failure
-    finalize_run = states["FinalizeRun"]
-    assert 'Next       = "PipelineFailed"' in finalize_run
+    states = render_read_outer_definition()["States"]
+    assert states["RunFolders"]["Catch"] == [
+        {"ErrorEquals": ["States.ALL"], "ResultPath": None, "Next": "FailRunFolders"}
+    ]
+    assert states["FailRunFolders"] == {
+        "Type": "Pass",
+        "Result": {"failed_step": "RunFolders"},
+        "ResultPath": "$.pipeline_failure",
+        "Next": "RenderPipelineFailure",
+    }
+    render_failure = states["RenderPipelineFailure"]
+    assert render_failure["Type"] == "Task"
+    assert "pipeline_failure.$" in render_failure["Parameters"]
+    assert render_failure["Catch"] == [
+        {"ErrorEquals": ["States.ALL"], "ResultPath": None, "Next": "FinalizeRun"}
+    ]
+    next_after_render = render_failure["Next"]
+    assert next_after_render in ("FinalizeRun", "RouteAfterRender")
+    if next_after_render == "RouteAfterRender":
+        route = states["RouteAfterRender"]
+        assert any(choice.get("Next") == "FinalizeRun" for choice in route["Choices"])
+    assert states["FinalizeRun"]["Next"] == "PipelineFailed"
     assert "RouteAfterFinalize" not in states
     assert "ConfigResolutionFailed" not in states
-    assert states["PipelineFailed"].strip().startswith('Type  = "Fail"')
+    assert states["PipelineFailed"]["Type"] == "Fail"
 
 
 def test_map_failure_routes_through_render_pipeline_failure_not_unreachable_state():

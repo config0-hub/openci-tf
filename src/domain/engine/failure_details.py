@@ -8,7 +8,7 @@ import re
 from src.core.terminal_evidence import (
     MAX_TERMINAL_EVIDENCE_ITEMS,
     redact_and_bound_terminal_evidence,
-    redact_split_secrets,
+    sanitize_captured_output,
 )
 from src.domain.engine.plan_details import redact_plan_text
 from src.domain.engine.plan_summary import public_address
@@ -58,7 +58,7 @@ def parse_failure_details(text: str) -> dict[str, object] | None:
     ``errors`` lists them all when there are more, up to a limit. ``error_count`` is always exact.
     """
     # The whole text comes first. An empty line inside a key would split it over two paragraphs.
-    lines = redact_split_secrets(text).split("\n")
+    lines = sanitize_captured_output(text).split("\n")
     # An error starts after an empty line. Output that an error repeats usually does not.
     starts = [
         index for index, line in enumerate(lines)

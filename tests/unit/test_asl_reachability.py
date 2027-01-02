@@ -8,6 +8,8 @@ import pytest
 from tests.helpers.asl_reachability import (
     dangling_transitions,
     invalid_choice_states,
+    render_github_pr_delivery_definition,
+    render_intent_request_definition,
     render_mutation_outer_definition,
     render_read_outer_definition,
     unreachable_states,
@@ -34,16 +36,97 @@ def test_outer_definition_states_are_reachable(definition_loader):
     assert invalid_choices == [], f"Choice states without Choices: {invalid_choices}"
 
 
-def test_read_outer_retains_intent_create_not_confirm():
+@pytest.mark.parametrize(
+    "definition_loader",
+    [
+        lambda: render_intent_request_definition("apply"),
+        lambda: render_intent_request_definition("destroy"),
+    ],
+    ids=["apply-request", "destroy-request"],
+)
+def test_intent_request_definition_states_are_reachable(definition_loader):
+    definition = definition_loader()
+    assert definition["StartAt"] == "CreateIntent"
+    states = definition["States"]
+    assert "RenderPR" not in states
+    assert "FinalizeAfterRenderFailure" not in states
+    assert "RenderPRFailed" not in states
+    assert "RenderPipelineFailure" in states
+    assert "StartGithubDelivery" in states
+    unreachable = unreachable_states(definition)
+    assert unreachable == [], f"unreachable states: {unreachable}"
+    dangling = dangling_transitions(definition)
+    assert dangling == [], f"dangling transitions: {dangling}"
+
+
+def test_read_outer_skips_intent_create_machine():
     definition = render_read_outer_definition()
     states = definition["States"]
+    assert definition["StartAt"] == "ValidateAndResolve"
     assert "ConfirmApplyIntent" not in states
     assert "ConfirmDestroyIntent" not in states
-    assert "RouteAfterConfirm" not in states
-    assert "CreateIntent" in states
-    assert "CreateApplyIntent" not in states
-    assert "CreateDestroyIntent" not in states
-    assert "RouteAfterIntent" in states
+    assert "CreateIntent" not in states
+    assert "StartGithubDelivery" in states
+    assert "RouteAfterGithubDelivery" in states
+
+
+@pytest.mark.parametrize(
+    "definition_loader",
+    [
+        render_read_outer_definition,
+        lambda: render_mutation_outer_definition("openci_tf_apply"),
+        lambda: render_mutation_outer_definition("openci_tf_destroy"),
+    ],
+    ids=["read", "apply", "destroy"],
+)
+def test_github_delivery_defers_terminal_route_until_after_delivery(definition_loader):
+    definition = definition_loader()
+    states = definition["States"]
+    delivery = states["StartGithubDelivery"]
+    assert delivery["Next"] == "RouteAfterGithubDelivery"
+    route = states["RouteAfterGithubDelivery"]
+    assert route["Type"] == "Choice"
+    assert route["Default"] == "Done"
+    failure_choice = route["Choices"][0]
+    assert failure_choice["Next"] == "FinalizeRun"
+    and_block = failure_choice["And"]
+    assert {item["Variable"] for item in and_block} == {"$.render_flags.execution_failed"}
+    assert states["RouteAfterRender"]["Choices"][0]["Next"] == "StartGithubDelivery"
+
+
+def test_github_pr_delivery_machine_only_replays_publication():
+    definition = render_github_pr_delivery_definition()
+    assert definition["StartAt"] == "DeliverGithubPR"
+    deliver = definition["States"]["DeliverGithubPR"]
+    assert deliver["Parameters"]["publish_pending_github_pr"] is True
+    assert deliver["Retry"] == [
+        {
+            "ErrorEquals": [
+                "Lambda.ServiceException",
+                "Lambda.AWSLambdaException",
+                "Lambda.SdkClientException",
+                "Lambda.TooManyRequestsException",
+                "GitHubCallError",
+            ],
+            "IntervalSeconds": 2,
+            "MaxAttempts": 5,
+            "BackoffRate": 2.0,
+        }
+    ]
+    assert "Catch" not in deliver
+
+
+def test_start_github_delivery_retries_transient_start_and_fails_without_done_swallow():
+    definition = render_read_outer_definition()
+    start = definition["States"]["StartGithubDelivery"]
+    assert start["Parameters"]["Name.$"] == "States.Format('pub-{}', $.run_id)"
+    assert start["Next"] == "RouteAfterGithubDelivery"
+    assert start["Retry"][0]["MaxAttempts"] == 5
+    catches = {item["ErrorEquals"][0]: item["Next"] for item in start["Catch"]}
+    assert catches["States.ExecutionAlreadyExists"] == "RouteAfterGithubDelivery"
+    assert catches["States.ALL"] == "GithubDeliveryStartFailed"
+    failed = definition["States"]["GithubDeliveryStartFailed"]
+    assert failed["Type"] == "Fail"
 
 
 @pytest.mark.parametrize(
@@ -51,7 +134,7 @@ def test_read_outer_retains_intent_create_not_confirm():
     [
         (
             render_read_outer_definition,
-            22,
+            19,
             2,
             {
                 "RunStepFolders",
@@ -72,17 +155,20 @@ def test_read_outer_retains_intent_create_not_confirm():
                 "PreparePipelineIntent",
                 "ParseCommand",
                 "FailParseCommand",
+                "RouteAction",
+                "CreateIntent",
+                "RouteAfterIntent",
             },
         ),
         (
             lambda: render_mutation_outer_definition("openci_tf_apply"),
-            23,
+            26,
             5,
             {"RenderEarlyPlaceholder", "ParseCommand", "FailParseCommand"},
         ),
         (
             lambda: render_mutation_outer_definition("openci_tf_destroy"),
-            23,
+            26,
             5,
             {"RenderEarlyPlaceholder", "ParseCommand", "FailParseCommand"},
         ),
@@ -94,7 +180,10 @@ def test_rendered_outer_state_counts_and_removed_states(
 ):
     definition = definition_loader()
     states = definition["States"]
-    assert definition["StartAt"] == "RouteAction"
+    if definition_loader is render_read_outer_definition:
+        assert definition["StartAt"] == "ValidateAndResolve"
+    else:
+        assert definition["StartAt"] == "RouteAction"
     assert len(states) == top_level_count
     assert (
         sum(
@@ -166,8 +255,19 @@ def _collect_state_names(states: dict) -> list[str]:
         lambda: load_rendered_run_folder_definition("read"),
         lambda: load_rendered_run_folder_definition("apply"),
         lambda: load_rendered_run_folder_definition("destroy"),
+        lambda: render_intent_request_definition("apply"),
+        lambda: render_intent_request_definition("destroy"),
     ],
-    ids=["read", "apply", "destroy", "run_folder_read", "run_folder_apply", "run_folder_destroy"],
+    ids=[
+        "read",
+        "apply",
+        "destroy",
+        "run_folder_read",
+        "run_folder_apply",
+        "run_folder_destroy",
+        "apply_request",
+        "destroy_request",
+    ],
 )
 def test_rendered_state_machine_state_names_are_globally_unique(definition_loader):
     definition = definition_loader()

@@ -17,6 +17,35 @@ Both modes lock Terraform state with the S3 native lock file
 (`use_lockfile=true` at init, tofu/terraform >= 1.10); no DynamoDB lock table
 exists in either mode.
 
+## Install modes and mutation routing
+
+The deploy root variable `install_mode` is `standalone` by default or
+`config0-addon` for the add-on recipe. It is not a runtime toggle and
+repository authors cannot override mutation executors from the repository.
+
+| Mode | Confirmed apply | Confirmed destroy |
+| --- | --- | --- |
+| `standalone` | CodeBuild only | CodeBuild only |
+| `config0-addon` | Lambda or CodeBuild per integration choice | Lambda or CodeBuild per integration choice |
+
+Standalone mutation prepare Lambdas submit CodeBuild only. Integrated mutation
+prepare Lambdas are granted **both** CodeBuild submission and engine init
+`lambda:InvokeFunction` at deploy so either executor can run when the
+integration supplies a choice with the approved saved plan.
+
+Terraform sets `OPENCI_TF_INSTALL_MODE` on apply and destroy prepare Lambdas.
+Integrated installs also set `OPENCI_TF_WORKER_TIMEOUT_SECONDS` from the
+deployed engine **worker** Lambda timeout at add-on deploy time. When the
+recorded choice is Lambda, preparation compares the folder execution budget to
+that limit and refuses to start when it does not fit. A missing or invalid
+choice stops before submit. OpenCI-TF honors a supplied executor tied to each
+approved saved plan and does not re-derive it from folder `execution_target`,
+pull request input, or OpenCI-TF deadline math.
+See [Installation mode and mutation executors](APPLY.md#installation-mode-and-mutation-executors).
+
+Folder `.openci_tf/config.yaml` may still set `execution_target` for **read**
+jobs and long plans only.
+
 ## Prerequisites
 
 - AWS credentials in the environment (e.g. `source /tmp/test.env`); admin in the
@@ -25,7 +54,6 @@ exists in either mode.
 - Python 3 with the packages in [requirements.txt](../requirements.txt).
   In an active virtual environment run `python3 -m pip install -r requirements.txt`.
   Standalone repository verification uses `requests` and the add-on uses `boto3`.
-- Node 20+, npm, and `zip` when deploying the optional console component.
 - For standalone, the engine repository checked out next door (default `../aws-execution-engine`,
   override with `ENGINE_REPO_PATH`).
 - For new standalone and Config0 add-on installs, **use the default project
@@ -61,23 +89,8 @@ Optional key: `run_folder_max_concurrency` (defaults to `40`; caps read-lane fol
 Intent gating uses the per-account `enable_apply` flag on each DynamoDB account registration;
 provision the optional `openci-tf-executor-poweruser` role separately when mutations are desired.
 See [APPLY.md](APPLY.md).
-Optional key: `api_caller_policy_json` (JSON map of IAM role ARNs to explicit caller
-policies; required when API routes should be usable — each entry must include
-`trigger_ids`, `actions`, `artifact_classes`, and `binary_plan`). The optional
-`read_classes` list defaults to no admin access; set it to `["admin"]` for the
-four read-only console reference routes (`/repos`, `/accounts`, `/locks`, and
-`/gates`). Grant callers `execute-api:Invoke` only on the core API stage routes
-they need, as documented in [API.md](API.md).
-The console additionally requires a `console_token` SecureString. Set it only
-through stdin with `just config set-stdin console_token`; the secret is passed to
-the AWS CLI through a mode-0600 input file, never its argument vector. Its
-deterministic path is `/openci-tf/install/<project>/console_token`, where `<project>`
-follows `OPENCI_TF_PROJECT`.
 Target-role ExternalIds are implementation-owned and derived automatically from
 hub and target account IDs; do not store or supply them as operator config.
-
-Core API routes (AWS IAM) are documented in [API.md](API.md), including the
-90-day run-registry TTL behavior.
 
 Each component recipe follows the same pattern: read SSM → write
 `terraform.tfvars` into the root (gitignored) → `terraform init/apply` → upload
@@ -103,9 +116,15 @@ install logs (for example `/tmp/openci-round2/install/phase1-install.log`).
 
 `just install` provisions `openci-tf-executor-readonly` in the hub account via `just deploy`
 (hub-setup module). Opt in to mutation IAM separately with `just target-create-aws-poweruser`
-in each account that should allow apply/destroy. Deploy creates three outer state machines
-(`openci-tf`, `openci-tf-apply`, `openci-tf-destroy`) and three inner run-folder machines
+in each account that should allow apply/destroy. Deploy creates nine outer state machines
+(four read lanes `openci-tf-plan`, `openci-tf-plan-destroy`, `openci-tf-drift`,
+`openci-tf-report`; mutation lanes `openci-tf-apply` and `openci-tf-destroy`; intent
+request lanes `openci-tf-apply-request` and `openci-tf-destroy-request`; and deferred
+GitHub publication `openci-tf-github-pr`) and three inner run-folder machines
 (`openci-tf-run-folder`, `openci-tf-run-folder-apply`, `openci-tf-run-folder-destroy`).
+The read-lane and intent-request machines share the `openci-tf-stepfunction-role` IAM role;
+mutation apply and destroy each have their own Step Functions role; deferred GitHub
+publication uses `openci-tf-stepfunction-github-delivery-role`.
 After [registration](#after-install), use hub credentials for
 `just account-set-apply <alias> true` only for aliases that should allow
 apply/destroy intents. Standalone registration defaults to disabled.
@@ -154,11 +173,6 @@ What each component does:
 6. **target-create-aws-poweruser** — optional mutation IAM for accounts that can
    run confirmed apply/destroy jobs. The role is separate from the readonly role
    and is assumed only by the apply/destroy lanes.
-7. **console** (optional) — one Node 20 Lambda and a Function URL. It discovers
-   the existing `<project>-webhook` HTTP API by name, serves the built SPA, and
-   SigV4-proxies `/api/*`. The Function URL uses `NONE` authorization so a
-   browser can load the static login shell and assets; the app checks the shared
-   bearer token on every `/api/*` request.
 
 ## Install as a config0 add-on
 
@@ -228,7 +242,6 @@ just config set gitops_repo <owner/repo>
 just config set trigger_id <trigger-id>
 just config set account_alias <hub-account-alias>
 just config set upstream_urls_json '{...}'          # pinned scan-tool download URLs
-just config set api_caller_role_arn <role-arn>      # optional: tenant executor role for POST /runs
 just install --mode config0-addon
 ```
 
@@ -243,9 +256,7 @@ The journey composes four phases:
    If ECR reports a different digest for that tag, the install stops before deploy.
 3. **deploy** (`install/config0_addon.py --stage deploy`) — applies
    `infra/foundation`, waits for the copied image tag to exist in ECR, then
-   applies `infra/deploy` fully. When `api_caller_role_arn` is set, the stage
-   writes an `api_caller_policy_json` entry for that role with actions
-   `plan|drift|report` only.
+   applies `infra/deploy` fully.
 4. **registration** (`install/register_repo.py`) - initializes a repository
    that has no commit yet with `.openci_tf/.gitkeep` (a repository whose
    default branch already has a head, including one from an earlier
@@ -270,73 +281,14 @@ In config0-addon mode the hub Lambda exec role trusts
 enumerated account list. Each target role's own trust policy remains the gate.
 For additional accounts follow [add-on registration](ACCOUNTS.md#recommended-journey).
 Keep the tenant's engine and state bucket under tenant management. The standalone
-`just register-target`, `just deploy`, console, verification and uninstall
-recipes assume a standalone backend.
+`just register-target`, `just deploy`, verification and uninstall recipes assume
+a standalone backend.
 
 After apply, the deploy root exports the values an embedding platform records:
 `project_name`, `ecr_repository_url`, `settings_table_name`,
-`run_registry_table_name`, `api_url`, and `webhook_url`
-(`tofu -chdir=infra/deploy output`).
-
-## Deploy the console
-
-The console is separate from `just install` so existing headless installations
-do not acquire a required shared token or a public URL. Deploy the core stack
-first. Then configure the token, authorize the deterministic console execution
-role in the core API's caller policy, redeploy the core stack, and deploy the
-console:
-
-```sh
-# Secret input is read from stdin and stored as a SecureString.
-just config set-stdin console_token
-
-# Merge this role entry with any existing caller entries; do not overwrite them.
-# Replace the account and trigger IDs with real installation values.
-just config set api_caller_policy_json '{"arn:aws:iam::<hub-account-id>:role/openci-tf-console":{"trigger_ids":["<registered-trigger-id>"],"actions":["plan","drift","report"],"artifact_classes":["manifest","text","json"],"binary_plan":false,"read_classes":["admin"]}}'
-just deploy
-just console
-```
-
-For a non-default `OPENCI_TF_PROJECT`, the role name is `<project>-console` and the
-SSM path uses that same project namespace. `binary_plan` should remain `false`
-unless console operators are explicitly allowed to receive presigned binary
-plan URLs. The `console` recipe reads SSM config, writes gitignored tfvars,
-runs `npm ci` plus the deterministic Lambda packaging step, initializes and
-applies `infra/console`, and uploads the Terraform source copy (including the
-pinned provider lock). It prints the Function URL when complete. Terraform puts
-only the token parameter name in the Lambda environment, so decrypted token
-material is not persisted in Terraform state. At cold start the Lambda fetches
-and decrypts that exact parameter, then caches the value for the execution
-environment. The execution role can write its own CloudWatch logs, call
-`ssm:GetParameter` on that one parameter, and invoke the existing `$default`
-`/runs` routes plus the four read-only admin reference routes. The installer
-uses the default AWS-managed SSM key, which needs no customer-key KMS grant. The
-role must be present in `api_caller_policy_json` with `read_classes:["admin"]` or
-the core API rejects the signed admin requests even though IAM allows them.
-
-Some teams want to see recorded apply and destroy runs in the console. It shows who requested and
-confirmed each run, how it ended, and what changed. The history is read-only, and requests and
-confirmations stay on GitHub. To turn it on:
-
-1. Deploy the version that has the history with `just deploy` and `just console`. An older core API
-   refuses a policy with a read class that it does not know.
-2. Change `"read_classes":["admin"]` in the console entry to
-   `"read_classes":["admin","mutation_history"]`.
-3. Run `just deploy` again.
-
-`["admin"]` alone stays valid, and the console then lists read-only runs as before. See
-[the API guide](API.md) for the fields that the history has.
-
-Open the printed Function URL in a browser. The public static shell prompts for
-the shared token and keeps it in `sessionStorage`. Subsequent `/api/*` requests
-carry it as a bearer token. Static files never receive or require the token.
-
-Destroy the console while the core API and console token still exist.
-
-```sh
-just console-destroy
-just uninstall       # when removing the rest of the installation too
-```
+`run_registry_table_name`, and `webhook_url`
+(`tofu -chdir=infra/deploy output`). The GitHub webhook is registered against
+`webhook_url`; there is no separate operator HTTP API for starting runs.
 
 ## Updating an existing install
 
@@ -369,6 +321,45 @@ The engine (`just engine`) and target role recipes only need re-applying when
 their own inputs change (engine release zip, target account list or IAM).
 Changing per-account intent permission uses `just account-set-apply` and does not
 require redeploy.
+
+### Remove a previously deployed web console
+
+Older releases shipped optional `just console` and `just console-destroy`
+recipes with a separate `infra/console` Terraform root. This repository is
+headless only; those recipes are not in the current checkout. If that optional
+Lambda and `<project>-console` IAM role still exist in your hub account, tear
+them down before you expect a clean verification run:
+
+1. Check out the last release that still included the console recipes (for
+   example tag `v1.19` on the release that matches your installed
+   `IMAGE_VERSION`).
+2. With hub credentials and while install SSM still has `console_token`, run
+   `just console-destroy` from that checkout.
+3. Update to this revision and run `just deploy` and `just verify` as usual.
+   `just verify-clean` on this revision still requires the console Lambda and
+   role to be absent.
+
+This step does not run automatically during `just install` or `just deploy` on
+the new revision.
+
+### Retiring the standalone core API
+
+Older releases exposed IAM-authenticated HTTP routes for `POST /runs`, run
+lookup, and related admin reads. This revision is GitHub-only for starting and
+viewing runs: use pull request comments, automatic plans, and the audit comment
+thread. The `just api-create-run`, `just api-get-run`, and `just api-list-runs`
+recipes are removed from this checkout.
+
+Before you upgrade, stop any automation that called those routes or depended on
+the removed `api` Lambda and API Gateway stage routes. Deploy this revision with
+`just deploy` so hub IAM and Lambdas match the headless layout. `just verify`
+checks the webhook, engine, and run lanes operators still need.
+`just verify-clean` still treats leftover `api` log groups and the optional
+console function as legacy footprint when they appear in the account; operator
+cleanup removes listed log groups after teardown.
+
+There is no automatic migration from API-driven workflows to PR comments beyond
+what GitHub already supported in parallel.
 
 ## Enable apply and destroy
 
@@ -444,10 +435,11 @@ openci-tf/<repo_name>/<run_id>/<folder_path>/
   manifest.json           # names, checksums, sizes, action, run_id
 ```
 
-Each run writes artifacts only under its immutable run-scoped prefix above. The
-API and UI resolve plans through PR-scoped pointers, exact run-scoped keys, or
-newest-first run-registry queries — not a mutable alias prefix. Each manifest
-records checksums and `expires_at`; the API rejects expired artifacts. The
+Each run writes artifacts only under its immutable run-scoped prefix above.
+Confirmed apply and destroy resolve pinned plans through PR-scoped pointers,
+exact run-scoped keys, or newest-first run-registry rows — not a mutable alias
+prefix. Each manifest records checksums and `expires_at`; expired artifacts are
+rejected at confirmation time. The
 `openci-tf/` prefix is deleted asynchronously by S3 lifecycle after
 `plan_retention_days` (default **1 day**); stale plans disappear — re-run the
 plan. Repo and folder names are used literally; the path builder rejects
@@ -456,9 +448,10 @@ traversal segments.
 ## Uninstall
 
 For standalone, drain runs and handle the GitHub webhook separately. Uninstall
-and verification do not manage the repository hook. If you deployed the console,
-run `just console-destroy` first. Uninstall does not remove the console function
-or role. `just verify-clean` fails if either remains, even without a log group.
+and verification do not manage the repository hook. A previously deployed
+optional web console is not removed by `just uninstall`; follow
+[Remove a previously deployed web console](#remove-a-previously-deployed-web-console)
+if `just verify-clean` reports a surviving `<project>-console` function or role.
 
 ```sh
 just uninstall      # exact reverse: deploy -> engine -> foundation -> bootstrap (removes hub readonly via deploy-destroy)

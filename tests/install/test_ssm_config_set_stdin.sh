@@ -51,9 +51,9 @@ assert_json_value "strips one trailing newline" "secret-value"
 [[ "$(jq -r .KeyId "$MOCK_PUT_JSON")" == alias/test-ssm-config-stdin-foundation ]]
 echo "PASS: the webhook secret uses the foundation key"
 
-printf 'console\n' | "${ROOT}/scripts/ssm_config.sh" set-stdin console_token
+printf 'other-secret\n' | "${ROOT}/scripts/ssm_config.sh" set-stdin install_secret
 [[ "$(jq -r .KeyId "$MOCK_PUT_JSON")" == null ]]
-echo "PASS: other values keep the default key"
+echo "PASS: non-webhook stdin secrets keep the default key"
 
 printf 'secret-with-two-lines\nsecond-line\n' | "${ROOT}/scripts/ssm_config.sh" set-stdin webhook_secret
 assert_json_value "keeps internal newline" $'secret-with-two-lines\nsecond-line'
