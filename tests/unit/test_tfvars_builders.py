@@ -58,7 +58,6 @@ _ALL_SET = {
     "package_lifecycle_days": "31",
     "done_lifecycle_days": "366",
     "plan_retention_days": "2",
-    "api_caller_policy_json": '{"role/console": {"actions": ["plan", "report"]}}',
     "enable_apply": "true",
     "aws_console_start_url": "https://example.awsapps.com/start#/",
     "aws_console_role_name": 'Read "Only"',
@@ -90,7 +89,6 @@ tmp_lifecycle_days = "3"
 package_lifecycle_days = "30"
 done_lifecycle_days = "365"
 plan_retention_days = "1"
-api_caller_policy_json = {}
 enable_apply = "false"
 aws_console_start_url = ""
 aws_console_role_name = ""
@@ -105,7 +103,6 @@ tmp_lifecycle_days = "4"
 package_lifecycle_days = "31"
 done_lifecycle_days = "366"
 plan_retention_days = "2"
-api_caller_policy_json = {"role/console": {"actions": ["plan", "report"]}}
 enable_apply = "true"
 aws_console_start_url = "https://example.awsapps.com/start#/"
 aws_console_role_name = "Read \\"Only\\""

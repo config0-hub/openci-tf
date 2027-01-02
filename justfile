@@ -365,12 +365,8 @@ install-config0-addon:
     TRIGGER_ID="$(./scripts/ssm_config.sh get trigger_id)" || { echo "ERROR: set the trigger id first: just config set trigger_id <id>" >&2; exit 1; }
     ACCOUNT_ALIAS="$(./scripts/ssm_config.sh get account_alias)" || { echo "ERROR: set the hub account alias first: just config set account_alias <alias>" >&2; exit 1; }
     UPSTREAM_URLS_JSON="$(./scripts/ssm_config.sh get upstream_urls_json)" || { echo "ERROR: set the pinned scan-tool download URLs first: just config set upstream_urls_json '{...}'" >&2; exit 1; }
-    API_CALLER_ROLE_ARN="$(./scripts/ssm_config.sh get-or api_caller_role_arn '')"
     addon_args=(--region "{{OPENCI_TF_REGION}}" --project-name "{{OPENCI_TF_PROJECT}}" --state-bucket "$STATE_BUCKET" --engine-name "$ENGINE_NAME")
     deploy_args=("${addon_args[@]}")
-    if [ -n "$API_CALLER_ROLE_ARN" ]; then
-        deploy_args+=(--trigger-id "$TRIGGER_ID" --api-caller-role-arn "$API_CALLER_ROLE_ARN")
-    fi
     register_repository() {
     WEBHOOK_URL="$(tofu -chdir=infra/deploy output -raw webhook_url)"
     python3 install/register_repo.py --repo "$GITOPS_REPO" --trigger-id "$TRIGGER_ID" \
@@ -544,44 +540,6 @@ smoke:
     #!/usr/bin/env bash
     set -euo pipefail
     ./scripts/smoke.sh
-
-# IAM-authenticated core API helpers (see docs/API.md). Never prints credentials.
-api-create-run trigger_id sha idempotency_key folder="" pipeline="" action="plan":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    body="$(
-    python3 - "{{trigger_id}}" "{{sha}}" "{{idempotency_key}}" "{{folder}}" "{{pipeline}}" "{{action}}" <<'PY'
-    import json
-    import sys
-    trigger_id, sha, idempotency_key, folder, pipeline, action = sys.argv[1:]
-    if bool(folder) == bool(pipeline):
-        raise SystemExit("set exactly one of folder= or pipeline=")
-    body = {
-        "trigger_id": trigger_id,
-        "commit_hash": sha,
-        "action": action,
-        "idempotency_key": idempotency_key,
-        "notification_target": {"type": "registry"},
-    }
-    if folder:
-        body["folder_mode"] = "explicit"
-        body["folders"] = [folder]
-    else:
-        body["pipeline"] = pipeline
-    print(json.dumps(body))
-    PY
-    )"
-    ./scripts/api_invoke.sh POST "/runs" "$body"
-
-api-get-run run_id:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    ./scripts/api_invoke.sh GET "/runs/{{run_id}}"
-
-api-list-runs trigger_id limit="25":
-    #!/usr/bin/env bash
-    set -euo pipefail
-    ./scripts/api_invoke.sh GET "/runs?trigger_id={{trigger_id}}&limit={{limit}}"
 
 update: engine deploy
 test:

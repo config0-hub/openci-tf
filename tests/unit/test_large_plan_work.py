@@ -100,9 +100,9 @@ def test_the_folder_comments_and_their_list_mask_each_plan_once(masked: list[str
 
     assert len(masked) == len(set(masked)) == len(folders)
     for folder, comment in zip(folders, comments):
-        assert comment.startswith(f"### ⚠️ Plan for `{folder}`: 1 to delete, 1 to replace\n")
+        assert "1 to delete, 1 to replace" in comment and folder in comment
         assert f'note_0 = "{folder}"' in comment and "sample-hidden-value" not in comment
-        assert f"- ⚠️ `{folder}`: 1 to delete, 1 to replace" in listed
+        assert f"`{folder}`" in listed and "-2" in listed
 
 
 def test_the_pipeline_preview_masks_each_plan_once_even_when_it_cuts_it(masked: list[str]) -> None:

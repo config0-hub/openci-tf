@@ -42,6 +42,23 @@ MUTATION_OPTIONAL_INPUT_KEYS = (
     "consumed_confirm_token",
 )
 
+_READ_LANE_ARN_ENV = {
+    "plan": "PLAN_STEP_FUNCTION_ARN",
+    "plan_destroy": "PLAN_DESTROY_STEP_FUNCTION_ARN",
+    "drift": "DRIFT_STEP_FUNCTION_ARN",
+    "report": "REPORT_STEP_FUNCTION_ARN",
+}
+
+_INTENT_REQUEST_ARN_ENV = {
+    "apply": "APPLY_REQUEST_STEP_FUNCTION_ARN",
+    "destroy": "DESTROY_REQUEST_STEP_FUNCTION_ARN",
+}
+
+_CONFIRM_ARN_ENV = {
+    "apply": "APPLY_STEP_FUNCTION_ARN",
+    "destroy": "DESTROY_STEP_FUNCTION_ARN",
+}
+
 
 def _settings_dict(settings: RepoSettings) -> dict[str, Any]:
     return {
@@ -120,22 +137,35 @@ def _reconcile_execution_arn(execution_name: str, sfn_arn: str) -> str:
     return str(history.get("executionArn") or execution_arn)
 
 
+def _required_env_arn(variable: str) -> str:
+    arn = os.environ.get(variable, "")
+    if not arn:
+        raise OrchestrationError(f"{variable} is not configured")
+    return arn
+
+
 def _step_function_arn_for_request(request: RunRequest) -> str:
     github_metadata = getattr(request, "github_metadata", None) or {}
-    if github_metadata.get("intent_confirm") and request.action == "apply":
-        arn = os.environ.get("APPLY_STEP_FUNCTION_ARN", "")
-        if not arn:
-            raise OrchestrationError("APPLY_STEP_FUNCTION_ARN is not configured")
-        return arn
-    if github_metadata.get("intent_confirm") and request.action == "destroy":
-        arn = os.environ.get("DESTROY_STEP_FUNCTION_ARN", "")
-        if not arn:
-            raise OrchestrationError("DESTROY_STEP_FUNCTION_ARN is not configured")
-        return arn
-    arn = os.environ.get("STEP_FUNCTION_ARN", "")
-    if not arn:
-        raise OrchestrationError("STEP_FUNCTION_ARN is not configured")
-    return arn
+    action = request.action
+    if github_metadata.get("intent_confirm") and action in _CONFIRM_ARN_ENV:
+        return _required_env_arn(_CONFIRM_ARN_ENV[action])
+    if github_metadata.get("intent_create") and action in _INTENT_REQUEST_ARN_ENV:
+        return _required_env_arn(_INTENT_REQUEST_ARN_ENV[action])
+    env_key = _READ_LANE_ARN_ENV.get(action)
+    if env_key:
+        return _required_env_arn(env_key)
+    legacy = os.environ.get("STEP_FUNCTION_ARN", "")
+    if legacy:
+        return legacy
+    raise OrchestrationError("no Step Functions ARN is configured for this action")
+
+
+def _pinned_outer_arn(existing: dict[str, Any] | None, request: RunRequest) -> str:
+    if existing:
+        stored = existing.get("outer_state_machine_arn")
+        if isinstance(stored, str) and stored:
+            return stored
+    return _step_function_arn_for_request(request)
 
 
 def start_run_from_request(request: RunRequest) -> tuple[str, bool]:
@@ -144,7 +174,8 @@ def start_run_from_request(request: RunRequest) -> tuple[str, bool]:
     fingerprint = request_fingerprint(request)
     created_at = int(__import__("time").time())
     run_id = compose_outer_run_id(settings.repo_name, request.action)
-    run_record = {
+    sfn_arn = _step_function_arn_for_request(request)
+    run_record: dict[str, Any] = {
         "pk": run_pk(run_id),
         "sk": run_meta_sk(),
         "gsi1pk": repo_gsi_pk(request.trigger_id),
@@ -163,6 +194,7 @@ def start_run_from_request(request: RunRequest) -> tuple[str, bool]:
         "created_at": created_at,
         "updated_at": created_at,
         "expire_ttl": expire_ttl(created_at),
+        "outer_state_machine_arn": sfn_arn,
     }
     if request.pipeline is not None:
         run_record["pipeline"] = request.pipeline
@@ -186,7 +218,7 @@ def start_run_from_request(request: RunRequest) -> tuple[str, bool]:
     existing = get_run(run_id)
     if existing and existing.get("sfn_execution_arn"):
         return run_id, False
-    sfn_arn = _step_function_arn_for_request(request)
+    sfn_arn = _pinned_outer_arn(existing, request)
     payload = build_step_function_input(request, settings, run_id)
     execution_name = _deterministic_execution_name(run_id)
     client = boto3.client("stepfunctions")

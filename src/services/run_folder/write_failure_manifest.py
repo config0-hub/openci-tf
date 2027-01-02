@@ -24,6 +24,7 @@ from src.domain.engine.run_artifact_layout import (
     manifest_key_for_layout,
     resolve_run_artifact_layout,
 )
+from src.domain.engine.step_terminal import probe_terminal_error
 from src.domain.engine.summary import bounded_summary, validate_outer_child_output
 from src.platform.aws.run_registry import put_folder_attempt
 from src.platform.aws.run_registry.step_index import registry_step_index_from_state
@@ -79,7 +80,10 @@ def _nested_payloads(event: dict) -> list[dict]:
 def _failure_reason(event: dict) -> str:
     raw_reason: str = "execution failed"
     found = False
+    step_failure: dict[str, object] | None = None
     for payload in _nested_payloads(event):
+        if step_failure is None and isinstance(payload.get("step_failure"), dict):
+            step_failure = payload["step_failure"]
         for key in ("failure_reason", "error"):
             value = payload.get(key)
             if isinstance(value, str) and value.strip():
@@ -95,6 +99,13 @@ def _failure_reason(event: dict) -> str:
                 raw_reason = cause.strip()
                 found = True
                 break
+    resolved = probe_terminal_error(
+        error=raw_reason if found else None,
+        step_failure=step_failure,
+    )
+    if resolved is not None:
+        raw_reason = resolved
+        found = True
     if not found:
         lane = os.environ.get("LANE_MODE")
         action = event.get("action")

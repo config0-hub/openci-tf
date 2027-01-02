@@ -40,8 +40,9 @@ just register-repo --trigger-id openci-test-gitops --repo-name williaumwu/openci
   --webhook-secret-ssm <path> --github-token-ssm <path> \
   --upstream-urls-json '{"tofu:1.10.6":"https://github.com/opentofu/opentofu/releases/download/v1.10.6/tofu_1.10.6_linux_amd64.tar.gz","tfsec:1.28.10":"https://github.com/aquasecurity/tfsec/releases/download/v1.28.10/tfsec_1.28.10_linux_amd64.tar.gz","infracost:0.10.39":"https://github.com/infracost/infracost/releases/download/v0.10.39/infracost-linux-amd64.tar.gz"}' \
   --github-capability-pr-number 1
+WEBHOOK_BASE="$(tofu -chdir=infra/deploy output -raw webhook_url)"
 just create-webhook --repo williaumwu/openci-test-gitops \
-  --webhook-url <api_url>/webhook/openci-test-gitops \
+  --webhook-url "${WEBHOOK_BASE}/openci-test-gitops" \
   --secret-ssm <path> --github-token-ssm <path>
 ```
 

@@ -32,7 +32,6 @@ from src.domain.engine.manifest import (
     validate_manifest_binding,
     validate_manifest_schema,
 )
-from src.domain.run.api_authorization import ApiAuthorizationError, _load_policies
 from src.domain.run.folder_id import decode_folder_id, encode_folder_id
 from src.domain.run.outcome import normalize_map_outcome
 from src.platform.aws.run_registry.keys import (
@@ -563,24 +562,6 @@ def test_eventbridge_terminal_event_rejects_unsafe_execution_name(monkeypatch):
         object(),
     ) == {"finalized": True}
     finalized.assert_not_called()
-
-
-def test_policy_parser_rejects_noncanonical_types(monkeypatch):
-    monkeypatch.setenv(
-        "API_CALLER_POLICY_JSON",
-        json.dumps(
-            {
-                "arn:aws:iam::123456789012:role/reader": {
-                    "trigger_ids": ["repo"],
-                    "actions": ["plan"],
-                    "artifact_classes": ["manifest"],
-                    "binary_plan": "true",
-                }
-            }
-        ),
-    )
-    with pytest.raises(ApiAuthorizationError, match="boolean"):
-        _load_policies()
 
 
 def test_manifest_entry_schema_rejects_unknown_fields():

@@ -9,11 +9,11 @@ ExternalId.
 ## Architecture
 
 ```text
-GitHub PR comment / API run
+GitHub webhook and PR comments
         │
         ▼
 Hub account
-  API Gateway · Lambdas · Step Functions · settings table
+  API Gateway (webhook) · Lambdas · Step Functions · settings table
         │
         │ sts:AssumeRole + derived ExternalId
         ├──────────────────────────────┐
@@ -222,7 +222,7 @@ in another bucket even if the role has state write permissions there.
 ## How `tf report` spans accounts
 
 `validate-and-resolve` discovers every folder with `.openci_tf/config.yaml` when
-`tf report` runs (or when API callers use `folder_mode: all`). Folders may
+`tf report` runs. Folders may
 reference different aliases; each run-folder execution assumes the matching target
 role and uses that folder's backend state configuration. The outer state machine
 fans out per folder and posts the summary comment last.

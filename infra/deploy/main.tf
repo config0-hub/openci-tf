@@ -167,7 +167,6 @@ module "openci_tf" {
   run_folder_apply_state_machine_arn   = module.run_folder_apply.state_machine_arn
   run_folder_destroy_state_machine_arn = module.run_folder_destroy.state_machine_arn
   assume_role_arns                     = compact([module.hub_setup.executor_local_role_arn, module.hub_setup.executor_readonly_role_arn])
-  api_caller_policy_json               = var.api_caller_policy_json
   aws_console_start_url                = var.aws_console_start_url
   aws_console_role_name                = var.aws_console_role_name
 }

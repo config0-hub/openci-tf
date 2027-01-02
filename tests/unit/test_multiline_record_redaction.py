@@ -11,7 +11,7 @@ import pytest
 from src.core.terminal_evidence import redact_output_text
 from src.domain.engine.plan_details import redact_plan_text
 from src.domain.formatters.artifacts import _plan_block, checkpoint_plan, stored_checkpoint_row
-from src.services.api.handler import _plan_view
+from src.domain.engine.plan_details import parse_plan_details
 
 _PLANS = Path(__file__).parents[1] / "fixtures" / "plan_text"
 # {s} is the password and {p} is the port. Both change from the old to the new side of the plan.
@@ -140,13 +140,19 @@ def _json_record(layout, colon, order, note, secret, port):
 
 
 def _shown_plans(attribute):
-    """Return what the console, its list of changes, the pull request and the stored run show of a plan."""
+    """Return what the pull request and the stored run show of a plan."""
     before, after = (_PLANS / "terraform-mixed.txt").read_text().split("      ~ input  = <<-EOT\n", 1)
     plan = f"{before}{attribute}\n{after.split('        EOT\n', 1)[1]}"
-    view, stored = json.loads(_plan_view(plan, 1, "synthetic")["body"]), checkpoint_plan(plan)
-    assert view["changes"]
-    texts = (view["text"], _plan_block(plan, title="Plan", full_plan=""), str(stored), str(stored_checkpoint_row(stored)))
-    return texts, str(view["changes"])
+    stored = checkpoint_plan(plan)
+    changes = parse_plan_details(plan).changes or []
+    assert changes
+    texts = (
+        redact_plan_text(plan),
+        _plan_block(plan, title="Plan", full_plan=""),
+        str(stored),
+        str(stored_checkpoint_row(stored)),
+    )
+    return texts, json.dumps(changes)
 
 
 @pytest.mark.parametrize("kind", [int, str])

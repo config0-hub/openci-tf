@@ -521,8 +521,10 @@ def test_a_partly_failed_run_shows_every_folder(world: _World) -> None:
 
     _, body = world.only()
     assert body.startswith("## Apply of 3 folders: 1 failed, 1 not run, 1 succeeded\n")
-    positions = [body.index(f"- {icon} `{folder}`") for icon, folder in (("❌", "infra/b"), ("⏭️", "infra/c"), ("✅", "infra/a"))]
-    assert positions == sorted(positions)
+    for folder, marker in (("infra/b", "❌"), ("infra/c", "⏭️"), ("infra/a", "✅")):
+        assert f"| `{folder}` |" in body and marker in body.split(f"| `{folder}` |", 1)[1]
+    order = [body.index(f"| `{folder}` |") for folder in ("infra/b", "infra/c", "infra/a")]
+    assert order == sorted(order)
     # The failed folder is open. The finished one is folded.
     assert "<summary>✅ <code>infra/a</code></summary>" in body and "<code>infra/b</code></summary>" not in body
 
@@ -597,7 +599,7 @@ def test_the_largest_result_keeps_every_folder_and_its_marker(world: _World) -> 
     _, body = world.only()
     assert len(body) <= _MAX_COMMENT_CHARS and "Comment truncated" not in body
     assert body.startswith("## Apply of 50 folders: 1 failed, 49 succeeded\n")
-    assert all(f"`{folder}`: " in body for folder in folders)
+    assert all(f"| `{folder}` |" in body for folder in folders)
     assert "left out to fit this comment" in body
     assert body.count("<details>") == body.count("</details>") and body.count("```") % 2 == 0
     assert find_mutation_run_marker(body) == {"run_id": _RUN, "state": "result"}

@@ -34,7 +34,7 @@ _PLAN_TRUNCATION_NOTE = "> Plan output is cut to fit a GitHub comment."
 def _assert_plan_truncation_note_outside_fence(body: str) -> None:
     assert body.count(_PLAN_TRUNCATION_NOTE) == 1
     before_note, _, _after_note = body.partition(_PLAN_TRUNCATION_NOTE)
-    plan_start = before_note.index("<summary>Show the plan (")
+    plan_start = before_note.index("> <summary>Plan")
     plan_section = before_note[plan_start:]
     fence_start = plan_section.index("```diff")
     fence_end = plan_section.index("```", fence_start + len("```diff"))
@@ -312,8 +312,8 @@ def test_plan_summary_uses_unified_report_layout():
         {"infra/a": _artifacts()},
         action="plan",
     )
-    assert rendered.startswith("## Plan of 1 folder: 1 unchanged")
-    assert "- ✅ `infra/a`: no resource changes · Security: no findings · Cost: $0/mo" in rendered
+    assert "| Folder | Setup | Plan | Security | Cost |" in rendered
+    assert "| `infra/a` | ✅ | ✅ no changes |" in rendered
 
 
 def test_report_summary_keeps_valid_security_when_plan_is_unknown():
@@ -343,7 +343,6 @@ def test_report_summary_skipped_and_pending_are_honest_not_high_risk_alerts():
     assert rendered.startswith("## Report of 2 folders: 2 skipped")
     assert "- ⏭️ `infra/skipped`: not run" in rendered
     assert "- ⏭️ `infra/pending`: skipped, another run holds this folder" in rendered
-    assert "Skipped folders have no result and nothing is pending." in rendered
     assert "⏳" not in rendered
 
 
@@ -544,7 +543,7 @@ def test_readonly_plan_over_budget_truncates_once_with_neutral_note():
         == 1
     )
     _assert_plan_truncation_note_outside_fence(rendered)
-    assert "Security: no findings · Cost: $0/mo" in rendered
+    assert "> <summary>Security" in rendered
     assert "<summary>Run details and files</summary>" in rendered
     assert len(re.findall(r"<details\b", rendered)) == rendered.count("</details>")
     assert rendered.count("```") % 2 == 0

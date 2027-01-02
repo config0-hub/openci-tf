@@ -9,6 +9,8 @@ import json
 import math
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from itertools import islice
 from typing import Final
@@ -325,6 +327,9 @@ _SECRET_BLOCK_RE = re.compile(
 )
 _VALUE_HEREDOC_RE = re.compile(rf"(?:\"value\"|value)\s*[=:]\s*{_HEREDOC_OPENER}", re.IGNORECASE)
 _MAX_RECORD_LINES: Final = 8
+_MIN_REPEAT_LITERAL_LENGTH: Final = 8
+_MAX_REPEAT_LITERALS: Final = 64
+_repeat_literals: ContextVar[set[str] | None] = ContextVar("_repeat_literals", default=None)
 _HEREDOC_END_RE = re.compile(r"(\w{1,64})\s*(?:$|[),\]}]|->|#)")
 # A scan shows an ellipsis for the lines that it leaves out.
 _ELISION_RE = re.compile(r"[ \t.…⋮]*")
@@ -392,6 +397,7 @@ def redact_text(value: str) -> str:
         if quote and end[:1] == quote:
             end = end[1:]
         more_lines = f"\n{_REDACTED}" * raw_value.count("\n")
+        _note_repeat_literal(raw_value)
         return f"{match.group('prefix')}{quote}{_REDACTED}{quote}{end}{more_lines}"
 
     return redact_secret_shapes(_LABELED_SECRET_RE.sub(replace_labeled, text))
@@ -499,6 +505,8 @@ def _redact_quoted_assignments(text: str) -> str:
         # The comma at the end separates this string from the next one in some lists.
         comma = "," if text.endswith(",", match.start("value"), end) else ""
         hidden = _REDACTED if end > match.start("value") else ""
+        if hidden and names_a_secret(match["name"]):
+            _note_repeat_literal(match["value"][: end - match.start("value")])
         parts.append(f"{text[copied:match.start('value')]}{hidden}{comma}")
         copied = end
     return "".join([*parts, text[copied:]])
@@ -785,6 +793,7 @@ def _redact_connection_passwords(line: str) -> str:
         is_path = re.match(r"\\*[\"']?[/~$]", value)
         if not value or not in_list or (is_path and not is_database):
             return match[0]
+        _note_repeat_literal(match["value"])
         return f"{match['name']}{_REDACTED}"
 
     return _CONNECTION_PASSWORD_RE.sub(hide, line)
@@ -1126,6 +1135,7 @@ def _bare(literal: str) -> str:
 def _hide_literal(literal: str, mark: str = '"') -> str:
     if _bare(literal) in _HARMLESS_LITERALS:
         return literal
+    _note_repeat_literal(literal)
     quote = re.match(r"\\*[\"']", literal)
     mark = quote[0] if quote else mark
     return f"{mark}{_REDACTED}{mark}"
@@ -1460,9 +1470,65 @@ def _is_secret_flag(element: str) -> bool:
 
 
 def _hide_value(match: re.Match[str]) -> str:
+    if names_a_secret(match["name"]):
+        _note_repeat_literal(match["value"])
     quote = re.match(r"\\*[\"']", match["value"])
     mark = quote[0] if quote else ""
     return f"{match['name']}{match['separator']}{mark}{_REDACTED}{mark}"
+
+
+@contextmanager
+def _collecting_repeat_literals() -> Iterator[set[str]]:
+    found: set[str] = set()
+    token = _repeat_literals.set(found)
+    try:
+        yield found
+    finally:
+        _repeat_literals.reset(token)
+
+
+def _literal_for_repeat_redaction(raw: str) -> str | None:
+    """Return a named secret value that may appear again without its label elsewhere in the same output."""
+    if not raw.strip() or _bare(raw.strip()) == _REDACTED:
+        return None
+    quote = re.match(r"\\*[\"']", raw)
+    body = _bare(raw) if quote else raw.split("\n", 1)[0].strip()
+    if body in _HARMLESS_LITERALS or body == "~":
+        return None
+    if body.startswith(("Bearer ", "Basic ")):
+        body = body.split(None, 1)[-1].strip()
+    if len(body) < _MIN_REPEAT_LITERAL_LENGTH:
+        return None
+    if body.isdigit() and len(body) <= 5:
+        return None
+    return body
+
+
+def _note_repeat_literal(raw: str) -> None:
+    found = _repeat_literals.get()
+    if found is None or len(found) >= _MAX_REPEAT_LITERALS:
+        return
+    if literal := _literal_for_repeat_redaction(raw):
+        found.add(literal)
+
+
+def _redact_repeat_literals(text: str, literals: frozenset[str]) -> str:
+    """Hide literal values that named rules already exposed once in the same output."""
+    if not literals:
+        return text
+    ordered = sorted(literals, key=len, reverse=True)
+    for literal in ordered[:_MAX_REPEAT_LITERALS]:
+        if literal in text:
+            text = text.replace(literal, _REDACTED)
+    return text
+
+
+def sanitize_captured_output(value: str) -> str:
+    """Redact secrets in full captured output before error text is chosen or lines are cut."""
+    with _collecting_repeat_literals() as found:
+        text = _redact_cut_names(redact_named_secrets(redact_split_secrets(value)))
+        text = redact_text(_CUT_URI_PASSWORD_RE.sub(rf"\1{_REDACTED}", text))
+    return _redact_repeat_literals(text, frozenset(found))
 
 
 def redact_named_secrets(text: str) -> str:
@@ -1482,8 +1548,7 @@ def _redact_evidence(value: str) -> str:
 
 
 def _redact_failure(value: str) -> str:
-    text = _redact_cut_names(redact_named_secrets(redact_split_secrets(value)))
-    return redact_text(_CUT_URI_PASSWORD_RE.sub(rf"\1{_REDACTED}", text))
+    return sanitize_captured_output(value)
 
 
 def redact_output_text(value: str) -> str:
@@ -1491,9 +1556,11 @@ def redact_output_text(value: str) -> str:
 
     Each line is read alone, so a quote or a label without its end does not hide the lines after it.
     """
-    lines = redact_split_secrets(value).split("\n")
-    text = "\n".join(redact_text(_redact_cut_names(redact_named_secrets(line))) for line in lines)
-    return _CUT_URI_PASSWORD_RE.sub(rf"\1{_REDACTED}", text)
+    with _collecting_repeat_literals() as found:
+        lines = redact_split_secrets(value).split("\n")
+        text = "\n".join(redact_text(_redact_cut_names(redact_named_secrets(line))) for line in lines)
+        text = _CUT_URI_PASSWORD_RE.sub(rf"\1{_REDACTED}", text)
+    return _redact_repeat_literals(text, frozenset(found))
 
 
 def _json_string_bytes(value: str) -> int:

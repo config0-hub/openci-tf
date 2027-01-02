@@ -5,12 +5,6 @@ resource "aws_sqs_queue" "webhook_dlq" {
   tags = var.tags
 }
 
-resource "aws_cloudwatch_log_group" "step_function" {
-  name              = "/aws/vendedlogs/states/${var.project_name}"
-  retention_in_days = var.log_retention_days
-  tags              = var.tags
-}
-
 resource "aws_sns_topic" "alarms" {
   name = "${var.project_name}-alarms"
   tags = var.tags
@@ -43,8 +37,9 @@ resource "aws_cloudwatch_metric_alarm" "webhook_dlq" {
   alarm_actions       = [aws_sns_topic.alarms.arn]
 }
 
-resource "aws_cloudwatch_metric_alarm" "state_machine_failures" {
-  alarm_name          = "${var.project_name}-execution-failures"
+resource "aws_cloudwatch_metric_alarm" "read_outer_state_machine_failures" {
+  for_each            = aws_sfn_state_machine.read_outer
+  alarm_name          = "${var.project_name}-${local.read_outer_machine_suffix[each.key]}-execution-failures"
   namespace           = "AWS/States"
   metric_name         = "ExecutionsFailed"
   statistic           = "Sum"
@@ -52,15 +47,23 @@ resource "aws_cloudwatch_metric_alarm" "state_machine_failures" {
   evaluation_periods  = 1
   threshold           = 1
   comparison_operator = "GreaterThanOrEqualToThreshold"
-  dimensions          = { StateMachineArn = aws_sfn_state_machine.openci_tf.arn }
+  dimensions          = { StateMachineArn = each.value.arn }
   alarm_actions       = [aws_sns_topic.alarms.arn]
 }
 
 resource "aws_cloudwatch_dashboard" "openci_tf" {
   dashboard_name = var.project_name
-  dashboard_body = jsonencode({ widgets = [
-    { type = "metric", properties = { title = "Runs", view = "timeSeries", region = data.aws_region.current.name, metrics = [["AWS/States", "ExecutionsStarted", "StateMachineArn", aws_sfn_state_machine.openci_tf.arn]] } },
-    { type = "metric", properties = { title = "Failures", view = "timeSeries", region = data.aws_region.current.name, metrics = [["AWS/States", "ExecutionsFailed", "StateMachineArn", aws_sfn_state_machine.openci_tf.arn]] } },
-    { type = "metric", properties = { title = "Durations", view = "timeSeries", region = data.aws_region.current.name, metrics = [["AWS/States", "ExecutionTime", "StateMachineArn", aws_sfn_state_machine.openci_tf.arn]] } }
-  ] })
+  dashboard_body = jsonencode({
+    widgets = [
+      for action, machine in aws_sfn_state_machine.read_outer : {
+        type = "metric"
+        properties = {
+          title   = "Read lane ${action} runs"
+          view    = "timeSeries"
+          region  = data.aws_region.current.name
+          metrics = [["AWS/States", "ExecutionsStarted", "StateMachineArn", machine.arn]]
+        }
+      }
+    ]
+  })
 }

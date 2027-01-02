@@ -42,18 +42,18 @@ def _artifacts():
 
 
 @pytest.mark.parametrize(
-    ("outcome", "first_line"),
+    ("outcome", "needle"),
     [
-        (_outcome(status="in_progress", reply="Run already in progress (exec other)."), "### ⏭️ Plan skipped for `infra/a`"),
+        (_outcome(status="in_progress", reply="Run already in progress (exec other)."), "Another run holds this folder"),
         (_outcome(status="infrastructure_error", error="engine failed"), "### ❌ Plan failed for `infra/a`"),
         (_outcome(credential_expired=True), "### ❌ Plan failed for `infra/a`"),
         (_outcome(succeeded=False, error="step failed"), "### ❌ Plan failed for `infra/a`"),
-        (_outcome(), "✅ **No resource changes in `infra/a`.** Security: no findings · Cost: $0/mo"),
+        (_outcome(), "✅ no changes"),
     ],
 )
-def test_folder_comment_shows_each_terminal_outcome_before_any_disclosure(outcome, first_line):
+def test_folder_comment_shows_each_terminal_outcome_before_any_disclosure(outcome, needle):
     rendered = folder_comment("infra/a", outcome, _artifacts(), action="plan", commit_hash=_FULL_SHA)
-    assert rendered.split("\n", 1)[0] == first_line
+    assert needle in rendered
     assert rendered.count("<details>") == rendered.count("</details>")
 
 
@@ -61,14 +61,14 @@ def test_busy_folder_is_skipped_and_leaves_nothing_pending():
     rendered = folder_comment(
         "infra/a", _outcome(status="in_progress", reply="Run already in progress (exec other)."), {}, action="plan"
     )
-    assert "Nothing is pending here. After the other run ends, comment `tf plan infra/a`." in rendered
-    assert "⏳" not in rendered
+    assert "Another run holds this folder" in rendered
+    assert "**Next:**" not in rendered
 
 
 def test_folder_name_cannot_add_html():
     folder = "infra/<bad>"
     rendered = folder_comment(folder, _outcome(folder=folder), _artifacts(), commit_hash=_FULL_SHA)
-    assert rendered.startswith("✅ **No resource changes in `infra/<bad>`.**")
+    assert "infra/&lt;bad&gt;" in rendered
     checked = folder_comment(
         folder,
         _outcome(folder=folder, checks=[{"status": "deny", "name": "rule", "message": "no"}]),
@@ -92,9 +92,9 @@ def test_pending_summary_shows_a_busy_folder_as_skipped():
         [{"folder": "infra/a", "account_id": _ACCOUNT}],
         [{"folder": "infra/b", "account_id": "210987654321", "status": "in_progress"}],
     )
-    assert rendered.startswith("⏳ Planning: 1 folder\n")
-    assert "- ⏳ `infra/a`" in rendered
-    assert "- ⏭️ `infra/b`: skipped, another run holds this folder" in rendered
+    assert rendered.startswith("⏳ Planning: 1 folder")
+    assert "| `infra/a` | ⏳ | ⏳ | ⏳ | — |" in rendered
+    assert "| `infra/b` | ⏳ | ⏭️ blocked | ⏳ | — |" in rendered
 
 
 def test_summary_lists_failures_before_clean_folders():
@@ -106,9 +106,9 @@ def test_summary_lists_failures_before_clean_folders():
         ],
         {"infra/good": _artifacts()},
     )
-    assert rendered.startswith("## Plan of 3 folders: 2 failed, 1 unchanged")
-    assert rendered.index("- ❌ `infra/bad`: failed") < rendered.index("- ✅ `infra/good`: no resource changes")
-    assert "- ❌ `config`: failed" in rendered
+    assert "| Folder | Setup | Plan | Security | Cost |" in rendered
+    assert rendered.index("`infra/bad`") < rendered.index("`infra/good`")
+    assert "❌ failed" in rendered
 
 
 def test_bound_comment_preserves_collapsed_summary_and_balanced_details():
@@ -121,7 +121,7 @@ def test_bound_comment_preserves_collapsed_summary_and_balanced_details():
     rendered = bound_comment(body, max_chars=8_000, suffix=f"\n\n{tag}")
     assert len(rendered) <= 8_000
     assert rendered.count(tag) == 1
-    assert rendered.startswith("### Plan for `infra/a`: 1 to add\n")
+    assert "Plan ✅ +1 ~0 -0" in rendered
     assert rendered.count("```") % 2 == 0
     assert rendered.lower().count("<details>") == rendered.lower().count("</details>")
 

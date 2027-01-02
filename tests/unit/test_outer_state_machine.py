@@ -10,27 +10,39 @@ from src.core.models import FolderConfig
 from src.domain.cmd_builder.cmd_resolver import resolve_commands
 from src.services.render import handler as render_handler
 from tests.helpers.asl_reachability import (
+    _extract_balanced_block,
     render_mutation_outer_definition,
     render_read_outer_definition,
 )
 
-SOURCE = Path("infra/deploy/modules/openci_tf/step_function.tf").read_text()
+SOURCE = Path("infra/deploy/modules/openci_tf/step_function_outer_locals.tf").read_text()
+READ_OUTER_TF = Path("infra/deploy/modules/openci_tf/step_function.tf").read_text()
+DELIVERY_TF = Path("infra/deploy/modules/openci_tf/step_function_github_pr_delivery.tf").read_text()
 RUN_FOLDER_SOURCE = Path("infra/deploy/modules/run_folder/step_function.tf").read_text()
 EXECUTION_EVENTS_SOURCE = Path("infra/deploy/modules/openci_tf/execution_events.tf").read_text()
 
 
 def _state_block(source: str, name: str) -> str:
-    return source.split(f"      {name} = {{", 1)[1].split("\n      }", 1)[0]
+    for prefix, suffix in (("      ", "\n      }"), ("    ", "\n    }"), ("  ", "\n  }")):
+        marker = f"{prefix}{name} = {{"
+        if marker in source:
+            return source.split(marker, 1)[1].split(suffix, 1)[0]
+    raise KeyError(name)
 
 
 def test_outer_definition_has_safe_and_intent_lanes():
     for verb in ("plan", "plan_destroy", "drift", "report"):
-        assert f'StringEquals = "{verb}", Next = "ValidateAndResolve"' in SOURCE
+        assert verb in SOURCE
+    assert 'resource "aws_sfn_state_machine" "read_outer"' in READ_OUTER_TF
+    assert 'resource "aws_sfn_state_machine" "intent_request"' in READ_OUTER_TF
     assert "PreparePipelineIntent" not in SOURCE
     assert "pipeline_mutation_plan_first" not in SOURCE
     assert "CreateApplyIntent" not in SOURCE
     assert "CreateDestroyIntent" not in SOURCE
     assert "IntentFailed" in SOURCE
+    assert "defer_github_publication = true" in SOURCE
+    assert "StartGithubDelivery" in SOURCE
+    assert "publish_pending_github_pr = true" in DELIVERY_TF
     assert "MaxConcurrency = var.run_folder_max_concurrency" in SOURCE
     MUTATION_OUTER = Path("infra/deploy/modules/openci_tf/step_function_mutation_outer.tf").read_text()
     assert "MaxConcurrency = 1" in MUTATION_OUTER
@@ -59,12 +71,9 @@ def test_run_folders_item_selector_forwards_map_item_step_index():
 
 
 def test_deployed_state_machines_route_safe_and_intent_verbs():
-    outer_routes = re.findall(r'StringEquals = "(\w+)", Next = "(\w+)"', _state_block(SOURCE, "RouteAction"))
-    assert {verb for verb, next_state in outer_routes if next_state == "ValidateAndResolve"} == {
-        "plan", "plan_destroy", "drift", "report",
-    }
-    assert ("validate", "ValidateAndResolve") not in outer_routes
-    assert _state_block(SOURCE, "RouteAction").count('Next = "CreateIntent"') == 2
+    assert 'StartAt = "ValidateAndResolve"' in READ_OUTER_TF
+    assert 'StartAt = "CreateIntent"' in READ_OUTER_TF
+    assert "RouteAction" not in READ_OUTER_TF
     mutation_source = Path("infra/deploy/modules/openci_tf/step_function_mutation_outer.tf").read_text()
     assert "ConfirmDestroyIntent" in mutation_source
     assert "ConfirmApplyIntent" in mutation_source
@@ -76,15 +85,14 @@ def test_no_op_uses_the_normal_empty_map_and_final_render_path():
     assert "FailRenderNoOp" not in SOURCE
     assert 'Next = "RenderPlaceholder"' in _state_block(SOURCE, "ValidateAndResolve")
     assert 'ItemsPath      = "$.map_items"' in _state_block(SOURCE, "RunFolders")
-    assert '"no_op_reason.$"        = "$.no_op_reason"' in _state_block(
-        SOURCE, "RenderPR"
-    )
+    assert '"no_op_reason.$"' in SOURCE and 'outer_render_pr_parameters' in SOURCE
 
 
 def test_uncatchable_outer_failures_have_registry_finalization_backstop():
     for terminal_status in ("FAILED", "TIMED_OUT", "ABORTED"):
         assert f'"{terminal_status}"' in EXECUTION_EVENTS_SOURCE
-    assert "aws_sfn_state_machine.openci_tf.arn" in EXECUTION_EVENTS_SOURCE
+    assert "aws_sfn_state_machine.read_outer" in EXECUTION_EVENTS_SOURCE
+    assert "aws_sfn_state_machine.intent_request" in EXECUTION_EVENTS_SOURCE
     assert 'aws_lambda_function.functions["finalize-run"].arn' in EXECUTION_EVENTS_SOURCE
     assert 'principal     = "events.amazonaws.com"' in EXECUTION_EVENTS_SOURCE
 
@@ -96,6 +104,7 @@ def test_render_pr_failure_finalizes_then_fails_instead_of_done():
     route_after_render = _state_block(SOURCE, "RouteAfterRender")
     assert 'Next = "FinalizeRun"' in route_after_render
     assert 'render_flags.execution_failed' in route_after_render
+    assert 'Next = "StartGithubDelivery"' in route_after_render
     assert 'Default = "Done"' in route_after_render
     finalize_after_render = _state_block(SOURCE, "FinalizeAfterRenderFailure")
     assert 'local.lambda_arns["finalize-run"]' in finalize_after_render
@@ -117,13 +126,10 @@ def test_render_pr_failure_finalizes_then_fails_instead_of_done():
 
 
 def test_pipeline_failure_catch_chains_end_in_fail():
-    for state in (
-        "CreateIntent",
-        "ValidateAndResolve",
-        "RunFolders",
-    ):
+    for state in ("ValidateAndResolve", "RunFolders"):
         block = _state_block(SOURCE, state)
         assert "RenderPipelineFailure" in block or "Fail" in block
+    assert 'Next       = "RenderPipelineFailure"' in _state_block(SOURCE, "FailCreateIntent")
     assert "PipelineFailed" in SOURCE
 
 
@@ -143,6 +149,7 @@ def test_validate_and_resolve_config_errors_are_normalized_for_pr_feedback():
     route_after_render = _state_block(SOURCE, "RouteAfterRender")
     assert 'Next = "FinalizeRun"' in route_after_render
     assert 'render_flags.execution_failed' in route_after_render
+    assert 'Next = "StartGithubDelivery"' in route_after_render
     assert 'Default = "Done"' in route_after_render
     finalize_run = _state_block(SOURCE, "FinalizeRun")
     assert 'Next       = "PipelineFailed"' in finalize_run
@@ -283,8 +290,9 @@ def test_render_consumer_normalizes_child_execution_envelopes(child_execution, e
 
 
 def _render_pr_state_input_keys() -> set[str]:
-    render_pr = _state_block(SOURCE, "RenderPR")
-    parameters = render_pr.split("Parameters = {", 1)[1].split("\n        }", 1)[0]
+    marker = "outer_render_pr_parameters = {"
+    start = SOURCE.index(marker) + len(marker) - 1
+    parameters = _extract_balanced_block(SOURCE, start)
     return {
         match.group(1)
         for match in re.finditer(r'"([A-Za-z0-9_]+)\.\$"\s*=\s*"\$\.([A-Za-z0-9_]+)"', parameters)

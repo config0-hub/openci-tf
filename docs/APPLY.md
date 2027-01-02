@@ -2,7 +2,7 @@
 
 openci-tf supports token-based two-step `tf apply` and `tf destroy` when the target account has `enable_apply` set, folders declare `apply.allow: true` or `destroy.allow: true`, and other gates pass.
 
-## Per-folder mutation config
+## Per-folder apply and destroy config
 
 Per-folder `apply` and `destroy` blocks use independent `allow` gates (default false) and optional `grace_seconds` (apply default 15, destroy default 60, max 3600). Boolean shorthand (`apply: true`) is not supported; use a mapping with `allow: true`.
 
@@ -26,7 +26,12 @@ CodeBuild runs `tofu show` against the exact pinned plan artifact downloaded fro
 
 ## Submission acknowledgement and the comment of a run
 
-Engine acceptance is authoritative. The inner folder service writes create-only run-registry acceptance fields containing the trigger/execution identity before attempting the CodeBuild progress comment. Later notification updates are conditionally bound to that accepted identity and cannot change its `status`. The returned envelope keeps `submission_status: accepted`; a GitHub/API failure is recorded separately as `notification_status: failed`, `notification_failed: true`, and a compact redacted `notification_error`. Notification failure never turns accepted mutation work into a preparation failure.
+Engine acceptance is authoritative. The inner folder service writes create-only run-registry acceptance fields containing the trigger/execution identity before attempting the CodeBuild progress comment. Later notification updates are conditionally bound to that accepted identity and cannot change its `status`. The returned envelope keeps `submission_status: accepted`; a GitHub failure is recorded separately as `notification_status: failed`, `notification_failed: true`, and a compact redacted `notification_error`. Notification failure never turns accepted apply or destroy work into a preparation failure.
+
+Read-only plan and drift comments on the same pull request use the five-column summary table
+and collapsed setup, plan, security, and cost sections described in
+[Result comments](GITHUB_WEBHOOK.md#result-comments). Apply and destroy keep their own
+confirmation and terminal layout.
 
 Each apply or destroy run has one pull request comment. The confirmation prompt becomes the
 progress of the run and then its result:
@@ -72,10 +77,13 @@ instead:
   the account that posts the comments of openci-tf. The comment can be gone, or stay at
   `state:progress` because GitHub refused an edit. So look at all comments with the same `run:<run-id>`.
   Use the one with `state:result`, or the newest one if none has it.
-- **Success or failure:** read `status` from the [apply and destroy history](API.md#apply-and-destroy-history),
-  with the run id of the hidden line. That is the run with `phase: confirmation`. The run that only asked
-  for the confirmation has its own id, and its `succeeded` does not mean that anything was applied. The
-  caller needs the `mutation_history` read class.
+- **Success or failure:** read the terminal comment again when the hidden last line shows
+  `state:result`. The title names the outcome (`Apply succeeded`, `Apply failed`, `Destroy succeeded`,
+  or `Destroy failed`, and similar). The folder table under **Apply** or **Destroy** shows per-folder
+  status using the labels in the [results table](#terminal-mutation-comment-structure) below (`succeeded ✅`,
+  `failed ❌`, `result unknown ❔`, `not run ⏭️`). Use the `run:<run-id>` from the hidden line of the
+  prompt or result comment, not the audit row for `tf apply confirm` alone. That audit row belongs to
+  the confirmation command; it does not prove that anything was applied or destroyed.
 
 ## Commands
 
@@ -122,16 +130,21 @@ Set `enable_apply` when registering an account (`just register-account ... --ena
 
 ## Review the intent before confirming
 
+The intent comment opens with a three-column summary table: folder, AWS account
+ID, and change counts (deletions and replacements apart when the plan text proves
+both). Then it shows the confirmation command and its UTC deadline to the second.
+
 Check the full pinned commit, source execution, folder, AWS account ID and
-state target in the intent comment. They are under **Pinned plans and state**. The state target is the S3 location
-selected by folder config or the deployment default. Check the repository's
-backend against it. A pipeline prompt covers just the current checkpoint.
+state target under **Pinned plans and state**, and under **Resource changes and pins**
+when that block is present. The state target is the S3 location selected by folder
+config or the deployment default. Check the repository's backend against it. A
+pipeline prompt covers just the current checkpoint.
 
 A state target longer than 200 characters shows its first 200 characters and a
 short hash, such as `[truncated sha256:0a1b2c3d4e5f]`. Compare the visible part with
 the bucket and key of the folder's backend at the pinned commit. Then read the rest
 in the source: `state_bucket` and `state_key` in the folder's `.openci_tf/config.yaml`,
-or the [default location](ACCOUNTS.md#shared-state-overrides-state_bucket--state_key)
+or the [default location](ACCOUNTS.md#shared-state-overrides-state_bucket-state_key)
 if they are not set. The bucket and the full key must match the backend. Do not confirm
 from the visible part alone, because two long keys can start the same. The hash tells
 long targets apart. It is taken after the prompt cleans the text for Markdown, for example
@@ -140,21 +153,21 @@ repeated spaces, backticks and `|`, so a hash of the path as you wrote it can di
 The prompt gives the time when the confirmation ends, to the second and in UTC. It is the same moment as
 `expires_at` in the JSON block.
 
-The prompt names up to 10 deleted and 10 replaced resources of each folder when the plan text
-names every one of them. A longer list says how many more there are. If the plan text is
-incomplete, the prompt says so and names none.
+Up to 10 deleted and 10 replaced resources of each folder appear under
+**Resource changes and pins** when the plan text names every one of them. A longer
+list says how many more there are. If the plan text is incomplete, the table still
+shows totals and a warning, and names none.
 
 A prompt for many folders can pass the GitHub comment limit. It is then shortened in
-steps, and a notice above the folder list says what is missing:
+steps, and a notice above the table says what is missing:
 
-1. The names of the resources are left out.
-2. The pinned plan and the state target move next to each folder.
-3. The titles of earlier pull requests are left out. Open their links to read them.
-4. The advice about deletions, replacements and unknown counts is given once, in the notice.
+1. The names of the resources are left out of the collapsed sections.
+2. Per-folder apply times for earlier pull requests are left out of **Earlier pull request on shared state**.
+3. Folder warnings in the collapsed sections shorten to "check its plan", with one notice.
 
-Every folder keeps its source execution, account, state target, change counts and
-warning. The links to earlier pull requests, the confirm command and the JSON block
-always stay.
+Every row of the summary table, the confirm command and the JSON block always stay.
+Links to earlier pull requests stay in **Earlier pull request on shared state** on the
+intent prompt as one factual linked line per pull request.
 
 **An ordinary apply can delete or replace resources even when `destroy.allow`
 is false.** The prompt shows counts from the pinned execution's checksum-verified
@@ -179,12 +192,14 @@ made from a branch without those changes, so it can remove or revert what 12
 applied. OpenCI TF warns about it in three places:
 
 - the plan, report, drift, or destroy preview comment, and the pipeline preview;
-- the apply or destroy prompt, checked again when the prompt is created;
-- the folder on the console run page, as checked when that run finished.
+- the apply or destroy intent prompt, checked again when the prompt is created (under
+  **Earlier pull request on shared state**);
+- the folder row in run history when that run finished.
 
-The warning links the earlier pull request and gives the apply date. It adds the
-title and author if GitHub returned them. A
-[shortened prompt](#review-the-intent-before-confirming) can leave the titles out.
+Plan and preview comments keep the full warning text. The intent prompt uses one
+linked line per earlier pull request with merge status, and puts per-folder apply
+times under **Earlier pull request on shared state**. Preview warnings add the
+title and author if GitHub returned them.
 The author opened the pull request and is not necessarily the person who applied.
 The warning blocks nothing and changes no plan, lock, or approval.
 Its destroy count covers only the folders it lists, so it can be lower than the
@@ -216,7 +231,6 @@ Limits:
   destroy that can still remove those resources.
 - Merged means that GitHub reports the pull request as merged, into any base
   branch. Its changes may not be on the default branch.
-- Runs started through the API without a pull request get no warning.
 - A registry read or write failure is logged and can hide a warning. It never
   fails the run.
 
@@ -385,7 +399,8 @@ while the current checkpoint is waiting for confirmation.
    (see [docs/GITHUB_WEBHOOK.md](GITHUB_WEBHOOK.md)). The request comment is
    not deleted yet.
 2. Intent creation posts the intent comment with `tf <action> confirm <token>`.
-   It opens with the folders, accounts, counts, and the names of deleted and replaced resources.
+   It opens with the summary table of folders, accounts and change counts, then the
+   confirmation command. Deleted and replaced resource names stay in a collapsed section.
    The comment also carries a fenced JSON block with `intent_id`,
    `confirm_token`, `expires_at`, `pipeline`, and `step` so automation can read
    the token as a field (see the machine-readable intent block in
@@ -426,4 +441,4 @@ Apply/destroy runs write `apply.out` / `destroy.out` and `manifest.json` under t
 
 ## Execution ID
 
-User-facing comments and API aliases use **Execution ID** for the outer run identifier in S3 paths and PR comments.
+User-facing comments use **Execution ID** (the outer run id) in S3 paths and PR comments.

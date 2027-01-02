@@ -305,11 +305,26 @@ def _maximum_map_failure_outcome(folder: str) -> dict:
     }
 
 
-def test_rendered_asl_placeholder_discards_lambda_result():
-    source = Path("infra/deploy/modules/openci_tf/step_function.tf").read_text(
+def _read_outer_workflow_state_block(state_name: str) -> str:
+    source = Path("infra/deploy/modules/openci_tf/step_function_outer_locals.tf").read_text(
         encoding="utf-8"
     )
-    block = source.split("RenderPlaceholder = {", 1)[1].split("\n      }", 1)[0]
+    needle = f"    {state_name} = {{"
+    start = source.index(needle) + len(needle)
+    depth = 1
+    pos = start
+    while depth and pos < len(source):
+        char = source[pos]
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+        pos += 1
+    return source[start : pos - 1]
+
+
+def test_rendered_asl_placeholder_discards_lambda_result():
+    block = _read_outer_workflow_state_block("RenderPlaceholder")
     assert "ResultPath = null" in block
 
 
@@ -548,10 +563,10 @@ def test_legacy_six_folder_forty_five_kib_attack_rejected_before_locks(monkeypat
 
 
 def test_rendered_outer_map_item_selector_merges_shared_fields():
-    source = Path("infra/deploy/modules/openci_tf/step_function.tf").read_text(
+    source = Path("infra/deploy/modules/openci_tf/step_function_outer_locals.tf").read_text(
         encoding="utf-8"
     )
-    block = source.split("RunFolders = {", 1)[1].split("\n      }", 1)[0]
+    block = _read_outer_workflow_state_block("RunFolders")
     assert "ItemSelector" in block
     for field in (
         "upstream_urls",
@@ -566,9 +581,9 @@ def test_rendered_outer_map_item_selector_merges_shared_fields():
     assert '"account_binding.$"            = "$$.Map.Item.Value.b"' in block
     assert '"execution_id.$"               = "$$.Map.Item.Value.e"' in block
     assert '"pipeline_plan_focus.$"        = "$$.Map.Item.Value.pipeline_plan_focus"' in block
-    render_pr = source.split("RenderPR = {", 1)[1].split("\n      }", 1)[0]
-    assert '"pipeline_plan_focus.$" = "$.pipeline_plan_focus"' in render_pr
-    placeholder = source.split("RenderPlaceholder = {", 1)[1].split("\n      }", 1)[0]
+    render_pr_params = source.split("outer_render_pr_parameters = {", 1)[1].split("\n  }", 1)[0]
+    assert '"pipeline_plan_focus.$"  = "$.pipeline_plan_focus"' in render_pr_params
+    placeholder = _read_outer_workflow_state_block("RenderPlaceholder")
     assert '"pipeline_plan_focus.$" = "$.pipeline_plan_focus"' in placeholder
 
 

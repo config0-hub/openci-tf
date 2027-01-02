@@ -80,9 +80,7 @@ def test_mutation_state_machine_logging_omits_execution_data_but_read_lane_keeps
         block = _logging_configuration_block(mutation_source, resource)
         assert 'level                  = "ERROR"' in block
         assert "include_execution_data = false" in block
-    read_block = _logging_configuration_block(
-        _READ_TF.read_text(encoding="utf-8"), "openci_tf"
-    )
+    read_block = _READ_TF.read_text(encoding="utf-8").split("logging_configuration {", 1)[1].split("\n  }", 1)[0]
     assert "include_execution_data = true" in read_block
 
 

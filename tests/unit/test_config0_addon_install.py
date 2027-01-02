@@ -65,38 +65,6 @@ def test_register_repo_help_documents_registration_flags():
         assert flag in help_text
 
 
-def test_api_caller_policy_entry_grants_exactly_plan_drift_report(monkeypatch):
-    module = _load_module(_CONFIG0_ADDON, "config0_addon_under_test")
-    role_arn = "arn:aws:iam::111122223333:role/config0-executor-remote"
-    policy = module.build_api_caller_policy([role_arn], "sample-trigger")
-    assert set(policy) == {role_arn}
-    entry = policy[role_arn]
-    assert entry["actions"] == ["plan", "drift", "report"]
-    assert entry["trigger_ids"] == ["sample-trigger"]
-    assert entry["binary_plan"] is False
-
-    # The entry must round-trip through the runtime authorizer.
-    from src.domain.run.api_authorization import ApiAuthorizationError, authorize_create_run
-
-    monkeypatch.setenv("API_CALLER_POLICY_JSON", json.dumps(policy))
-    event = {"requestContext": {"authorizer": {"iam": {"userArn": role_arn}}}}
-    for action in ("plan", "drift", "report"):
-        resolved = authorize_create_run(event, trigger_id="sample-trigger", action=action)
-        assert action in resolved.actions
-    with pytest.raises(ApiAuthorizationError):
-        authorize_create_run(event, trigger_id="sample-trigger", action="apply")
-
-
-def test_api_caller_policy_entry_rejects_non_role_arn():
-    module = _load_module(_CONFIG0_ADDON, "config0_addon_arn_check")
-    with pytest.raises(module.InstallError):
-        module.build_api_caller_policy(["not-an-arn"], "trigger")
-    with pytest.raises(module.InstallError):
-        module.build_api_caller_policy(
-            ["arn:aws:iam::111122223333:role/config0-executor-remote"], ""
-        )
-
-
 def test_config0_addon_never_touches_a_dynamodb_lock_table():
     text = _CONFIG0_ADDON.read_text(encoding="utf-8")
     assert 'client("dynamodb"' not in text

@@ -34,7 +34,27 @@ def collect_task_parameters(state: dict[str, Any], *, mutation: bool) -> dict[st
     build_id = result.get("codebuild_build_id")
     if isinstance(build_id, str) and build_id:
         params["codebuild_build_id"] = build_id
+    step_failure = result.get("step_failure")
+    if isinstance(step_failure, dict):
+        params["step_failure"] = step_failure
     return params
+
+
+def resolve_task_parameters(parameters: dict[str, object], state: dict[str, object]) -> dict[str, object]:
+    """Resolve Step Functions Task Parameters; missing JSONPath raises KeyError."""
+    resolved: dict[str, object] = {}
+    for key, value in parameters.items():
+        if key.endswith(".$") and isinstance(value, str) and value.startswith("$."):
+            plain = key[:-2]
+            cur: object = state
+            for part in value[2:].split("."):
+                if not isinstance(cur, dict) or part not in cur:
+                    raise KeyError(f"JSONPath {value} not found")
+                cur = cur[part]
+            resolved[plain] = cur
+        else:
+            resolved[key] = value
+    return resolved
 
 
 def route_after_placeholder_failure(action: str) -> str:

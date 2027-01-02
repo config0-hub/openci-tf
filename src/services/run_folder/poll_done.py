@@ -27,6 +27,7 @@ from src.domain.engine.result import (
     has_credential_expiry_signature,
     parse_result,
 )
+from src.domain.engine.step_terminal import structured_step_failure
 from src.platform.aws import engine
 from src.platform.aws.s3 import ObjectTooLargeError, get_bounded_json_with_meta
 
@@ -234,6 +235,10 @@ def handler(event: dict[str, Any], _context: object) -> dict[str, Any]:
     }
     if codebuild_build_id is not None:
         payload["codebuild_build_id"] = codebuild_build_id
+    if not result.succeeded and result.steps:
+        step_failure = structured_step_failure(result.steps[-1])
+        if step_failure is not None:
+            payload["step_failure"] = step_failure
     bounded = bound_poll_done_payload(payload)
     bounded["probe_status"] = "complete" if result.succeeded else "terminal"
     logger.info("poll_done handler completed", extra={"exec_id": probe.exec_id, "status_code": bounded["probe_status"]})

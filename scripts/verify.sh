@@ -379,7 +379,13 @@ check "engine state machine ${PROJECT}-codebuild" "$WANT" sfn_exists "${PROJECT}
 # Deploy (hub)
 check "settings table ${PROJECT}-settings" "$WANT" table_exists "${PROJECT}-settings"
 for machine in \
-  "${PROJECT}" \
+  "${PROJECT}-plan" \
+  "${PROJECT}-plan-destroy" \
+  "${PROJECT}-drift" \
+  "${PROJECT}-report" \
+  "${PROJECT}-apply-request" \
+  "${PROJECT}-destroy-request" \
+  "${PROJECT}-github-pr" \
   "${PROJECT}-apply" \
   "${PROJECT}-destroy" \
   "${PROJECT}-run-folder" \
@@ -452,8 +458,9 @@ check "ECR repository ${PROJECT}" "$WANT" aws ecr describe-repositories --reposi
 check "SSM install parameters" "$WANT" ssm_params_exist
 
 if [ "$MODE" = "clean" ]; then
-  check "lambda ${PROJECT}-console" 0 lambda_exists "${PROJECT}-console"
-  check_role "role ${PROJECT}-console" 0 "${PROJECT}-console"
+  # Legacy optional web console from releases before b540666; not part of a new install.
+  check "legacy optional lambda ${PROJECT}-console" 0 lambda_exists "${PROJECT}-console"
+  check_role "legacy optional role ${PROJECT}-console" 0 "${PROJECT}-console"
   for prefix in \
     /openci-tf/clone-token \
     /openci-tf/env \

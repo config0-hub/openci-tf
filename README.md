@@ -13,8 +13,9 @@ destroy require the separate gated flow documented in
 [`docs/APPLY.md`](docs/APPLY.md). The command set and comment lifecycle are in
 [`docs/GITHUB_WEBHOOK.md`](docs/GITHUB_WEBHOOK.md).
 
-Start with [`docs/INSTALL.md`](docs/INSTALL.md) for deployment and
-[`docs/API.md`](docs/API.md) for programmatic run access (IAM-authenticated HTTP).
+Start with [`docs/INSTALL.md`](docs/INSTALL.md) for deployment and operator
+commands. Runs are started from GitHub pull request comments and webhooks; see
+[`docs/GITHUB_WEBHOOK.md`](docs/GITHUB_WEBHOOK.md).
 
 ## Saved plan checks
 

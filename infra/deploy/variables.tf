@@ -118,18 +118,6 @@ variable "plan_retention_days" {
 }
 
 
-variable "api_caller_policy_json" {
-  description = "Map of IAM role ARN patterns to allowed API operations for core routes"
-  type = map(object({
-    trigger_ids      = list(string)
-    actions          = list(string)
-    artifact_classes = list(string)
-    binary_plan      = bool
-    read_classes     = optional(list(string), [])
-  }))
-  default = {}
-}
-
 variable "enable_apply" {
   description = "Legacy IAM migration only: when true, attach PowerUserAccess to executor-local; runtime intent gating uses DynamoDB enable_apply"
   type        = bool

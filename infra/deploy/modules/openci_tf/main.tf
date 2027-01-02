@@ -30,9 +30,11 @@ locals {
   # Lambda env vars/IAM need the Step Function ARN, and the Step Function definition/IAM
   # needs Lambda ARNs. By constructing both from predictable naming, neither terraform
   # resource depends on the other's attributes.
-  step_function_arn         = "arn:aws:states:${local.region}:${local.account_id}:stateMachine:${var.project_name}"
   apply_step_function_arn   = "arn:aws:states:${local.region}:${local.account_id}:stateMachine:${var.project_name}-apply"
   destroy_step_function_arn = "arn:aws:states:${local.region}:${local.account_id}:stateMachine:${var.project_name}-destroy"
+
+  # Legacy alias: first read-lane machine for callers that still read STEP_FUNCTION_ARN.
+  step_function_arn = local.read_outer_step_function_arns["plan"]
 
   lambda_arns = {
     for name, _ in local.lambdas :

@@ -41,7 +41,9 @@ from tests.unit.test_acceptance_v10_outer_aggregate import (
     _valid_step,
 )
 
-_SOURCE = Path("infra/deploy/modules/openci_tf/step_function.tf").read_text(encoding="utf-8")
+_SOURCE = Path("infra/deploy/modules/openci_tf/step_function_outer_locals.tf").read_text(
+    encoding="utf-8"
+)
 
 
 def _max_folder(index: int) -> str:

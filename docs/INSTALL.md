@@ -60,18 +60,8 @@ Optional key: `run_folder_max_concurrency` (defaults to `40`; caps read-lane fol
 Intent gating uses the per-account `enable_apply` flag on each DynamoDB account registration;
 provision the optional `openci-tf-executor-poweruser` role separately when mutations are desired.
 See [APPLY.md](APPLY.md).
-Optional key: `api_caller_policy_json` (JSON map of IAM role ARNs to explicit caller
-policies; required when API routes should be usable — each entry must include
-`trigger_ids`, `actions`, `artifact_classes`, and `binary_plan`). The optional
-`read_classes` list defaults to no admin access; set it to `["admin"]` for the
-four read-only admin reference routes (`/repos`, `/accounts`, `/locks`, and
-`/gates`). Grant callers `execute-api:Invoke` only on the core API stage routes
-they need, as documented in [API.md](API.md).
 Target-role ExternalIds are implementation-owned and derived automatically from
 hub and target account IDs; do not store or supply them as operator config.
-
-Core API routes (AWS IAM) are documented in [API.md](API.md), including the
-90-day run-registry TTL behavior.
 
 Each component recipe follows the same pattern: read SSM → write
 `terraform.tfvars` into the root (gitignored) → `terraform init/apply` → upload
@@ -217,7 +207,6 @@ just config set gitops_repo <owner/repo>
 just config set trigger_id <trigger-id>
 just config set account_alias <hub-account-alias>
 just config set upstream_urls_json '{...}'          # pinned scan-tool download URLs
-just config set api_caller_role_arn <role-arn>      # optional: tenant executor role for POST /runs
 just install --mode config0-addon
 ```
 
@@ -232,9 +221,7 @@ The journey composes four phases:
    If ECR reports a different digest for that tag, the install stops before deploy.
 3. **deploy** (`install/config0_addon.py --stage deploy`) — applies
    `infra/foundation`, waits for the copied image tag to exist in ECR, then
-   applies `infra/deploy` fully. When `api_caller_role_arn` is set, the stage
-   writes an `api_caller_policy_json` entry for that role with actions
-   `plan|drift|report` only.
+   applies `infra/deploy` fully.
 4. **registration** (`install/register_repo.py`) - initializes a repository
    that has no commit yet with `.openci_tf/.gitkeep` (a repository whose
    default branch already has a head, including one from an earlier
@@ -264,8 +251,9 @@ a standalone backend.
 
 After apply, the deploy root exports the values an embedding platform records:
 `project_name`, `ecr_repository_url`, `settings_table_name`,
-`run_registry_table_name`, `api_url`, and `webhook_url`
-(`tofu -chdir=infra/deploy output`).
+`run_registry_table_name`, and `webhook_url`
+(`tofu -chdir=infra/deploy output`). The GitHub webhook is registered against
+`webhook_url`; there is no separate operator HTTP API for starting runs.
 
 ## Updating an existing install
 
@@ -310,8 +298,7 @@ them down before you expect a clean verification run:
 1. Check out the last release that still included the console recipes (for
    example tag `v1.19` on the release that matches your installed
    `IMAGE_VERSION`).
-2. With hub credentials and while install SSM still has `console_token` (and
-   any console caller entry you added to `api_caller_policy_json`), run
+2. With hub credentials and while install SSM still has `console_token`, run
    `just console-destroy` from that checkout.
 3. Update to this revision and run `just deploy` and `just verify` as usual.
    `just verify-clean` on this revision still requires the console Lambda and
@@ -319,6 +306,25 @@ them down before you expect a clean verification run:
 
 This step does not run automatically during `just install` or `just deploy` on
 the new revision.
+
+### Retiring the standalone core API
+
+Older releases exposed IAM-authenticated HTTP routes for `POST /runs`, run
+lookup, and related admin reads. This revision is GitHub-only for starting and
+viewing runs: use pull request comments, automatic plans, and the audit comment
+thread. The `just api-create-run`, `just api-get-run`, and `just api-list-runs`
+recipes are removed from this checkout.
+
+Before you upgrade, stop any automation that called those routes or depended on
+the removed `api` Lambda and API Gateway stage routes. Deploy this revision with
+`just deploy` so hub IAM and Lambdas match the headless layout. `just verify`
+checks the webhook, engine, and run lanes operators still need.
+`just verify-clean` still treats leftover `api` log groups and the optional
+console function as legacy footprint when they appear in the account; operator
+cleanup removes listed log groups after teardown.
+
+There is no automatic migration from API-driven workflows to PR comments beyond
+what GitHub already supported in parallel.
 
 ## Enable apply and destroy
 
@@ -394,10 +400,11 @@ openci-tf/<repo_name>/<run_id>/<folder_path>/
   manifest.json           # names, checksums, sizes, action, run_id
 ```
 
-Each run writes artifacts only under its immutable run-scoped prefix above. The
-API resolves plans through PR-scoped pointers, exact run-scoped keys, or
-newest-first run-registry queries — not a mutable alias prefix. Each manifest
-records checksums and `expires_at`; the API rejects expired artifacts. The
+Each run writes artifacts only under its immutable run-scoped prefix above.
+Confirmed apply and destroy resolve pinned plans through PR-scoped pointers,
+exact run-scoped keys, or newest-first run-registry rows — not a mutable alias
+prefix. Each manifest records checksums and `expires_at`; expired artifacts are
+rejected at confirmation time. The
 `openci-tf/` prefix is deleted asynchronously by S3 lifecycle after
 `plan_retention_days` (default **1 day**); stale plans disappear — re-run the
 plan. Repo and folder names are used literally; the path builder rejects

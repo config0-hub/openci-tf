@@ -22,7 +22,7 @@ A step is one `folder` or a `parallel` group. The plan preview keeps the listed
 folder order. A destroy preview reverses the steps and keeps the listed order
 within each group. The registry stores the step number for each folder.
 In the example above, the plan records steps 1, 2, 2, and the plan preview shows
-1/2, 2/2, 2/2. Apply and destroy count [one folder at a time](#mutation-checkpoints-apply-and-destroy)
+1/2, 2/2, 2/2. Apply and destroy count [one folder at a time](#apply-and-destroy-checkpoints)
 instead. `tf apply pipeline <name> step 3` is `infra/ec2`. Destroy reverses every
 folder, so `tf destroy pipeline <name> step 1` is `infra/ec2` and step 2 is `infra/rds`.
 
@@ -39,9 +39,9 @@ Limits and rejects:
 
 Pipelines can affect many folders and accounts. The safeguards below are mandatory:
 
-- preview the whole pipeline before mutation (`tf plan pipeline` / `tf plan --destroy pipeline`)
+- preview the whole pipeline before apply or destroy (`tf plan pipeline` / `tf plan --destroy pipeline`)
 - pin one plan and use one confirmation token per folder checkpoint
-- stop if a required plan is missing or a gate, confirmation, mutation or registry write fails
+- stop if a required plan is missing or a gate, confirmation, apply or destroy step, or registry write fails
 - destroy folders in reverse apply order
 
 ## PR comment syntax
@@ -57,11 +57,12 @@ Pipelines can affect many folders and accounts. The safeguards below are mandato
 `tf report pipeline <name>` is not supported.
 
 Both pipeline previews run Terraform plan for every folder. They skip tfsec and
-Infracost. One PR comment shows the steps in pipeline order, names what each folder
+Infracost. One PR comment shows the steps in pipeline order and uses the same five-column
+folder summary table as single-folder plans where the preview lists folders, names what each folder
 deletes or replaces, and keeps each plan one click away. Plan text that does not match
 the manifest of its run is not shown, and its result reads as unknown. A regular single-folder `tf plan` includes security and cost analysis.
 
-For `tf drift pipeline` and API drift runs, each folder's result and the folder
+For `tf drift pipeline` runs, each folder's result and the folder
 counts use the verified `drift_detected` result. Terraform and OpenTofu exit with 0
 for ✅ `no drift`, 2 for ⚠️ `drift found` and 1 for ❌ `failed`. Execution failure
 takes precedence. Missing or invalid evidence cannot establish a clean result and
@@ -130,7 +131,7 @@ Use `tf plan --destroy` for a destroy preview. An ordinary plan can still
 delete a resource removed from configuration or replace one with `-replace`.
 Review those changes in the saved plan before confirming apply.
 
-## Mutation checkpoints (apply and destroy)
+## Apply and destroy checkpoints
 
 Apply visits one folder per checkpoint in listed order. A parallel pair takes
 two checkpoints. Destroy visits the folders in reverse order.
@@ -182,9 +183,9 @@ The human-readable text stays; the block is additive:
 ## Confirm this apply: pipeline `data/primary` step 2 of 3, `infra/vpc`
 <!-- openci-tf:intent action:apply token:a1b2c3d4 -->
 
-- ⚠️ `infra/vpc` in account `123456789012`: **1 to delete, 1 to replace**
-  - To delete: `aws_sqs_queue.jobs`
-  - To replace: `aws_instance.web`
+| Folder | Account | Changes |
+|--------|---------|---------|
+| `infra/vpc` | `123456789012` | **1 to delete, 1 to replace** ⚠️ |
 
 **To confirm, post this command before 2023-11-14 22:23:20 UTC:**
 
@@ -193,6 +194,16 @@ tf apply confirm a1b2c3d4
 ```
 
 Requested by sample-requester. Commit `aaaaaaa`.
+
+<details>
+<summary>Resource changes and pins</summary>
+
+- ⚠️ `infra/vpc` in account `123456789012`: **1 to delete, 1 to replace**
+  - To delete: `aws_sqs_queue.jobs`
+  - To replace: `aws_instance.web`
+  - Plan from run `1786000000000.abc12345`, state target `s3://...`
+
+</details>
 
 ```json
 {"intent_id": "intent-0011223344556677", "confirm_token": "a1b2c3d4", "expires_at": 1700000600, "pipeline": "data/primary", "step": 2}
@@ -212,7 +223,7 @@ run starts, because the same comment then shows the run. See
 The second line is hidden on GitHub. It was visible text in older releases, and
 openci-tf still accepts a confirmation of such a prompt.
 
-Locks are held only for the current mutation checkpoint. Each step is its own run with
+Locks are held only for the current apply or destroy checkpoint. Each step is its own run with
 [its own comment](APPLY.md#submission-acknowledgement-and-the-comment-of-a-run). The command audit
 comment stays apart from them.
 
@@ -244,28 +255,9 @@ names the folder, and the other run when that is recorded.
 
 For destroy, the recovery command is `tf plan --destroy pipeline <name>`.
 
-## API
-
-`POST /runs` accepts pipeline runs for SigV4 callers:
-
-```json
-{
-  "trigger_id": "registered-trigger-id",
-  "commit_hash": "40-character-pinned-sha",
-  "action": "plan",
-  "pipeline": "data/primary",
-  "idempotency_key": "stable-key-min-8-chars",
-  "notification_target": {"type": "registry"}
-}
-```
-
-`pipeline` is mutually exclusive with `folders`; `folder_mode` may be omitted or
-`pipeline`. API callers can start pipeline `plan` and `drift` runs. API `apply`,
-`destroy`, `plan_destroy`, and pipeline `report` are rejected.
-
-`GET /runs/{run_id}` includes `pipeline` and `step_count` for pipeline runs.
-`GET /runs/{run_id}/folders` includes a 1-based `step_index`; non-pipeline runs
-report `step_index: 1` for every folder.
+Pipeline `plan`, `plan --destroy`, and `drift` runs start only from pull request
+comments on a registered repository. There is no separate HTTP route for starting
+runs.
 
 ## Out of scope
 

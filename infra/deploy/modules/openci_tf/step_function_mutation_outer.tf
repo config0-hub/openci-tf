@@ -1,33 +1,32 @@
 # SPDX-FileCopyrightText: 2026 Config0, Inc.
 # SPDX-License-Identifier: AGPL-3.0-or-later
 locals {
-  mutation_outer_shared_terminal_states = {
-    RenderPR = {
-      Type     = "Task"
-      Resource = local.lambda_arns["render-pr"]
-      Parameters = {
-        "webhook_info.$"           = "$.webhook_info"
-        "settings.$"               = "$.settings"
-        "action.$"                 = "$.action"
-        "run_id.$"                 = "$.run_id"
-        "deadline_at.$"            = "$.deadline_at"
-        "notification_target.$"    = "$.notification_target"
-        "outcomes.$"               = "$.outcomes"
-        "skipped.$"                = "$.skipped"
-        "no_op_reason.$"           = "$.no_op_reason"
-        "folders.$"                = "$.folders"
-        "all_flag.$"               = "$.all_flag"
-        "affected_flag.$"          = "$.affected_flag"
-        "requested_comment_id.$"   = "$.requested_comment_id"
-        "requested_comment_body.$" = "$.requested_comment_body"
-        "intent_comment_id.$"      = "$.intent_comment_id"
-        "consumed_confirm_token.$" = "$.consumed_confirm_token"
-        "execution_arn.$"          = "$$.Execution.Id"
+  mutation_outer_render_pr_parameters = merge(
+    local.outer_render_pr_parameters,
+    {
+      "requested_comment_id.$"   = "$.requested_comment_id"
+      "requested_comment_body.$" = "$.requested_comment_body"
+      "intent_comment_id.$"      = "$.intent_comment_id"
+      "consumed_confirm_token.$" = "$.consumed_confirm_token"
+    },
+  )
+
+  mutation_outer_shared_terminal_states = merge(
+    {
+      for key, value in local.outer_github_delivery_terminal_states :
+      key => value if !contains(["RenderPR", "RenderPipelineFailure"], key)
+    },
+    {
+      RenderPR = {
+        Type       = "Task"
+        Resource   = local.lambda_arns["render-pr"]
+        Parameters = local.mutation_outer_render_pr_parameters
+        ResultPath = "$.render_flags"
+        Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.render_error", Next = "FailRenderPR" }]
+        Next       = "RouteAfterRender"
       }
-      ResultPath = "$.render_flags"
-      Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = "$.render_error", Next = "FailRenderPR" }]
-      Next       = "RouteAfterRender"
-    }
+    },
+    {
     FailRenderPR = {
       Type       = "Pass"
       Result     = { failed_step = "RenderPR" }
@@ -58,38 +57,6 @@ locals {
       Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FinalizeAfterRenderFailure" }]
       Next       = "FinalizeAfterRenderFailure"
     }
-    RouteAfterRender = {
-      Type = "Choice"
-      Choices = [
-        {
-          And = [
-            { Variable = "$.config_resolution_failed", IsPresent = true },
-            { Variable = "$.config_resolution_failed", BooleanEquals = true },
-          ]
-          Next = "FinalizeRun"
-        },
-        {
-          And = [
-            { Variable = "$.render_flags.execution_failed", IsPresent = true },
-            { Variable = "$.render_flags.execution_failed", BooleanEquals = true },
-          ]
-          Next = "FinalizeRun"
-        },
-      ]
-      Default = "Done"
-    }
-    FinalizeAfterRenderFailure = {
-      Type       = "Task"
-      Resource   = local.lambda_arns["finalize-run"]
-      ResultPath = null
-      Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FinalizeRunFailed" }]
-      Next       = "RenderPRFailed"
-    }
-    RenderPRFailed = {
-      Type  = "Fail"
-      Error = "RenderPRFailed"
-      Cause = "final PR render failed"
-    }
     RenderPipelineFailure = {
       Type     = "Task"
       Resource = local.lambda_arns["render-pr"]
@@ -114,25 +81,8 @@ locals {
       Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FinalizeRun" }]
       Next       = "FinalizeRun"
     }
-    FinalizeRun = {
-      Type       = "Task"
-      Resource   = local.lambda_arns["finalize-run"]
-      ResultPath = null
-      Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FinalizeRunFailed" }]
-      Next       = "PipelineFailed"
-    }
-    PipelineFailed = {
-      Type  = "Fail"
-      Error = "PipelineFailed"
-      Cause = "openci-tf mutation pipeline failed"
-    }
-    FinalizeRunFailed = {
-      Type  = "Fail"
-      Error = "FinalizeRunFailed"
-      Cause = "registry finalization failed"
-    }
-    Done = { Type = "Pass", End = true }
-  }
+    },
+  )
 }
 
 resource "aws_iam_role" "stepfunction_apply" {
@@ -168,7 +118,7 @@ resource "aws_iam_role_policy" "stepfunction_apply" {
     Version = "2012-10-17"
     Statement = [
       { Effect = "Allow", Action = ["lambda:InvokeFunction"], Resource = values(local.lambda_arns) },
-      { Effect = "Allow", Action = ["states:StartExecution"], Resource = var.run_folder_apply_state_machine_arn },
+      { Effect = "Allow", Action = ["states:StartExecution"], Resource = [var.run_folder_apply_state_machine_arn, local.github_pr_delivery_step_function_arn] },
       { Effect = "Allow", Action = ["states:DescribeExecution", "states:StopExecution"], Resource = "arn:aws:states:*:*:execution:${element(split(":", var.run_folder_apply_state_machine_arn), 6)}:*" },
       { Effect = "Allow", Action = ["events:PutTargets", "events:PutRule", "events:DescribeRule"], Resource = "arn:aws:events:*:*:rule/StepFunctionsGetEventsForStepFunctionsExecutionRule" },
       { Effect = "Allow", Action = ["logs:CreateLogDelivery", "logs:GetLogDelivery", "logs:UpdateLogDelivery", "logs:DeleteLogDelivery", "logs:ListLogDeliveries", "logs:PutResourcePolicy", "logs:DescribeResourcePolicies", "logs:DescribeLogGroups"], Resource = "*" },
@@ -183,7 +133,7 @@ resource "aws_iam_role_policy" "stepfunction_destroy" {
     Version = "2012-10-17"
     Statement = [
       { Effect = "Allow", Action = ["lambda:InvokeFunction"], Resource = values(local.lambda_arns) },
-      { Effect = "Allow", Action = ["states:StartExecution"], Resource = var.run_folder_destroy_state_machine_arn },
+      { Effect = "Allow", Action = ["states:StartExecution"], Resource = [var.run_folder_destroy_state_machine_arn, local.github_pr_delivery_step_function_arn] },
       { Effect = "Allow", Action = ["states:DescribeExecution", "states:StopExecution"], Resource = "arn:aws:states:*:*:execution:${element(split(":", var.run_folder_destroy_state_machine_arn), 6)}:*" },
       { Effect = "Allow", Action = ["events:PutTargets", "events:PutRule", "events:DescribeRule"], Resource = "arn:aws:events:*:*:rule/StepFunctionsGetEventsForStepFunctionsExecutionRule" },
       { Effect = "Allow", Action = ["logs:CreateLogDelivery", "logs:GetLogDelivery", "logs:UpdateLogDelivery", "logs:DeleteLogDelivery", "logs:ListLogDeliveries", "logs:PutResourcePolicy", "logs:DescribeResourcePolicies", "logs:DescribeLogGroups"], Resource = "*" },

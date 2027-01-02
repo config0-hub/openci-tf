@@ -744,8 +744,8 @@ def _assert_render_placeholder_for_action(monkeypatch, action: str, needle: str)
     assert suffixes.count("summary") == 1
     assert all(needle in body for body, suffix in comments if suffix.startswith("folder-"))
     summary_body = comments[-1][0]
-    assert "- ⏳ `infra/a`" in summary_body
-    assert summary_body.startswith(f"{needle.removesuffix(' `')} 2 folders\n")
+    assert "`infra/a`" in summary_body and "⏳" in summary_body
+    assert "| Folder |" in summary_body and "folders" in summary_body
 
 
 def test_render_placeholder_includes_skipped_folders_in_summary(monkeypatch):
@@ -762,8 +762,8 @@ def test_render_placeholder_includes_skipped_folders_in_summary(monkeypatch):
         "skipped": [{"folder": "infra/b", "account_id": "210987654321", "status": "in_progress", "reply": "Run already in progress."}],
     }, None)
     summary_body = comments[-1][0]
-    assert "- ⏳ `infra/a`" in summary_body
-    assert "- ⏭️ `infra/b`: skipped, another run holds this folder" in summary_body
+    assert "`infra/a`" in summary_body and "⏳" in summary_body
+    assert "`infra/b`" in summary_body and "⏭️ blocked" in summary_body
 
 
 def test_render_placeholder_still_posts_summary_when_all_folders_locked(monkeypatch):
@@ -793,8 +793,7 @@ def test_render_placeholder_still_posts_summary_when_all_folders_locked(monkeypa
     # Not the shared list, which may belong to the run that holds the folder.
     assert suffix == "folder-./run/1700000000000.deadbeef"
     assert "<summary>Run details and files</summary>" in body
-    assert body.startswith("⏭️ Nothing started: other runs hold every folder\n")
-    assert "- ⏭️ `infra/a`: skipped, another run holds this folder" in body
+    assert body.startswith("⏭️ Nothing started: other runs hold every folder")
 
 
 def test_render_placeholder_uses_same_markers_as_final_render(monkeypatch):

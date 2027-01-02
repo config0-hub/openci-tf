@@ -17,7 +17,3 @@ def test_webhook_url_trims_the_stage_invoke_url_before_appending_webhook() -> No
     assert 'trimsuffix(aws_apigatewayv2_stage.default.invoke_url, "/")' in value
     assert value.rstrip().endswith('/webhook"')
     assert "//webhook" not in value
-
-
-def test_api_url_has_no_trailing_slash() -> None:
-    assert 'trimsuffix(aws_apigatewayv2_stage.default.invoke_url, "/")' in _output_value("api_url")

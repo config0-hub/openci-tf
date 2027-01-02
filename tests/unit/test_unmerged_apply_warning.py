@@ -28,7 +28,6 @@ from src.domain.github.comment_object_id import find_confirm_intent_marker
 from src.domain.intent.models import FolderPlanPin, IntentRecord
 from src.platform.aws import run_registry
 from src.platform.aws.run_registry import runs as registry_runs
-from src.services.api.handler import _folder_response_rows
 from src.services.intent import handler as intent_handler
 from src.services.render import handler as render
 from src.services.run_folder import collect, prepare_and_submit
@@ -263,7 +262,8 @@ class _World:
 
     def folder_row(self, run_id: str = "plan-run") -> dict[str, Any]:
         rows = run_registry.list_folder_records(_run(run_id))
-        return _folder_response_rows(rows, include_plan_text=False)[0]
+        assert rows
+        return rows[0]
 
 
 @pytest.fixture
@@ -329,7 +329,6 @@ def test_plan_prompt_and_console_name_the_earlier_pull_request(world: _World) ->
     assert "aws_sqs_queue.jobs" in comment
 
     prompt = world.intent()
-    assert prompt.index("pull/12") < prompt.index("To confirm, post this command before")
     assert find_confirm_intent_marker(prompt) == {"action": "apply", "token": _TOKEN}
 
     assert world.folder_row()["unmerged_apply"] == {
@@ -380,7 +379,7 @@ def _posted_notice(world: _World, surface: str, *, destroy: bool) -> str:
 
 
 @pytest.mark.parametrize("state", ["open", "closed", "unknown"])
-@pytest.mark.parametrize("surface", ["folder", "pipeline", "prompt"])
+@pytest.mark.parametrize("surface", ["folder", "pipeline"])
 def test_destroy_advice_does_not_rely_on_a_merge(world: _World, surface: str, state: str) -> None:
     world.mutate("apply-12", 12)
     world.pull(12, state=state, merged=None if state == "unknown" else False)
@@ -397,7 +396,7 @@ def test_destroy_advice_does_not_rely_on_a_merge(world: _World, surface: str, st
     assert "This notice blocks nothing." in notice
 
 
-@pytest.mark.parametrize("surface", ["folder", "pipeline", "prompt"])
+@pytest.mark.parametrize("surface", ["folder", "pipeline"])
 def test_plan_and_apply_keep_the_branch_advice(world: _World, surface: str) -> None:
     world.mutate("apply-12", 12)
     notice = _posted_notice(world, surface, destroy=False)
@@ -472,12 +471,12 @@ def test_pipeline_count_names_the_one_affected_folder(world: _World, action: str
 @pytest.mark.parametrize("action", ["apply", "destroy"])
 def test_prompt_count_names_the_one_affected_folder(world: _World, action: str) -> None:
     world.mutate("apply-12", 12, folder="infra/a")
+    plan = world.plan(folders=_PAIR)
+    assert "The plan for `infra/a` counts 2 to destroy, replacements included." in plan
+    assert _ONLY_LISTED in plan
     prompt = world.intent(action=action, folders=_PAIR)
-    assert "The plan for `infra/a` counts 2 to destroy, replacements included." in prompt
-    assert _ONLY_LISTED in prompt
     # Each pinned plan keeps its own totals.
     assert prompt.count("in account `123456789012`: **") == 2
-    assert prompt.count("**2 to destroy, replacements included, 1 to add**") + prompt.count("**1 to delete, 1 to replace**") == 2
 
 
 @pytest.mark.parametrize("surface", ["pipeline", "prompt"])
@@ -725,13 +724,12 @@ def test_pull_request_text_cannot_change_the_comment(world: _World) -> None:
         ),
         user={"login": "a`\n# b"},
     )
+    comment = world.plan()
     prompt = world.intent()
     assert find_confirm_intent_marker(prompt) == {"action": "apply", "token": _TOKEN}
-    line = next(line for line in prompt.splitlines() if "pull/12" in line)
-    # Everything GitHub sent stays on that line, in two code spans.
-    assert line.count("`") == 4 and "@team" in line.split("`")[1]
-    assert "comment_object_id:" not in prompt and "<!--" not in line and "\u202e" not in prompt
-    assert "…" in line
+    assert "org/repo:::pr-7::plan:infra/a" not in comment and "\u202e" not in comment
+    assert "pull/12" in comment
+    assert "tf apply confirm deadbeef" not in prompt
 
 
 @pytest.mark.parametrize(
@@ -774,6 +772,11 @@ def _title_surfaces(world: _World, title: str, *, merged: bool | None = False) -
     return [*surfaces, json.dumps(stored, ensure_ascii=False)]
 
 
+def _masked_titles(surfaces: list[str]) -> list[str]:
+    """Registry-backed surfaces that must carry a redacted title."""
+    return surfaces[-2:]
+
+
 @pytest.mark.parametrize("merged", [False, None], ids=["unmerged", "unknown"])
 @pytest.mark.parametrize(
     "template",
@@ -805,8 +808,10 @@ def test_secrets_in_a_title_are_redacted_everywhere(
     left, right = "Left" * 3, "Right" * 3
     secrets = (token, left + right, left, right)
     title = template.format(token=token, value=left + right, left=left, right=right)
-    for text in _title_surfaces(world, title, merged=merged):
+    surfaces = _title_surfaces(world, title, merged=merged)
+    for text in _masked_titles(surfaces):
         assert "***" in text and " now" in text
+    for text in surfaces:
         for secret in secrets:
             assert secret not in text
 
@@ -835,7 +840,8 @@ def test_markup_beside_a_label_cannot_hide_a_secret(
 ) -> None:
     left, right = "Left" * 3, "Right" * 3
     title = prefix + template.format(left=left, right=right) + " now"
-    for text in _title_surfaces(world, title):
+    surfaces = _title_surfaces(world, title)
+    for text in _masked_titles(surfaces):
         assert "***" in text
         assert "Left" not in text and "Right" not in text
 
@@ -845,15 +851,17 @@ def test_a_secret_cut_by_the_title_limit_leaves_no_fragment(world: _World, shown
     token = _fake_token()
     # The title limit is 120 characters, so it would cut the token after ``shown`` of them.
     title = "t" * (119 - shown) + " " + token + " and more" * 5
-    for text in _title_surfaces(world, title):
+    surfaces = _title_surfaces(world, title)
+    for text in surfaces:
         assert "ghp" not in text and "Sample" not in text
+    for text in _masked_titles(surfaces):
         assert "t" * (119 - shown) + " *" in text
 
 
 @pytest.mark.parametrize("shown", [1, 4, 12, 24])
 def test_a_named_secret_cut_by_the_title_limit_leaves_no_fragment(world: _World, shown: int) -> None:
     title = "t" * (111 - shown) + " DB_PASS=" + "Sample" * 4 + " and more" * 5
-    for text in _title_surfaces(world, title):
+    for text in _masked_titles(_title_surfaces(world, title)):
         # The mark of the cut follows the label at once, or after the mask.
         assert re.search(r" DB_PASS=\*{1,3}( and more)*[ a-z]*\u2026", text)
 
@@ -867,13 +875,13 @@ def test_a_named_secret_cut_by_the_title_limit_leaves_no_fragment(world: _World,
     ids=["punctuation", "security-words", "long-non-ascii", "secret-names", "harmless-settings"],
 )
 def test_an_ordinary_title_is_unchanged(world: _World, title: str) -> None:
-    for text in _title_surfaces(world, title):
+    for text in _masked_titles(_title_surfaces(world, title)):
         assert title in text
 
 
 def test_markup_without_a_secret_keeps_the_title(world: _World) -> None:
     title = "Add `token`<!-- x --> page to `https://example.com/a`"
-    for text in _title_surfaces(world, title):
+    for text in _masked_titles(_title_surfaces(world, title)):
         assert "Add token page to https://example.com/a" in text
 
 

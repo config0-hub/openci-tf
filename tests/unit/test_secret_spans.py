@@ -19,7 +19,9 @@ from src.domain.formatters.artifacts import _cut_block, checkpoint_plan, folder_
 from src.domain.formatters.unmerged_apply import UnmergedApply
 from tests.unit.test_failure_text_redaction import _comments
 from tests.unit.test_outcome_evidence import _Folder
-from tests.unit.test_plan_summary import _api_row, registry  # noqa: F401
+from src.platform.aws.run_registry import list_folder_records
+from tests.unit.test_outcome_evidence import _RUN
+from tests.unit.test_plan_summary import registry  # noqa: F401
 
 _VALUE = "".join(("Qz7k", "W9pL", "3mTn", "V5xR"))
 _TOKEN = "_".join(("github", "pat", "11FAKE" + _VALUE, _VALUE * 3))
@@ -209,7 +211,7 @@ def test_a_token_in_a_failed_module_download_is_hidden_everywhere(monkeypatch, r
     summary, row = folder.collect(error=result.error)
     outcome = {"succeeded": False, "account_id": "123456789012", "failure_details": row["failure_details"], **row["outcome"]}
     comment = folder_comment("infra/a", outcome, {}, action="plan") + _comments("plan", row)
-    _check_hidden(result.error, summary, row, _api_row(monkeypatch), comment)
+    _check_hidden(result.error, summary, row, list_folder_records(_RUN)[0], comment)
     details = row["failure_details"]
     assert (details["summary"], details["file"], details["line"]) == ("Failed to download module", "main.tf", 12)
     assert details["detail"].startswith(secret[:9]) and "Failed to download module" in comment

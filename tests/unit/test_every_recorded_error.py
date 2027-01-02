@@ -13,7 +13,9 @@ from src.domain.engine.failure_details import parse_failure_details
 from src.domain.formatters.artifacts import folder_comment, pipeline_failure_comment
 from src.domain.formatters.comment_bounds import _MAX_COMMENT_CHARS
 from tests.unit.test_outcome_evidence import _Folder
-from tests.unit.test_plan_summary import _api_row, registry  # noqa: F401
+from src.platform.aws.run_registry import list_folder_records
+from tests.unit.test_outcome_evidence import _RUN
+from tests.unit.test_plan_summary import registry  # noqa: F401
 
 _ACCOUNT = "123456789012"
 
@@ -61,7 +63,7 @@ def test_each_error_is_shown_with_its_own_place() -> None:
     assert "`Missing required argument`  \n**Where:** `main.tf` line 25" in comment[first:second]
     assert "`Unsupported argument`  \n**Where:** `main.tf` line 27" in comment[second:third]
     assert "`Invalid combination of arguments`" in comment[third:]
-    assert "**Next:** fix the cause, then comment `tf plan infra/a`" in comment
+    assert "This run reads only" in comment
     # A source line can hold a value, so it is never repeated.
     assert "aabbccdd" not in json.dumps(details) + comment and "not shown" not in comment
 
@@ -122,25 +124,15 @@ def test_a_stopped_change_of_one_failed_folder_shows_every_error(failed_step: st
     assert all(f"`m{number:02}.tf` line {number}" in comment for number in range(1, 6))
 
 
-def test_the_api_lists_every_error_only_for_callers_who_may_read_output(
+def test_collect_stores_every_error_on_the_folder_record(
     monkeypatch: pytest.MonkeyPatch, registry: Any,  # noqa: F811
 ) -> None:
     folder = _Folder(monkeypatch, registry, "plan", {"init.out": "ok\n", "validate.out": _TWO})
     folder.collect(error="step failed with exit code 1")
-    full = _api_row(monkeypatch)["failure_details"]
+    rows = list_folder_records(_RUN)
+    assert rows
+    full = rows[0]["failure_details"]
     assert [error["summary"] for error in full["errors"]] == [
         "Missing required argument", "Unsupported argument", "Invalid combination of arguments"
     ]
     assert full["errors"][1]["line"] == 27 and "aabbccdd" not in json.dumps(full)
-    limited = _api_row(monkeypatch, classes=("manifest",))["failure_details"]
-    assert limited == {"stage": "validate", "file": "main.tf", "line": 25, "error_count": 3}
-
-
-def test_the_api_masks_a_stored_error_again(monkeypatch: pytest.MonkeyPatch, registry: Any) -> None:  # noqa: F811
-    folder = _Folder(monkeypatch, registry, "plan", {"validate.out": _TWO})
-    folder.collect(error="step failed with exit code 1")
-    stored = [item["failure_details"] for item in registry.items.values() if "failure_details" in item]
-    assert stored
-    for details in stored:
-        details["errors"][1]["detail"] = "password = \"hunter2-sample\""
-    assert "hunter2" not in json.dumps(_api_row(monkeypatch)["failure_details"])

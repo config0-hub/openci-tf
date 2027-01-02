@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 
 READ_OUTER = Path("infra/deploy/modules/openci_tf/step_function.tf").read_text()
+READ_OUTER_LOCALS = Path("infra/deploy/modules/openci_tf/step_function_outer_locals.tf").read_text()
+READ_OUTER_SOURCE = READ_OUTER + READ_OUTER_LOCALS
 APPLY_OUTER = Path(
     "infra/deploy/modules/openci_tf/step_function_mutation_outer.tf"
 ).read_text()
@@ -24,7 +26,10 @@ def _state_block(source: str, name: str) -> str:
 
 
 def test_three_outer_state_machine_resources_exist():
-    assert 'resource "aws_sfn_state_machine" "openci_tf"' in READ_OUTER
+    assert 'resource "aws_sfn_state_machine" "read_outer"' in READ_OUTER
+    assert 'resource "aws_sfn_state_machine" "intent_request"' in READ_OUTER
+    delivery_tf = Path("infra/deploy/modules/openci_tf/step_function_github_pr_delivery.tf").read_text()
+    assert 'resource "aws_sfn_state_machine" "github_pr_delivery"' in delivery_tf
     assert 'resource "aws_sfn_state_machine" "openci_tf_apply"' in APPLY_OUTER
     assert 'resource "aws_sfn_state_machine" "openci_tf_destroy"' in APPLY_OUTER
     assert 'name     = "${var.project_name}-apply"' in APPLY_OUTER
@@ -32,13 +37,11 @@ def test_three_outer_state_machine_resources_exist():
 
 
 def test_read_outer_rejects_mutation_confirm_routes():
-    route = _state_block(READ_OUTER, "RouteAction")
-    assert "ConfirmApplyIntent" not in route
-    assert "ConfirmDestroyIntent" not in route
-    assert "CreateIntent" in READ_OUTER
-    assert "CreateApplyIntent" not in READ_OUTER
-    assert "CreateDestroyIntent" not in READ_OUTER
-    assert "RunFoldersSequential" not in READ_OUTER
+    assert "StartAt = \"ValidateAndResolve\"" in READ_OUTER
+    assert "ConfirmApplyIntent" not in READ_OUTER_SOURCE
+    assert "ConfirmDestroyIntent" not in READ_OUTER_SOURCE
+    assert "CreateIntent" in READ_OUTER_LOCALS
+    assert "RunFoldersSequential" not in READ_OUTER_SOURCE
 
 
 def test_apply_outer_accepts_only_apply_confirm():
@@ -83,7 +86,9 @@ def test_distinct_inner_arns_wired_to_mutation_outers():
 
 
 def test_read_outer_iam_cannot_start_mutation_inners():
-    read_policy = READ_IAM.split('resource "aws_iam_role_policy" "stepfunction"')[1]
+    read_policy = READ_IAM.split('resource "aws_iam_role_policy" "stepfunction"')[1].split(
+        'resource "aws_iam_role_policy" "stepfunction_github_delivery"', 1
+    )[0]
     assert "var.run_folder_state_machine_arn" in read_policy
     assert "run_folder_apply_state_machine_arn" not in read_policy
     assert "run_folder_destroy_state_machine_arn" not in read_policy
@@ -91,6 +96,9 @@ def test_read_outer_iam_cannot_start_mutation_inners():
 
 def test_lambda_env_threads_three_outer_arns():
     lambdas = Path("infra/deploy/modules/openci_tf/lambdas.tf").read_text()
+    assert "PLAN_STEP_FUNCTION_ARN" in lambdas
+    assert "APPLY_REQUEST_STEP_FUNCTION_ARN" in lambdas
+    assert "GITHUB_PR_DELIVERY_STEP_FUNCTION_ARN" in lambdas
     assert "APPLY_STEP_FUNCTION_ARN" in lambdas
     assert "DESTROY_STEP_FUNCTION_ARN" in lambdas
     assert "STEP_FUNCTION_ARN" in lambdas
@@ -145,7 +153,9 @@ def test_start_run_routes_confirmed_apply_to_apply_outer(monkeypatch):
     from src.services.orchestration.start_run import _step_function_arn_for_request
     from src.services.webhook.run_request import github_run_request
 
-    monkeypatch.setenv("STEP_FUNCTION_ARN", "arn:read")
+    monkeypatch.setenv("STEP_FUNCTION_ARN", "arn:plan")
+    monkeypatch.setenv("PLAN_STEP_FUNCTION_ARN", "arn:plan")
+    monkeypatch.setenv("APPLY_REQUEST_STEP_FUNCTION_ARN", "arn:apply-request")
     monkeypatch.setenv("APPLY_STEP_FUNCTION_ARN", "arn:apply")
     monkeypatch.setenv("DESTROY_STEP_FUNCTION_ARN", "arn:destroy")
     request = github_run_request(
@@ -161,7 +171,7 @@ def test_start_run_routes_confirmed_apply_to_apply_outer(monkeypatch):
     assert _step_function_arn_for_request(request) == "arn:apply"
 
 
-@pytest.mark.parametrize("source", [READ_OUTER, APPLY_OUTER])
+@pytest.mark.parametrize("source", [READ_OUTER_LOCALS, APPLY_OUTER])
 def test_choice_presence_guards(source):
     for match in re.finditer(
         r'\{ Variable = "(\$\.[A-Za-z_.]+)", BooleanEquals', source
@@ -201,6 +211,19 @@ def test_mutation_inner_probe_and_collect_keep_build_id_optional():
     assert "codebuild_build_id.$" not in states["CollectMutation"]["Parameters"]
 
 
+def test_inner_collect_keeps_probe_step_failure_optional():
+    """Probe omits step_failure on success and on failures without bounded step output."""
+    from tests.helpers.rendered_run_folder_asl import load_rendered_run_folder_definition
+
+    for lane in ("read", "apply", "destroy"):
+        collect_name = "CollectMutation" if lane != "read" else "Collect"
+        params = load_rendered_run_folder_definition(lane)["States"][collect_name]["Parameters"]
+        assert "step_failure.$" not in params
+    inner = READ_INNER
+    assert '"step_failure.$"' not in _state_block(inner, "Collect")
+    assert '"step_failure.$"' not in _state_block(inner, "CollectMutation")
+
+
 def test_read_inner_rendered_poll_does_not_require_codebuild_build_id():
     from tests.helpers.rendered_run_folder_asl import (
         load_rendered_run_folder_definition,
@@ -213,7 +236,7 @@ def test_read_inner_rendered_poll_does_not_require_codebuild_build_id():
 
 
 def test_mutation_outer_threads_command_context_to_inner_lane():
-    assert '"command_context.$"' not in READ_OUTER
+    assert '"command_context.$"' not in READ_OUTER_SOURCE
     assert '"command_context.$"' in APPLY_OUTER
     assert '"$$.Map.Item.Value.command_context"' in APPLY_OUTER
 
@@ -229,5 +252,5 @@ def test_read_lane_render_parameters_do_not_reference_intent_only_keys():
         "intent_comment_id",
         "consumed_confirm_token",
     ):
-        assert f'"{key}.$"' not in READ_OUTER, key
+        assert f'"{key}.$"' not in READ_OUTER_LOCALS, key
         assert f'"{key}.$"' in APPLY_OUTER, key

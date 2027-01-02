@@ -12,6 +12,7 @@ import requests
 
 from src.domain.formatters.artifacts import (
     PENDING_MARK,
+    RUN_DETAILS_OPEN,
     answer_skipped_folders,
     bound_comment,
     metadata_section,
@@ -127,6 +128,34 @@ def _command_context_from_event(
         include_account=include_account,
         include_source_plan_run_id=include_source_plan_run_id,
     )
+
+
+_SKIP_LIST_BUSY_ADVICE = "Skipped folders have no result"
+_OPEN_SKIP_LIST_ADVICE = "The other skipped folders have no result"
+
+
+def strip_shared_skip_list_busy_advice(summary_body: str) -> str:
+    """Drop retry lines from a shared skip list before the command header names the command once."""
+    visible, opening, details = summary_body.partition(RUN_DETAILS_OPEN)
+    parts = [
+        part
+        for part in visible.split("\n\n")
+        if not part.startswith((_SKIP_LIST_BUSY_ADVICE, _OPEN_SKIP_LIST_ADVICE))
+    ]
+    return "\n\n".join(part for part in parts if part) + opening + details
+
+
+def attach_unmerged_warning_in_details(body: str, warning: str) -> str:
+    """Keep earlier apply facts inside the closing disclosure, not above the plan table."""
+    if not warning.strip():
+        return body
+    visible, lines = split_run_details(body)
+    plain = "\n".join(line.lstrip("> ").rstrip() for line in warning.splitlines() if line.strip())
+    nested = (
+        "<details>\n<summary>Earlier pull request on this state</summary>\n\n"
+        f"{plain.rstrip()}\n\n</details>"
+    )
+    return "\n\n".join(part for part in (visible, run_details(lines, nested)) if part)
 
 
 def _with_command_context(
@@ -415,6 +444,38 @@ def _folders_answered_since(
     ]
 
 
+def _answer_skipped_table_body(body: str, folders: list[str]) -> str:
+    """Update plan summary tables when another run posts a skipped folder's result."""
+    answered = set(folders)
+    changed = False
+    lines: list[str] = []
+    for line in body.splitlines():
+        if line.startswith("|") and "⏭️ blocked" in line:
+            for folder in answered:
+                if f"`{folder}`" in line:
+                    line = line.replace("⏭️ blocked", "✅", 1)
+                    changed = True
+                    break
+        lines.append(line)
+    return "\n".join(lines) if changed else body
+
+
+def _only_answered_skips_table(body: str) -> bool:
+    visible = body.partition(RUN_DETAILS_OPEN)[0]
+    if "| Folder |" not in visible:
+        return False
+    for line in visible.splitlines():
+        if not line.startswith("|"):
+            continue
+        if line.startswith("|--------"):
+            continue
+        if line.startswith("| Folder |"):
+            continue
+        if "⏭️ blocked" in line:
+            return False
+    return any(line.startswith("|") and not line.startswith("|--") for line in visible.splitlines())
+
+
 def _retire_answered_skip_notices(
     client: GitHubClient, repo: str, pr: int, action: str, folders: list[str], commit_hash: str
 ) -> None:
@@ -441,8 +502,10 @@ def _retire_answered_skip_notices(
         if _has_marker(shared, body):
             settled = answer_skipped_folders(body, folders)
             if settled == body:
+                settled = _answer_skipped_table_body(body, folders)
+            if settled == body:
                 continue
-            if not only_answered_skips(settled):
+            if not only_answered_skips(settled) and not _only_answered_skips_table(settled):
                 _update_if_there(client, repo, comment["id"], settled)
                 continue
         delete_acknowledged_command_comment(client, repo, comment["id"])

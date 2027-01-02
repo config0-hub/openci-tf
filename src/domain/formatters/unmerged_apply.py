@@ -16,10 +16,21 @@ _MAX_TITLE_CHARS = 120
 _CUT_MARK = "…"
 # Markup inside one word. Cleaning turns it into a space, which would split a secret in two.
 _MARKUP_IN_WORD_RE = re.compile(r"<!--.*?-->|(?<=[^\s=:`])`+(?=[^\s=:`])")
+_BIDI_CHARS_RE = re.compile(r"[\u202a-\u202e\u2066-\u2069\ufeff]")
+_PR_TRACKING_RE = re.compile(r":::pr-\d+::", re.IGNORECASE)
+_TITLE_SPOOF_RE = re.compile(
+    r"(?:</details>|To proceed within|\btf\s+(?:apply|destroy)\s+confirm\b|openci-tf:(?:intent|mutation-run)\b)",
+    re.IGNORECASE,
+)
 _PR_STATE_TEXT = {
     "open": "Open, not merged.",
     "closed": "Closed without merging.",
     "unknown": "Merge status could not be checked, so it may be merged by now.",
+}
+_PR_STATE_BRIEF = {
+    "open": "Open, not merged",
+    "closed": "Closed without merging",
+    "unknown": "Merge status could not be checked",
 }
 
 
@@ -78,11 +89,22 @@ def _adds_no_text(line: str, allowed: str) -> bool:
     return all(character in rest for character in line if character.isalnum())
 
 
+def _title_spoiled(title: str) -> bool:
+    """Say whether a pull request title tries to forge comment structure or tracking syntax."""
+    return bool(
+        _BIDI_CHARS_RE.search(title)
+        or _PR_TRACKING_RE.search(title)
+        or _TITLE_SPOOF_RE.search(title)
+    )
+
+
 def _title_line(title: str) -> str:
     """Return the title as one line. Redact before the cut, which could leave part of a secret."""
+    if _title_spoiled(title):
+        return "***"
     # Redact before cleaning can split a secret, and again after it joins a label to its value.
     whole_words = _MARKUP_IN_WORD_RE.sub("\u200b", title).replace("`", " ")
-    line = redact_output_text(_clean(redact_output_text(whole_words)))
+    line = _BIDI_CHARS_RE.sub("", redact_output_text(_clean(redact_output_text(whole_words))))
     # Markup next to a label can still hide a secret above. Show none of a title that leaks one.
     # The same title without markup or hidden characters inside a word, where a secret is whole again.
     visible = "".join(character for character in title if character.isprintable() or character.isspace())
@@ -99,6 +121,14 @@ def mask_stored_title(stored: str) -> str:
     # Without the mark, the start of a secret at the cut stands at the end, where the redactor looks for it.
     line = _title_line(title)
     return line if title == stored else _cut(line.removesuffix(_CUT_MARK) + _CUT_MARK)
+
+
+def _folder_applied_lines(findings: list[UnmergedApplyFinding]) -> list[str]:
+    lines = []
+    for finding in sorted(findings, key=lambda row: (row.apply.pr_number, row.folder)):
+        applied = datetime.fromtimestamp(finding.apply.applied_at, timezone.utc)
+        lines.append(f"- `{_one_line(finding.folder)}` applied {applied:%Y-%m-%d %H:%M} UTC")
+    return lines
 
 
 def _count_lines(findings: list[UnmergedApplyFinding]) -> list[str]:
@@ -126,10 +156,21 @@ def _count_lines(findings: list[UnmergedApplyFinding]) -> list[str]:
     return lines
 
 
-def unmerged_apply_warning(repo_name: str, findings: list[UnmergedApplyFinding], action: str) -> str:
+def unmerged_apply_intent_details(findings: list[UnmergedApplyFinding]) -> str:
+    """Per-folder apply times and counts for the collapsed block on intent confirmation."""
+    if not findings:
+        return ""
+    return "\n".join([*_folder_applied_lines(findings), *_count_lines(findings)])
+
+
+def unmerged_apply_warning(
+    repo_name: str, findings: list[UnmergedApplyFinding], action: str, *, brief: bool = False,
+) -> str:
     """Return one Markdown alert for the affected folders, or an empty string."""
     if not findings:
         return ""
+    if brief:
+        return _brief_warning(repo_name, findings)
     if action in {"destroy", "plan_destroy"}:
         # Merging protects nothing here: a destroy plan removes what the state holds.
         risk = (
@@ -177,3 +218,23 @@ def unmerged_apply_warning(repo_name: str, findings: list[UnmergedApplyFinding],
         "the person who applied.",
     ]
     return "\n".join(f"> {line}".rstrip() for line in lines)
+
+
+def _brief_warning(repo_name: str, findings: list[UnmergedApplyFinding]) -> str:
+    by_pr: dict[int, list[UnmergedApplyFinding]] = {}
+    for finding in findings:
+        by_pr.setdefault(finding.apply.pr_number, []).append(finding)
+    certain = any(finding.apply.pr_state != "unknown" for finding in findings)
+    lines = [
+        "[!WARNING]",
+        "**Another pull request applied to this Terraform state and "
+        f"{'is not merged' if certain else 'may not be merged'}**",
+        "",
+    ]
+    for pr_number, group in by_pr.items():
+        earlier = group[0].apply
+        lines.append(
+            f"- [PR #{pr_number}](https://github.com/{repo_name}/pull/{pr_number}) — "
+            f"{_PR_STATE_BRIEF[earlier.pr_state]}"
+        )
+    return "\n".join(lines)

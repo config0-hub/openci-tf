@@ -99,6 +99,8 @@ def _api_request() -> RunRequest:
 def _start(request: RunRequest, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """Run start_run_from_request with mocked AWS; return the claimed meta row."""
     monkeypatch.setenv("STEP_FUNCTION_ARN", "arn:aws:states:us-east-1:1:stateMachine:sm")
+    monkeypatch.setenv("PLAN_STEP_FUNCTION_ARN", "arn:aws:states:us-east-1:1:stateMachine:sm")
+    monkeypatch.setenv("APPLY_REQUEST_STEP_FUNCTION_ARN", "arn:aws:states:us-east-1:1:stateMachine:apply-request")
     monkeypatch.setenv("APPLY_STEP_FUNCTION_ARN", "arn:aws:states:us-east-1:1:stateMachine:apply")
     monkeypatch.setenv("DESTROY_STEP_FUNCTION_ARN", "arn:aws:states:us-east-1:1:stateMachine:destroy")
     claim = MagicMock(side_effect=lambda *_a, **kwargs: (kwargs["run_record"]["run_id"], True))

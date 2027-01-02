@@ -8,6 +8,7 @@ import pytest
 from tests.helpers.asl_reachability import (
     dangling_transitions,
     invalid_choice_states,
+    render_github_pr_delivery_definition,
     render_mutation_outer_definition,
     render_read_outer_definition,
     unreachable_states,
@@ -34,16 +35,20 @@ def test_outer_definition_states_are_reachable(definition_loader):
     assert invalid_choices == [], f"Choice states without Choices: {invalid_choices}"
 
 
-def test_read_outer_retains_intent_create_not_confirm():
+def test_read_outer_skips_intent_create_machine():
     definition = render_read_outer_definition()
     states = definition["States"]
+    assert definition["StartAt"] == "ValidateAndResolve"
     assert "ConfirmApplyIntent" not in states
     assert "ConfirmDestroyIntent" not in states
-    assert "RouteAfterConfirm" not in states
-    assert "CreateIntent" in states
-    assert "CreateApplyIntent" not in states
-    assert "CreateDestroyIntent" not in states
-    assert "RouteAfterIntent" in states
+    assert "CreateIntent" not in states
+    assert "StartGithubDelivery" in states
+
+
+def test_github_pr_delivery_machine_only_replays_publication():
+    definition = render_github_pr_delivery_definition()
+    assert definition["StartAt"] == "DeliverGithubPR"
+    assert definition["States"]["DeliverGithubPR"]["Parameters"]["publish_pending_github_pr"] is True
 
 
 @pytest.mark.parametrize(
@@ -51,7 +56,7 @@ def test_read_outer_retains_intent_create_not_confirm():
     [
         (
             render_read_outer_definition,
-            22,
+            17,
             2,
             {
                 "RunStepFolders",
@@ -72,17 +77,20 @@ def test_read_outer_retains_intent_create_not_confirm():
                 "PreparePipelineIntent",
                 "ParseCommand",
                 "FailParseCommand",
+                "RouteAction",
+                "CreateIntent",
+                "RouteAfterIntent",
             },
         ),
         (
             lambda: render_mutation_outer_definition("openci_tf_apply"),
-            23,
+            24,
             5,
             {"RenderEarlyPlaceholder", "ParseCommand", "FailParseCommand"},
         ),
         (
             lambda: render_mutation_outer_definition("openci_tf_destroy"),
-            23,
+            24,
             5,
             {"RenderEarlyPlaceholder", "ParseCommand", "FailParseCommand"},
         ),
@@ -94,7 +102,10 @@ def test_rendered_outer_state_counts_and_removed_states(
 ):
     definition = definition_loader()
     states = definition["States"]
-    assert definition["StartAt"] == "RouteAction"
+    if definition_loader is render_read_outer_definition:
+        assert definition["StartAt"] == "ValidateAndResolve"
+    else:
+        assert definition["StartAt"] == "RouteAction"
     assert len(states) == top_level_count
     assert (
         sum(

@@ -31,9 +31,15 @@ confirmation comments are deleted only by the terminal render. The confirmation
 prompt becomes the progress and the result of its run. Stale token
 sweeps touch bot-authored comments only. See GITHUB_WEBHOOK.md.
 
-The outer state machine routes the safe verbs, resolves folders, renders in-progress
-placeholders, applies locks, starts a bounded-concurrency Map, and renders final
-comments. Each webhook invocation derives a unique `run_id` from GitHub delivery
+Each read verb (`plan`, `plan_destroy`, `drift`, `report`) and each apply/destroy
+intent request runs on its own outer Step Functions state machine. Confirmed
+apply and destroy keep dedicated outer machines. Job completion defers GitHub
+PR publication (`defer_github_publication`); a separate `github-pr` machine
+retries delivery from durable registry state without re-running folders.
+
+The outer workflow resolves folders, renders in-progress placeholders, applies
+locks, starts a bounded-concurrency Map, persists terminal outcomes, and may
+start asynchronous GitHub delivery. Each webhook invocation derives a unique `run_id` from GitHub delivery
 or comment identity so synchronize replays and distinct comments never reuse S3
 execution keys. `PollDone` rejects done markers that predate engine submission.
 

@@ -16,6 +16,7 @@ from .keys import (
     run_busy_folder_sk,
     run_meta_sk,
     run_pk,
+    run_publication_pending_sk,
     run_review_only_sk,
     terminal_rank,
 )
@@ -232,8 +233,11 @@ def mark_pipeline_checkpoint_succeeded(
     pr_number: int,
     commit_hash: str,
     completed_at: int | None = None,
-) -> None:
-    """Index one successful pipeline mutation checkpoint for later progression checks."""
+) -> bool:
+    """Index one successful pipeline mutation checkpoint for later progression checks.
+
+    Return False when another writer already indexed this step for the same run identity.
+    """
     if action not in {"apply", "destroy"}:
         raise ValueError("pipeline checkpoint action must be apply or destroy")
     if not run_id or not trigger_id or not repo_name or not pipeline:
@@ -257,38 +261,70 @@ def mark_pipeline_checkpoint_succeeded(
         pipeline_sha256=pipeline_sha256,
     )
     gsi_sk = pipeline_apply_gsi_sk(completed, run_id)
-    _shared._table().update_item(
-        Key={"pk": run_pk(run_id), "sk": run_meta_sk()},
-        UpdateExpression=(
-            "SET pipeline = :pipeline, step_index = :step_index, "
-            "step_count = :step_count, pipeline_sha256 = :pipeline_sha256, "
-            "pipeline_checkpoint_completed_at = :completed_at, "
-            "gsi2pk = :gsi2pk, gsi2sk = :gsi2sk, updated_at = :updated"
-        ),
-        ConditionExpression=(
-            "attribute_exists(pk) AND trigger_id = :trigger_id AND repo_name = :repo_name "
-            "AND #action = :action AND #status = :succeeded AND "
-            "(attribute_not_exists(pipeline) OR pipeline = :pipeline) AND "
-            "(attribute_not_exists(step_index) OR step_index = :step_index) AND "
-            "(attribute_not_exists(step_count) OR step_count = :step_count) AND "
-            "(attribute_not_exists(pipeline_sha256) OR pipeline_sha256 = :pipeline_sha256)"
-        ),
-        ExpressionAttributeNames={"#action": "action", "#status": "status"},
-        ExpressionAttributeValues={
-            ":pipeline": pipeline,
-            ":step_index": api_step_index,
-            ":step_count": api_step_count,
-            ":pipeline_sha256": pipeline_sha256,
-            ":completed_at": completed,
-            ":gsi2pk": gsi_pk,
-            ":gsi2sk": gsi_sk,
-            ":updated": completed,
-            ":trigger_id": trigger_id,
-            ":repo_name": repo_name,
-            ":action": action,
-            ":succeeded": "succeeded",
-        },
-    )
+    try:
+        _shared._table().update_item(
+            Key={"pk": run_pk(run_id), "sk": run_meta_sk()},
+            UpdateExpression=(
+                "SET pipeline = :pipeline, step_index = :step_index, "
+                "step_count = :step_count, pipeline_sha256 = :pipeline_sha256, "
+                "pipeline_checkpoint_completed_at = :completed_at, "
+                "gsi2pk = :gsi2pk, gsi2sk = :gsi2sk, updated_at = :updated"
+            ),
+            ConditionExpression=(
+                "attribute_exists(pk) AND trigger_id = :trigger_id AND repo_name = :repo_name "
+                "AND #action = :action AND #status = :succeeded AND "
+                "(attribute_not_exists(pipeline) OR pipeline = :pipeline) AND "
+                "(attribute_not_exists(step_index) OR step_index = :step_index) AND "
+                "(attribute_not_exists(step_count) OR step_count = :step_count) AND "
+                "(attribute_not_exists(pipeline_sha256) OR pipeline_sha256 = :pipeline_sha256)"
+            ),
+            ExpressionAttributeNames={"#action": "action", "#status": "status"},
+            ExpressionAttributeValues={
+                ":pipeline": pipeline,
+                ":step_index": api_step_index,
+                ":step_count": api_step_count,
+                ":pipeline_sha256": pipeline_sha256,
+                ":completed_at": completed,
+                ":gsi2pk": gsi_pk,
+                ":gsi2sk": gsi_sk,
+                ":updated": completed,
+                ":trigger_id": trigger_id,
+                ":repo_name": repo_name,
+                ":action": action,
+                ":succeeded": "succeeded",
+            },
+        )
+    except ClientError as error:
+        if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
+            raise
+        return False
+    return True
+
+
+def mark_publication_checkpoint_granted(run_id: str, *, commit_hash: str) -> bool:
+    """Record that pipeline checkpoint credit was granted for this delivery bundle."""
+    if not isinstance(commit_hash, str) or len(commit_hash) != _PUBLICATION_MAX_COMMIT_HASH_LEN:
+        raise ValueError("commit_hash must be a 40-character SHA")
+    now = int(time.time())
+    try:
+        _shared._table().update_item(
+            Key={"pk": run_pk(run_id), "sk": run_publication_pending_sk()},
+            UpdateExpression="SET checkpoint_granted_at = :granted, updated_at = :updated",
+            ConditionExpression=(
+                "attribute_exists(pk) AND attribute_exists(delivered_at) "
+                "AND commit_hash = :commit_hash AND attribute_not_exists(checkpoint_granted_at)"
+            ),
+            ExpressionAttributeValues={
+                ":granted": now,
+                ":updated": now,
+                ":commit_hash": commit_hash.lower(),
+            },
+        )
+    except ClientError as error:
+        if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return False
+        raise
+    return True
 
 
 def update_run_status(
@@ -349,3 +385,78 @@ def finalize_run_if_running(run_id: str, status: str) -> None:
     except ClientError as error:
         if error.response["Error"]["Code"] != "ConditionalCheckFailedException":
             raise
+
+
+_PUBLICATION_MAX_COMMIT_HASH_LEN = 40
+
+
+def put_run_publication_pending(
+    run_id: str,
+    *,
+    commit_hash: str,
+    bundle_s3_uri: str,
+    bundle_sha256: str,
+    statuses_delivered: bool,
+) -> None:
+    """Record bounded GitHub delivery work after the run is terminal and before delivery retries."""
+    if not isinstance(commit_hash, str) or len(commit_hash) != _PUBLICATION_MAX_COMMIT_HASH_LEN:
+        raise ValueError("commit_hash must be a 40-character SHA")
+    if not isinstance(bundle_s3_uri, str) or not bundle_s3_uri.startswith("s3://"):
+        raise ValueError("bundle_s3_uri must be an s3:// URI")
+    if not isinstance(bundle_sha256, str) or len(bundle_sha256) != 64:
+        raise ValueError("bundle_sha256 must be a 64-character hex digest")
+    now = int(time.time())
+    _shared._table().put_item(
+        Item={
+            "pk": run_pk(run_id),
+            "sk": run_publication_pending_sk(),
+            "commit_hash": commit_hash.lower(),
+            "bundle_s3_uri": bundle_s3_uri,
+            "bundle_sha256": bundle_sha256,
+            "statuses_delivered": statuses_delivered,
+            "created_at": now,
+            "updated_at": now,
+            "expire_ttl": expire_ttl(now),
+        },
+        ConditionExpression="attribute_not_exists(pk) OR attribute_not_exists(delivered_at)",
+    )
+
+
+def get_run_publication_pending(run_id: str) -> dict[str, Any] | None:
+    item = _normalize(
+        _shared._table()
+        .get_item(
+            Key={"pk": run_pk(run_id), "sk": run_publication_pending_sk()},
+            ConsistentRead=True,
+        )
+        .get("Item")
+    )
+    if not item or is_expired(item):
+        return None
+    return item
+
+
+def mark_run_publication_delivered(run_id: str, *, commit_hash: str) -> bool:
+    """Mark delivery complete. Return False when another delivery already won or the head moved."""
+    if not isinstance(commit_hash, str) or len(commit_hash) != _PUBLICATION_MAX_COMMIT_HASH_LEN:
+        raise ValueError("commit_hash must be a 40-character SHA")
+    now = int(time.time())
+    try:
+        _shared._table().update_item(
+            Key={"pk": run_pk(run_id), "sk": run_publication_pending_sk()},
+            UpdateExpression="SET delivered_at = :delivered, updated_at = :updated",
+            ConditionExpression=(
+                "attribute_exists(pk) AND attribute_not_exists(delivered_at) "
+                "AND commit_hash = :commit_hash"
+            ),
+            ExpressionAttributeValues={
+                ":delivered": now,
+                ":updated": now,
+                ":commit_hash": commit_hash.lower(),
+            },
+        )
+    except ClientError as error:
+        if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return False
+        raise
+    return True

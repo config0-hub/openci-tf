@@ -8,16 +8,19 @@ OPENCI_TF_IAM = Path("infra/deploy/modules/openci_tf/iam.tf").read_text()
 
 def test_only_outer_role_policy_grants_inner_machine_start_execution():
     policy = OPENCI_TF_IAM
-    assert (
-        'Action = ["states:StartExecution"], Resource = var.run_folder_state_machine_arn'
-        in policy
-    )
-    assert 'Action = ["states:DescribeExecution", "states:StopExecution"]' in policy
+    stepfunction_policy = policy.split('resource "aws_iam_role_policy" "stepfunction"')[1]
+    assert 'Action = ["states:StartExecution"]' in stepfunction_policy
+    assert "var.run_folder_state_machine_arn" in stepfunction_policy
+    assert "local.github_pr_delivery_step_function_arn" in stepfunction_policy
+    assert 'Action = ["states:DescribeExecution", "states:StopExecution"]' in stepfunction_policy
     assert (
         ':execution:${element(split(":", var.run_folder_state_machine_arn), 6)}:*'
-        in policy
+        in stepfunction_policy
     )
-    assert "Resource = var.run_folder_state_machine_arn" in policy
+    lambda_policy = policy.split('resource "aws_iam_role_policy" "lambda"')[1].split(
+        'resource "aws_iam_role_policy_attachment" "lambda_basic"'
+    )[0]
+    assert "var.run_folder_state_machine_arn" not in lambda_policy
     assert (
         "run_folder_state_machine_arn"
         not in Path("infra/deploy/modules/run_folder/iam.tf").read_text()
@@ -58,14 +61,15 @@ def test_outer_lambda_policy_grants_only_report_all_pointer_tmp_write():
 
 def test_outer_lambda_policy_grants_pipeline_apply_step_index_query():
     lambda_policy = OPENCI_TF_IAM.split('resource "aws_iam_role_policy" "lambda"')[1].split(
-        'resource "aws_iam_role_policy" "api_lambda"'
+        'resource "aws_iam_role_policy_attachment" "lambda_basic"'
     )[0]
     assert (
         '"${aws_dynamodb_table.run_registry.arn}/index/pipeline_apply_step"' in lambda_policy
     )
+    stepfunction_policy = OPENCI_TF_IAM.split('resource "aws_iam_role_policy" "stepfunction"')[1]
     assert (
         '"${aws_dynamodb_table.run_registry.arn}/index/pipeline_apply_step"'
-        not in OPENCI_TF_IAM.split('resource "aws_iam_role_policy" "api_lambda"')[1]
+        not in stepfunction_policy
     )
 
 

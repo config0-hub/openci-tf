@@ -90,7 +90,7 @@ def _production_child_success_output(item: dict) -> dict:
 
 
 def test_rendered_catch_and_finalizer_transitions_discard_unbounded_envelopes():
-    source = Path("infra/deploy/modules/openci_tf/step_function.tf").read_text(
+    source = Path("infra/deploy/modules/openci_tf/step_function_outer_locals.tf").read_text(
         encoding="utf-8"
     )
     import re
@@ -467,7 +467,7 @@ def test_render_pr_failure_still_reaches_finalize_run_for_lock_cleanup(monkeypat
 
 
 def test_normalize_config_error_delegates_bounded_shaping_to_consumer():
-    source = Path("infra/deploy/modules/openci_tf/step_function.tf").read_text(
+    source = Path("infra/deploy/modules/openci_tf/step_function_outer_locals.tf").read_text(
         encoding="utf-8"
     )
     block = source.split("NormalizeConfigError = {", 1)[1].split("\n      }", 1)[0]

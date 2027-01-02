@@ -23,7 +23,7 @@ from src.domain.engine.failure_details import parse_failure_details
 from src.platform.aws import run_registry
 from src.services.resolve import validate_and_resolve as resolve
 from src.services.run_folder import collect
-from tests.unit.test_plan_summary import _api_row, registry  # noqa: F401
+from tests.unit.test_plan_summary import registry  # noqa: F401
 
 _TEXT = Path(__file__).parents[1] / "fixtures/apply_text"
 _TOOLS = ("terraform", "tofu")
@@ -201,15 +201,14 @@ def test_a_failed_apply_keeps_partial_work_and_the_place_of_the_error(monkeypatc
     ("init", {"init.out": "init-bad"}),
     ("validate", {"init.out": "apply-mixed", "validate.out": "validate-bad"}),
 ])
-def test_a_failed_plan_names_its_stage_in_the_api(monkeypatch, registry, tool, stage, outputs):  # noqa: F811
+def test_a_failed_plan_names_its_stage_on_the_folder_record(monkeypatch, registry, tool, stage, outputs):  # noqa: F811
     folder = _Folder(monkeypatch, registry, "plan", {key: _text(f"{tool}-{name}") for key, name in outputs.items()})
     folder.collect(error="step failed with exit code 1")
-    row = _api_row(monkeypatch)
+    rows = run_registry.list_folder_records(_RUN)
+    assert rows
+    row = rows[0]
     assert (row["failure_details"]["stage"], row["failure_details"]["file"]) == (stage, "bad.tf")
     assert "detail" in row["failure_details"] and "apply_result" not in row and "plan_counts" not in row
-    limited = _api_row(monkeypatch, classes=("manifest",))["failure_details"]
-    place = {"stage", "file", "line", "error_count"}
-    assert limited == {key: row["failure_details"][key] for key in place}
 
 
 @pytest.mark.parametrize("problem", ["stale", "denied", "missing"])

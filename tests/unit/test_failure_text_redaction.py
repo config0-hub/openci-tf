@@ -23,7 +23,9 @@ from src.platform.aws import run_registry
 from src.services.render import registry_update
 from src.services.run_folder import collect
 from tests.unit.test_outcome_evidence import _Folder
-from tests.unit.test_plan_summary import _api_row, registry  # noqa: F401
+from src.platform.aws.run_registry import list_folder_records
+from tests.unit.test_outcome_evidence import _RUN
+from tests.unit.test_plan_summary import registry  # noqa: F401
 
 _VALUE = "".join(("Qz7k", "W9pL", "3mTn", "V5xR"))
 _KEY_BODY = "".join(("MIIE", "Qz7k", "W9pL", "3mTn", "V5xR", "b8Hd"))
@@ -86,7 +88,8 @@ def test_a_failure_without_details_hides_its_secrets_everywhere(
     for done in (marker, {**marker, "error": step["output"]}):
         result = parse_result(done, folder.exec_id)
         summary, row = folder.collect(error=result.error)
-        _check_hidden(result.error, summary, row, _api_row(monkeypatch), _comments(action, row))
+        stored_row = list_folder_records(_RUN)[0]
+        _check_hidden(result.error, summary, row, stored_row, _comments(action, row))
         assert "failure_details" not in row
         assert row["status"] == "failed" and summary["succeeded"] is False
         if action == "apply":

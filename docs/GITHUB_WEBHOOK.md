@@ -153,38 +153,27 @@ ignored with no PR comment.
 
 ## Result comments
 
-A `tf plan`, `tf plan --destroy`, or `tf report` comment starts with what would
-happen to the folder:
+Plan, drift, and destroy-plan results use one layout. A multi-folder run opens with a
+markdown table: **Folder**, **Setup**, **Plan** (or **Drift**), **Security**, and **Cost**.
+Every folder appears in that one table. Plan totals use `✅ +add ~change -destroy` or
+`✅ no changes`. Drift rows use `✅ clean` or `❌ drift`.
+
+Each folder comment is one closed disclosure. Its summary line repeats the table cells.
+Inside, blockquoted nested disclosures hold setup, plan diff, security output, cost output,
+and execution links, in that order. Details stay closed by default.
 
 ```markdown
-### ⚠️ Plan for `infra/vpc`: 1 to delete, 1 to replace, 2 to create
-
-The plan prints this as 3 to add, 0 to change, 2 to destroy. A replacement counts as one add and one destroy.
-
-**To delete**
-
-- `aws_sqs_queue.jobs`
-
-**To replace**
-
-- `aws_instance.web`: deleted first, then created again, forced by `ami`
-
-Security: no findings · Cost: $12.50/mo
-
-**Next:** review the plan. To request this apply, comment `tf apply infra/vpc`. ...
+| Folder | Setup | Plan | Security | Cost |
+|--------|-------|------|----------|------|
+| `infra/vpc` | ✅ | +2 ~0 -1 | 🛑 HIGH · 1 finding | $12.50/mo |
 ```
 
-- Deletions and replacements are separate only when the plan text lists every change.
-  Otherwise the comment gives the printed total, "replacements included".
-- The replacement order and its cause appear only when the plan prints them.
-- A folder without changes is one line plus its run files.
-- `❔` means that the totals, the drift result, or the security result is not known.
-  It never means no changes.
+- `❔` means totals, drift, security, or cost evidence is missing or invalid. It never means clean.
+- A setup failure leaves the plan or drift column as `—`.
+- A folder held by another run is `⏭️ blocked` in the table. A run that cannot start names the folder and the other run in one line.
+- Deletions and replacements still appear inside the plan disclosure when the plan text lists them.
 
-A run of several folders also gets a list. Failed and unresolved folders come first,
-then deletions, replacements, and high findings, then other changes. Folders without
-changes are in a closed section at the end. A folder that another run holds is
-skipped. It has no result and nothing is pending, so comment again after that run ends.
+A `tf report` summary keeps attention-first grouping with the same five-column table shape.
 The skip notice and the list of a run that skipped a folder are separate comments. They
 never replace the progress or the results of the other run. When the other run posts the result of
 the same action and commit, the notice of that folder goes. It does not matter which of the two runs
@@ -216,6 +205,10 @@ refused. The comment shows the settings at the time of the plan. The
 If openci-tf cannot read those recorded settings, the comment says **Settings not read**. It shows no apply or
 destroy command, because it does not know whether the settings refuse it. Plan again to see it. The plan itself
 is not affected, and nothing about who or what may be applied changes.
+
+Apply and destroy results use a short title, one table with **Folder**, **Approved plan**, and
+**Apply** or **Destroy**, then closed disclosures for the approved plan, the apply or destroy
+evidence, and **Details** (execution links, pinned plan metadata, and file links).
 
 A failed folder shows every recorded error with its file and line, up to 16, and says how many are
 left out.
