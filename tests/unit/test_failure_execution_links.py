@@ -143,16 +143,36 @@ def test_failed_single_folder_report_seam_includes_execution_child(posted_bodies
     assert "CI Details" not in body
 
 
-def test_report_failure_seam_summary_has_no_execution_metadata(posted_bodies):
-    render.handler(_event("report", _outcome(status="failed")), None)
-
-    summary_posts = [item for item in posted_bodies if item["folder"] == "all"]
-    assert len(summary_posts) == 1
-    body = summary_posts[0]["body"]
+def _assert_no_ci_metadata_in_comment(body: str) -> None:
     assert "- run id:" not in body
     assert "- commit:" not in body
     assert "CI Details" not in body
     assert "CodeBuild" not in body
+
+
+def test_report_failure_seam_summary_has_no_execution_metadata(posted_bodies):
+    render.handler(_event("report", _outcome(status="failed")), None)
+
+    [folder_post] = [item for item in posted_bodies if item["folder"] == "infra/a"]
+    _assert_no_ci_metadata_in_comment(folder_post["body"])
+    assert not [item for item in posted_bodies if item["folder"] == "all"]
+
+    before = len(posted_bodies)
+    render.handler(
+        _event(
+            "report",
+            _outcome(status="failed"),
+            folders=["infra/a", "infra/b"],
+            outcomes=[
+                {**_outcome(status="failed"), "folder": "infra/a"},
+                {**_outcome(status="failed"), "folder": "infra/b"},
+            ],
+        ),
+        None,
+    )
+    summary_posts = [item for item in posted_bodies[before:] if item["folder"] == "all"]
+    assert len(summary_posts) == 1
+    _assert_no_ci_metadata_in_comment(summary_posts[0]["body"])
 
 
 def test_failed_plan_seam_marker_and_bounded_markdown_stay_intact(monkeypatch):

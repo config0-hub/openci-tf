@@ -1366,11 +1366,11 @@ def test_pipeline_apply_footer_renders_next_step_and_completion():
     }
     outcomes = [{"folder": "infra/vpc", "status": "succeeded", "succeeded": True}]
 
-    assert (
-        _pipeline_mutation_footer(event, "apply", outcomes, [])
-        == "> [!NOTE]\n> Replan with `tf plan pipeline data/primary`.\n"
-        "> After reviewing the result, post `tf apply pipeline data/primary step 2`."
-    )
+    mid_footer = _pipeline_mutation_footer(event, "apply", outcomes, [])
+    assert mid_footer == "> [!NOTE]\n> Pipeline `data/primary` recorded step 1 of 2."
+    assert "Replan with" not in mid_footer
+    assert "After reviewing" not in mid_footer
+    assert "tf apply pipeline" not in mid_footer
 
     complete_event = {
         "webhook_info": {
@@ -1379,10 +1379,12 @@ def test_pipeline_apply_footer_renders_next_step_and_completion():
             "pipeline_step_count": 2,
         }
     }
+    complete_footer = _pipeline_mutation_footer(complete_event, "apply", outcomes, [])
     assert (
-        _pipeline_mutation_footer(complete_event, "apply", outcomes, [])
+        complete_footer
         == "> [!NOTE]\n> Every step of pipeline `data/primary` has a confirmed success (2 folders applied)."
     )
+    assert "Replan with" not in complete_footer
     assert _pipeline_mutation_footer(event, "apply", [{"status": "failed"}], []) is None
 
 
@@ -1395,11 +1397,11 @@ def test_pipeline_apply_footer_destroy_renders_next_step():
         }
     }
     outcomes = [{"folder": "infra/vpc", "status": "succeeded", "succeeded": True}]
-    assert (
-        _pipeline_mutation_footer(event, "destroy", outcomes, [])
-        == "> [!NOTE]\n> Replan with `tf plan --destroy pipeline data/primary`.\n"
-        "> After reviewing the result, post `tf destroy pipeline data/primary step 2`."
-    )
+    footer = _pipeline_mutation_footer(event, "destroy", outcomes, [])
+    assert footer == "> [!NOTE]\n> Pipeline `data/primary` recorded step 1 of 2."
+    assert "Replan with" not in footer
+    assert "tf destroy pipeline" not in footer
+    assert "tf plan" not in footer
 
 
 @patch("src.domain.accounts.aliases.get_account_alias")

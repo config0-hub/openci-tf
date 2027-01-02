@@ -47,11 +47,10 @@ def test_outer_lambda_policy_grants_bounded_tmp_list_for_render():
     assert 'Action   = ["s3:DeleteObject"]' not in OPENCI_TF_IAM
 
 
-def test_outer_lambda_policy_grants_only_report_all_pointer_tmp_write():
+def test_outer_lambda_policy_grants_only_deferred_publication_tmp_writes():
     assert 'Action   = ["s3:PutObject"]' in OPENCI_TF_IAM
-    assert (
-        'Resource = "${var.tmp_bucket_arn}/openci-tf/*/pr-*/report-all.env"' in OPENCI_TF_IAM
-    )
+    assert "local.deferred_publication_tmp_writes" in OPENCI_TF_IAM
+    assert "publication/github-deliver.json" in OPENCI_TF_MAIN
     assert 'Resource = "${var.tmp_bucket_arn}/openci-tf/*"' in OPENCI_TF_IAM
     assert (
         'Action   = ["s3:PutObject"], Resource = "${var.tmp_bucket_arn}/openci-tf/*"'
@@ -73,15 +72,12 @@ def test_outer_lambda_policy_grants_pipeline_apply_step_index_query():
     )
 
 
-def test_outer_lambda_policy_grants_only_report_all_pointer_kms_data_key():
-    assert "report_all_pointer_kms_context" in OPENCI_TF_MAIN
-    assert (
-        '"kms:EncryptionContext:aws:s3:arn" = "${var.tmp_bucket_arn}/openci-tf/*/pr-*/report-all.env"'
-        in OPENCI_TF_MAIN
-    )
+def test_outer_lambda_policy_grants_only_deferred_publication_kms_data_key():
+    assert "deferred_publication_kms_context" in OPENCI_TF_MAIN
+    assert "local.deferred_publication_tmp_writes" in OPENCI_TF_MAIN
     assert 'Action    = ["kms:GenerateDataKey"]' in OPENCI_TF_IAM
     assert (
-        "Condition = merge(local.report_all_pointer_kms_context, local.foundation_kms_via_s3)"
+        "Condition = merge(local.deferred_publication_kms_context, local.foundation_kms_via_s3)"
         in OPENCI_TF_IAM
     )
     assert 'Action    = ["kms:GenerateDataKey", "kms:Encrypt"]' not in OPENCI_TF_IAM

@@ -151,6 +151,7 @@ def _probe_result() -> dict:
         "credential_expired": False,
         "steps": [],
         "error": None,
+        "step_failure": None,
         "pointers": {"done": "s3://done/1788127106246.faf33c46/done"},
         "submitted_at": 1_700_000_000.0,
     }

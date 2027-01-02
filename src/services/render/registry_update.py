@@ -32,6 +32,7 @@ def _resolve_run_id(event: dict[str, Any]) -> str:
 
 
 _CHECKED_ACTIONS = frozenset({"plan", "report", "plan_destroy"})
+_MUTATION_ACTIONS = frozenset({"apply", "destroy"})
 
 
 def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]], action: str) -> None:
@@ -78,6 +79,8 @@ def _load_folder_evidence(event: dict[str, Any], outcomes: list[dict[str, Any]],
                 raise ValueError("plan checks do not match the winning folder attempt")
             outcome["checks"] = winner["checks"]
         _attach_result(outcome, winner, verified=verified and same_attempt)
+        if action in _MUTATION_ACTIONS:
+            _attach_mutation_execution_target(_resolve_run_id(event), outcome, winner)
 
 
 def _comment_fact(event: dict[str, Any], read: Callable[[str], dict[str, Any]]) -> dict[str, Any] | None:
@@ -94,18 +97,66 @@ def _comment_fact(event: dict[str, Any], read: Callable[[str], dict[str, Any]]) 
         return None
 
 
+def _attach_mutation_execution_target(
+    run_id: str, outcome: dict[str, Any], winner: dict[str, Any]
+) -> None:
+    if outcome.get("execution_target") in {"lambda", "codebuild"}:
+        return
+    target = winner.get("execution_target")
+    if target in {"lambda", "codebuild"}:
+        outcome["execution_target"] = target
+        return
+    if not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
+        return
+    from src.platform.aws.run_registry import RunRegistryError, get_folder_submission
+
+    attempt_value = outcome.get("attempt", winner.get("attempt", 0))
+    attempt = int(attempt_value) if type(attempt_value) is int else 0
+    folder = str(outcome.get("folder") or winner.get("folder") or "")
+    if not folder or winner.get("execution_id") != outcome.get("execution_id"):
+        return
+    try:
+        submission = get_folder_submission(run_id, folder, attempt)
+    except (BotoCoreError, ClientError, RunRegistryError) as error:
+        logger.warning(
+            "folder submission not read for execution target: %s",
+            type(error).__name__,
+            extra={"run_id": run_id, "folder": folder},
+        )
+        return
+    if submission and submission.get("execution_id") == outcome.get("execution_id"):
+        recorded = submission.get("execution_target")
+        if recorded in {"lambda", "codebuild"}:
+            outcome["execution_target"] = recorded
+        else:
+            build_id = submission.get("codebuild_build_id")
+            if isinstance(build_id, str) and build_id.strip():
+                outcome["execution_target"] = "codebuild"
+
+
 def _attach_result(outcome: dict[str, Any], winner: dict[str, Any], *, verified: bool) -> None:
     """Copy the recorded result of the same attempt. It never turns a failure into a success."""
     if verified and winner.get("manifest_sha256") != outcome["manifest_sha256"]:
         return
     if verified and isinstance(winner.get("apply_result"), dict):
         outcome["apply_result"] = winner["apply_result"]
-    if outcome.get("succeeded") is True or winner.get("status") != "failed":
+    if outcome.get("succeeded") is True:
+        return
+    row_status = winner.get("status")
+    recorded = winner.get("outcome")
+    if row_status == "unknown":
+        if (
+            outcome.get("status") == "infrastructure_error"
+            and isinstance(recorded, dict)
+            and recorded.get("error")
+        ):
+            outcome["error"] = recorded["error"]
+        return
+    if row_status != "failed":
         return
     for name in ("apply_result", "failure_details"):
         if isinstance(winner.get(name), dict):
             outcome[name] = winner[name]
-    recorded = winner.get("outcome")
     # A failed child reaches the outer run as a bare infrastructure error. Its row has the cause.
     if outcome.get("status") == "infrastructure_error" and isinstance(recorded, dict) and recorded.get("error"):
         outcome["error"] = recorded["error"]

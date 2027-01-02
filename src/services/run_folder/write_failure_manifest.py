@@ -24,8 +24,13 @@ from src.domain.engine.run_artifact_layout import (
     manifest_key_for_layout,
     resolve_run_artifact_layout,
 )
-from src.domain.engine.step_terminal import probe_terminal_error
+from src.domain.engine.step_terminal import (
+    lambda_task_error_fields,
+    probe_terminal_error,
+    submission_outcome_unknown,
+)
 from src.domain.engine.summary import bounded_summary, validate_outer_child_output
+from src.core.mutation_execution_target import normalize_mutation_execution_target
 from src.platform.aws.run_registry import put_folder_attempt
 from src.platform.aws.run_registry.step_index import registry_step_index_from_state
 from src.platform.aws.s3 import get_bounded_json, put_json_create_only
@@ -68,6 +73,13 @@ def unwrap_task_input(event: dict) -> tuple[dict, object | None]:
     return event, None
 
 
+def _recorded_execution_target(event: dict) -> str | None:
+    for block in _nested_payloads(event):
+        if block.get("execution_target") is not None:
+            return normalize_mutation_execution_target(block.get("execution_target"))
+    return None
+
+
 def _nested_payloads(event: dict) -> list[dict]:
     payloads = [event]
     for key in ("probe", "result"):
@@ -94,9 +106,9 @@ def _failure_reason(event: dict) -> str:
             break
         error = payload.get("error")
         if isinstance(error, dict):
-            cause = error.get("Cause") or error.get("cause")
-            if isinstance(cause, str) and cause.strip():
-                raw_reason = cause.strip()
+            message, _ = lambda_task_error_fields(error)
+            if message:
+                raw_reason = message
                 found = True
                 break
     resolved = probe_terminal_error(
@@ -123,6 +135,30 @@ def _failure_reason(event: dict) -> str:
     if not isinstance(bounded, str):
         raise TypeError("failure manifest reason must be a string")
     return bounded
+
+
+def _terminal_registry_outcome(
+    event: dict, *, failure_reason: str, credential_expired: bool, action: str
+) -> tuple[str, dict[str, object]]:
+    read_actions = _ALLOWED_ACTIONS_BY_LANE["read"]
+    for payload in _nested_payloads(event):
+        error = payload.get("error")
+        if isinstance(error, dict):
+            message, error_type = lambda_task_error_fields(error)
+            if submission_outcome_unknown(error_type=error_type, message=message):
+                if action in read_actions:
+                    outcome: dict[str, object] = {
+                        "succeeded": False,
+                        "error": failure_reason,
+                    }
+                    if credential_expired:
+                        outcome["credential_expired"] = True
+                    return "failed", outcome
+                return "unknown", {"status": "unknown", "error": failure_reason}
+    outcome = {"succeeded": False, "error": failure_reason}
+    if credential_expired:
+        outcome["credential_expired"] = True
+    return "failed", outcome
 
 
 def _attempt(event: dict) -> int:
@@ -277,13 +313,13 @@ def _authoritative_summary(
         outcome: dict[str, object] = {"succeeded": True}
         status = "succeeded"
     else:
-        outcome = {
-            "succeeded": False,
-            "error": str(summary.get("error") or "execution failed"),
-        }
-        if _credential_expired(event):
-            outcome["credential_expired"] = True
-        status = "failed"
+        terminal_error = str(summary.get("error") or "execution failed")
+        status, outcome = _terminal_registry_outcome(
+            event,
+            failure_reason=terminal_error,
+            credential_expired=_credential_expired(event),
+            action=action,
+        )
     return summary, outcome, status
 
 
@@ -431,6 +467,7 @@ def handler(event: dict, _context: object) -> dict:
             deadline_at=raw_deadline if isinstance(raw_deadline, str) else None,
             step_index=registry_step_index_from_state(event.get("step_index")),
             checks=evidence.checks if evidence else None,
+            execution_target=_recorded_execution_target(event),
         )
     logger.info(
         "write_failure_manifest handler completed",

@@ -10,6 +10,7 @@ locals {
     ["destroy"]
   )
   mutation_lane                 = var.lane != "read"
+  integrated_mutation           = local.mutation_lane && var.install_mode == "config0-addon"
   state_machine_name            = "${var.project_name}-run-folder${local.lane_suffix}"
   resource_name_label           = "${var.project_name}-run-folder${local.lane_label}"
   engine_codebuild_project_name = local.mutation_lane ? var.engine_codebuild_project_name : ""
@@ -19,9 +20,9 @@ locals {
       { Effect = "Allow", Action = ["states:DescribeExecution"], Resource = "${replace(var.engine_codebuild_state_machine_arn, ":stateMachine:", ":execution:")}:*" },
       { Effect = "Allow", Action = ["codebuild:BatchGetBuilds", "codebuild:ListBuildsForProject"], Resource = local.engine_codebuild_project_arn },
     ] : [],
-    local.mutation_lane ? [] : [
+    (!local.mutation_lane || local.integrated_mutation) ? [
       { Effect = "Allow", Action = "lambda:InvokeFunction", Resource = var.engine_init_lambda_arn },
-    ],
+    ] : [],
   )
 }
 data "aws_caller_identity" "current" {}

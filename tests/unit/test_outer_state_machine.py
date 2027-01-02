@@ -97,6 +97,20 @@ def test_uncatchable_outer_failures_have_registry_finalization_backstop():
     assert 'principal     = "events.amazonaws.com"' in EXECUTION_EVENTS_SOURCE
 
 
+def test_route_after_github_delivery_cannot_skip_finalize_on_render_failure():
+    delivery_route = _state_block(SOURCE, "RouteAfterGithubDelivery")
+    assert 'Default = "Done"' in delivery_route
+    assert 'Next = "FinalizeRun"' in delivery_route
+    assert "render_flags.execution_failed" in delivery_route
+    delivery_start = _state_block(SOURCE, "StartGithubDelivery")
+    assert 'Next = "RouteAfterGithubDelivery"' in delivery_start
+    assert "Retry" in delivery_start
+    assert "States.ServiceException" in delivery_start
+    assert 'Next = "GithubDeliveryStartFailed"' in delivery_start
+    assert 'Next = "Done"' not in delivery_start.split("Catch")[1]
+    assert 'Error = "GithubDeliveryStartFailed"' in _state_block(SOURCE, "GithubDeliveryStartFailed")
+
+
 def test_render_pr_failure_finalizes_then_fails_instead_of_done():
     render_pr = _state_block(SOURCE, "RenderPR")
     assert 'Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FinalizeAfterRenderFailure" }]' in render_pr
@@ -121,7 +135,9 @@ def test_render_pr_failure_finalizes_then_fails_instead_of_done():
     assert 'Error = "PipelineFailed"' in pipeline_failed
     render_pipeline_failure = _state_block(SOURCE, "RenderPipelineFailure")
     assert 'local.lambda_arns["render-pr"]' in render_pipeline_failure
-    assert 'Next       = "FinalizeRun"' in render_pipeline_failure
+    assert "defer_github_publication = true" in render_pipeline_failure
+    assert 'ResultPath = "$.render_flags"' in render_pipeline_failure
+    assert 'Next       = "RouteAfterRender"' in render_pipeline_failure
     assert 'Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FinalizeRun" }]' in render_pipeline_failure
 
 
@@ -385,10 +401,10 @@ def test_merged_intent_failure_comment_keeps_routed_action(monkeypatch):
 
 
 def test_render_pipeline_failure_preserves_state_for_finalize():
-    """Live bug: RenderPipelineFailure without ResultPath replaced the state, so
+    """Live bug: RenderPipelineFailure with ResultPath $ replaced the state, so
     FinalizeRun lost map_items/outcomes and never released folder locks."""
     block = _state_block(SOURCE, "RenderPipelineFailure")
-    assert "ResultPath = null" in block
+    assert 'ResultPath = "$.render_flags"' in block
 
 
 def test_failure_marker_pass_states_preserve_state():

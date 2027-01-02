@@ -34,9 +34,8 @@ def collect_task_parameters(state: dict[str, Any], *, mutation: bool) -> dict[st
     build_id = result.get("codebuild_build_id")
     if isinstance(build_id, str) and build_id:
         params["codebuild_build_id"] = build_id
-    step_failure = result.get("step_failure")
-    if isinstance(step_failure, dict):
-        params["step_failure"] = step_failure
+    if "step_failure" in result:
+        params["step_failure"] = result["step_failure"]
     return params
 
 

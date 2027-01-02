@@ -101,7 +101,8 @@ def test_report_summary_header_counts_folders():
         action="report",
     )
     assert rendered.startswith("## Report of 1 folder: 1 unchanged")
-    assert "- ✅ `infra/a`: no resource changes" in rendered
+    assert "| `infra/a` |" in rendered.split("<details>", 1)[0]
+    assert "###" not in rendered
 
 
 def test_report_summary_priority_ordering():
@@ -136,9 +137,10 @@ def test_report_summary_priority_ordering():
     assert rendered.startswith(
         "## Report of 7 folders: 1 failed, 1 unknown, 1 with deletions or replacements, 1 with other changes, 3 unchanged"
     )
-    attention = rendered.split("### Failed or unresolved", 1)[1].split("<details>", 1)[0]
-    positions = [
-        attention.index(f"`{folder}`")
+    table = rendered.split("<details>", 1)[0]
+    assert "###" not in rendered
+    folders_in_table = [
+        folder
         for folder in (
             "a-failed",
             "b-unknown",
@@ -146,10 +148,13 @@ def test_report_summary_priority_ordering():
             "d-high",
             "e-medium",
             "f-drift",
+            "z-clean",
         )
+        if f"`{folder}`" in table
     ]
+    positions = [table.index(f"`{folder}`") for folder in folders_in_table]
     assert positions == sorted(positions)
-    assert "`z-clean`" not in attention
+    assert len(folders_in_table) == 7
 
 
 def test_report_summary_tie_breaks_by_folder_path():
@@ -162,8 +167,8 @@ def test_report_summary_tie_breaks_by_folder_path():
         "infra/b": _artifacts(plan="Plan: 1 to add, 0 to change, 0 to destroy"),
     }
     rendered = summary(outcomes, artifacts, action="report")
-    attention = rendered.split("### Other changes", 1)[1]
-    assert attention.index("`infra/a`") < attention.index("`infra/b`")
+    table = rendered.split("<details>", 1)[0]
+    assert table.index("`infra/a`") < table.index("`infra/b`")
 
 
 def test_report_summary_shows_every_non_clean_row_and_collapses_clean():
@@ -178,17 +183,13 @@ def test_report_summary_shows_every_non_clean_row_and_collapses_clean():
         "infra/also-clean": _artifacts(),
     }
     rendered = summary(outcomes, artifacts, action="report")
-    assert "### Other changes" in rendered
-    assert rendered.count("<details>") == 1
-    clean_section = rendered.split("✅ 2 folders without changes", 1)[1]
-    assert "`infra/clean`" in clean_section
-    assert "`infra/also-clean`" in clean_section
-    attention_section = rendered.split("### Other changes", 1)[1].split(
-        "✅ 2 folders without changes", 1
-    )[0]
-    assert "`infra/drift`" in attention_section
-    assert "`infra/clean`" not in attention_section
-    assert "`infra/also-clean`" not in attention_section
+    table = rendered.split("<details>", 1)[0]
+    assert "###" not in rendered
+    assert "`infra/drift`" in table
+    assert "`infra/clean`" in table
+    assert "`infra/also-clean`" in table
+    assert "without changes" not in rendered
+    assert rendered.count("<details>") >= 1
 
 
 def test_report_summary_all_clean_verdict():
@@ -197,8 +198,10 @@ def test_report_summary_all_clean_verdict():
         {"infra/a": _artifacts(), "infra/b": _artifacts()},
         action="report",
     )
+    table = rendered.split("<details>", 1)[0]
     assert "###" not in rendered
-    assert "<summary>✅ 2 folders without changes</summary>" in rendered
+    assert "`infra/a`" in table and "`infra/b`" in table
+    assert "<details>" in rendered
 
 
 def test_report_folder_shows_a_short_plan_without_a_click():
@@ -213,12 +216,12 @@ def test_report_folder_shows_a_short_plan_without_a_click():
         _artifacts(plan=plan_body),
         **_report_link_kwargs(),
     )
-    assert rendered.startswith("### ⚠️ Report for `infra/a`: 1 to destroy, replacements included, 1 to add\n")
+    assert rendered.startswith("## Report of 1 folder:")
     visible = rendered.split("<details>", 1)[0]
-    assert "```diff" in visible
-    assert "+ resource aws_instance.example" in visible
-    assert "- resource aws_instance.old" in visible
-    assert rendered.count("<details>") == 1
+    assert "```diff" not in visible
+    assert "+ resource aws_instance.example" in rendered
+    assert "- resource aws_instance.old" in rendered
+    assert "<summary>Plan" in rendered
 
 
 def test_report_folder_inline_plan_preserves_add_change_destroy():
@@ -234,7 +237,7 @@ def test_report_folder_inline_plan_preserves_add_change_destroy():
         _artifacts(plan=plan_body),
         **_report_link_kwargs(),
     )
-    assert ": 1 to destroy, replacements included, 2 to add, 3 to change\n" in rendered
+    assert "| `infra/a` |" in rendered
     assert "+ resource aws_s3_bucket.new" in rendered
 
 
@@ -261,9 +264,12 @@ def test_report_folder_collapsible_sections_have_informative_summaries():
         **_report_link_kwargs(),
     )
     visible = rendered.split("<details>", 1)[0]
-    assert visible.startswith("### Report for `infra/a`: 1 to add\n")
-    assert "Security: 🛑 HIGH, 2 findings · Cost: $12.50/mo" in visible
-    assert re.findall(r"<summary>(.*?)</summary>", rendered) == ["Security findings and cost", "Run details and files"]
+    assert visible.startswith("## Report of 1 folder:")
+    assert "| `infra/a` |" in visible
+    summaries = re.findall(r"<summary>(.*?)</summary>", rendered)
+    assert "Run details and files" in summaries
+    assert any("Security" in summary for summary in summaries)
+    assert any(summary.startswith("infra/a") or summary.startswith("Plan") for summary in summaries)
     assert "Result #1 HIGH bad" in rendered
     assert "Monthly cost $12.50" in rendered
     assert _ACCOUNT not in visible
@@ -313,7 +319,7 @@ def test_plan_summary_uses_unified_report_layout():
         action="plan",
     )
     assert "| Folder | Setup | Plan | Security | Cost |" in rendered
-    assert "| `infra/a` | ✅ | ✅ no changes |" in rendered
+    assert "| `infra/a` | ✅ | ✅ +0 ~0 -0 |" in rendered
 
 
 def test_report_summary_keeps_valid_security_when_plan_is_unknown():
@@ -341,8 +347,10 @@ def test_report_summary_skipped_and_pending_are_honest_not_high_risk_alerts():
         action="report",
     )
     assert rendered.startswith("## Report of 2 folders: 2 skipped")
-    assert "- ⏭️ `infra/skipped`: not run" in rendered
-    assert "- ⏭️ `infra/pending`: skipped, another run holds this folder" in rendered
+    table = rendered.split("<details>", 1)[0]
+    assert "`infra/skipped`" in table and "`infra/pending`" in table
+    assert "⏭️" in table
+    assert "###" not in rendered
     assert "⏳" not in rendered
 
 
@@ -352,8 +360,10 @@ def test_report_summary_unknown_status_needs_attention_even_with_clean_artifacts
         {"infra/unknown": _artifacts()},
         action="report",
     )
-    assert "### Failed or unresolved\n\n- ❔ `infra/unknown`: result unknown" in rendered
-    assert "✅" not in rendered
+    table = rendered.split("<details>", 1)[0]
+    assert "###" not in rendered
+    assert "`infra/unknown`" in table and "❔" in table
+    assert "✅ `infra/unknown`" not in rendered
 
 
 def test_report_security_summary_distinguishes_critical():
@@ -393,7 +403,9 @@ def test_report_folder_invalid_tfsec_evidence_renders_unknown_security():
             _artifacts(tfsec=payload, tfsec_output=""),
             **_report_link_kwargs(),
         )
-        assert "Security: ❔ result unknown" in rendered
+        assert "| ❔ |" in rendered.split("<details>", 1)[0]
+        assert "Security ❔" in rendered
+        assert "Security output unavailable." in rendered
         assert "no findings" not in rendered
 
 
@@ -404,9 +416,10 @@ def test_clean_report_folder_is_one_line_plus_files():
         _artifacts(),
         **_report_link_kwargs(),
     )
-    first, rest = rendered.split("\n\n", 1)
-    assert first == "✅ **No resource changes in `infra/a`.** Security: no findings · Cost: $0/mo"
-    assert rest.startswith("<details>\n<summary>Run details and files</summary>")
+    assert rendered.startswith("## Report of 1 folder: 1 unchanged")
+    assert "| Folder | Setup | Plan | Security | Cost |" in rendered
+    assert "```diff" not in rendered.split("<details>", 1)[0]
+    assert "<summary>Run details and files</summary>" in rendered
 
 
 def test_report_folder_artifacts_use_authenticated_console_links():

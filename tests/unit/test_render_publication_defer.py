@@ -63,7 +63,7 @@ def _patch_render_env(
     monkeypatch.setattr(render, "GitHubClient", lambda _: github)
     monkeypatch.setattr(render, "list_text_prefix", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(render, "_load_folder_evidence", lambda *_args, **_kwargs: None)
-    monkeypatch.setattr(render, "_retire_answered_skip_notices", lambda *_: None)
+    monkeypatch.setattr(render, "_retire_answered_skip_notices", lambda *_a, **_k: None)
     monkeypatch.setattr("src.services.unmerged_apply.get_folder_submission", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         render.boto3,
@@ -124,12 +124,16 @@ def test_defer_terminalizes_before_bundle_and_releases_locks_after(monkeypatch: 
 
     monkeypatch.setattr(render, "save_publication_bundle", _save)
 
-    def _persist_terminal(*args: Any, **kwargs: Any) -> str:
-        calls["persist"].append("terminal_job")
-        release_order.append("terminal")
+    def _persist_folders(*args: Any, **kwargs: Any) -> str:
+        calls["persist"].append("folder_rows")
+        release_order.append("folders")
         return "succeeded"
 
-    monkeypatch.setattr(render, "_persist_terminal_job_result", _persist_terminal)
+    def _terminalize(*args: Any, **kwargs: Any) -> None:
+        release_order.append("terminal")
+
+    monkeypatch.setattr(render_registry, "_persist_folder_records", _persist_folders)
+    monkeypatch.setattr(render_registry, "_terminalize_run_registry", _terminalize)
     monkeypatch.setattr(render.CommitStatusPublisher, "publish", lambda *a, **k: True)
 
     result = render.handler({**_event(action="drift"), "defer_github_publication": True}, object())
@@ -138,7 +142,7 @@ def test_defer_terminalizes_before_bundle_and_releases_locks_after(monkeypatch: 
     assert result["rendered"] is False
     assert result["execution_failed"] is False
     assert github.posted == []
-    assert release_order == ["terminal", "bundle"]
+    assert release_order == ["folders", "bundle", "terminal"]
     assert len(calls["lock_release"]) == 1
     assert saved and saved[0]["statuses_delivered"] is True
     assert saved[0]["bundle"]["terminal"] == "succeeded"
@@ -298,6 +302,7 @@ class _InMemoryPublicationStore:
         from src.services.render import publication as pub
 
         store = self
+        store.report_pointer_published: dict[str, int] = {}
 
         def _put(
             run_id: str,
@@ -328,6 +333,8 @@ class _InMemoryPublicationStore:
                 extras["delivered_at"] = delivered_at
             if run_id in store.checkpoint_granted:
                 extras["checkpoint_granted_at"] = store.checkpoint_granted[run_id]
+            if run_id in store.report_pointer_published:
+                extras["report_pointer_published_at"] = store.report_pointer_published[run_id]
             return {**row, **extras}
 
         monkeypatch.setattr(run_rows, "get_run_publication_pending", _get)
@@ -344,6 +351,19 @@ class _InMemoryPublicationStore:
 
         monkeypatch.setattr(run_rows, "mark_run_publication_delivered", _mark)
         monkeypatch.setattr(pub, "mark_run_publication_delivered", _mark)
+
+        def _mark_report_pointer(run_id: str, *, commit_hash: str) -> bool:
+            row = store.pending.get(run_id)
+            if not row or row.get("commit_hash") != commit_hash.lower():
+                return False
+            if not store.delivered.get(run_id) or store.report_pointer_published.get(run_id):
+                return False
+            store.report_pointer_published[run_id] = 1
+            return True
+
+        monkeypatch.setattr(
+            run_rows, "mark_publication_report_pointer_published", _mark_report_pointer
+        )
 
         def _already_delivered(run_id: str, *, commit_hash: str) -> bool:
             row = store.pending.get(run_id)
@@ -431,7 +451,7 @@ def test_deferred_pipeline_failure_then_delivery_handler_posts_comment(
     calls = _patch_render_env(monkeypatch, github)
     monkeypatch.setattr(render, "_load_folder_rows", lambda *_a, **_k: [])
     monkeypatch.setattr(render, "_recorded_stop_reason", lambda *_a, **_k: "resolution stopped")
-    monkeypatch.setattr(render, "_stopped_mutation_links", lambda *_a, **_k: ({}, frozenset()))
+    monkeypatch.setattr(render, "_stopped_mutation_links", lambda *_a, **_k: ({}, frozenset(), {}))
     monkeypatch.setattr(
         render,
         "_delete_and_repost_unmanaged",
@@ -599,10 +619,96 @@ def test_idempotent_delivery_grants_checkpoint_credit_after_interrupted_grant(
     assert github.posted == []
 
 
+def test_idempotent_delivery_retries_report_all_pointer_after_pointer_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _InMemoryPublicationStore()
+    store.install(monkeypatch)
+    store.attach_save(monkeypatch)
+    github = CommentClient()
+    _patch_render_env(monkeypatch, github)
+    monkeypatch.setattr(render.CommitStatusPublisher, "publish", lambda *a, **k: True)
+    monkeypatch.setattr(render, "_plan_artifact_metadata", lambda *a, **k: None)
+    render.handler(
+        {
+            **_event(action="report"),
+            "defer_github_publication": True,
+            "all_flag": True,
+            "outcomes": [
+                {
+                    **_event()["outcomes"][0],
+                    "pointers": {"plan_metadata": "s3://tmp/x", "manifest": "s3://tmp/y"},
+                }
+            ],
+        },
+        object(),
+    )
+    pointer_calls: list[dict[str, Any]] = []
+    failures_left = {"n": 1}
+
+    def publish(**kwargs: Any) -> None:
+        pointer_calls.append(kwargs)
+        if failures_left["n"]:
+            failures_left["n"] -= 1
+            raise RuntimeError("lost pointer")
+
+    monkeypatch.setattr(render, "_publish_report_all_pointer", publish)
+    deliver = {
+        "publish_pending_github_pr": True,
+        "run_id": _event()["run_id"],
+        "webhook_info": {
+            "repo_name": "org/repo",
+            "pr_number": 7,
+            "commit_hash": "a" * 40,
+        },
+        "settings": {"ssm_openci_tf_github_token": "/token"},
+    }
+    with pytest.raises(RuntimeError, match="lost pointer"):
+        render.handler({**deliver, "action": "report"}, object())
+    posted_after_first = len(github.posted)
+    retry = render.handler({**deliver, "action": "report"}, object())
+    assert retry.get("idempotent") is True
+    assert len(pointer_calls) == 2
+    assert posted_after_first == 1
+    assert len(github.posted) == posted_after_first
+
+
+def test_deferred_prepare_skips_holder_github_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    from requests import HTTPError
+
+    from tests.unit import test_outcome_lifecycle as lifecycle
+
+    store = _InMemoryPublicationStore()
+    store.install(monkeypatch)
+    store.attach_save(monkeypatch)
+    github = CommentClient()
+    calls = _patch_render_env(monkeypatch, github)
+    monkeypatch.setattr(render.CommitStatusPublisher, "publish", lambda *a, **k: True)
+    monkeypatch.setattr(render, "_plan_artifact_metadata", lambda *a, **k: None)
+
+    def fail_lookup(*_args: Any, **_kwargs: Any) -> None:
+        raise HTTPError("429")
+
+    monkeypatch.setattr(github, "find_comments_by_body_substring", fail_lookup)
+    result = render.handler(
+        {
+            **_event(action="plan"),
+            "defer_github_publication": True,
+            "folders": ["infra/a", "infra/b"],
+            "outcomes": [_event()["outcomes"][0]],
+            "skipped": [lifecycle._busy("infra/b")],
+        },
+        object(),
+    )
+    assert result["pending_publication"] is True
+    assert calls["persist"] or calls["terminalize"]
+    assert store._last_bundle_raw
+
+
 def test_replay_replaces_recorded_publication_refs_with_posted_comment_urls() -> None:
     repo, pr = "org/repo", 7
-    folder_ref = "0"
-    summary_ref = "2"
+    folder_ref = "000000"
+    summary_ref = "000002"
     folder_pending = publication_ref_url(repo, pr, folder_ref)
     summary_pending = publication_ref_url(repo, pr, summary_ref)
     summary_body = f"See [`infra/a`]({folder_pending})"
@@ -655,4 +761,4 @@ def test_replay_replaces_recorded_publication_refs_with_posted_comment_urls() ->
     assert delivery.delete_and_repost(
         lambda *_a, **_k: 99, None, repo, pr, "x", "plan", "infra/a"
     ) == 0
-    assert delivery.last_comment_ref == "0"
+    assert delivery.last_comment_ref == "000000"

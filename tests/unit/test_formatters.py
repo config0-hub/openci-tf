@@ -49,7 +49,7 @@ def test_summary_plan_destroy_uses_destroy_output_and_security():
         action="plan_destroy",
     )
     assert "## Destroy plan of 1 folder" in rendered
-    assert "| `infra/vpc` | ✅ | ✅ +0 ~0 -2 | ✅ none | — |" in rendered
+    assert "| `infra/vpc` | ✅ | ✅ +0 ~0 -2 | — | — |" in rendered
 
 
 def test_summary_plan_run_with_adds_only_shows_counts():
@@ -85,7 +85,7 @@ def test_summary_plan_run_with_zero_delta_shows_no_changes():
         },
         action="plan",
     )
-    assert "| `infra/vpc` | ✅ | ✅ no changes | ✅ none | ✅ $0/mo |" in rendered
+    assert "| `infra/vpc` | ✅ | ✅ +0 ~0 -0 | ✅ none | ✅ $0/mo |" in rendered
     assert "without required review" not in rendered
 
 
@@ -140,6 +140,11 @@ def test_folder_and_pipeline_drift_use_collect_result_before_plan_text(result, p
     assert comment.startswith("<details>") or comment.startswith("###")
     listed = summary([outcome], {folder: artifacts}, action="drift", steps=[[folder]])
     assert f"| `{folder}`" in listed and plan_cell in listed
+    if result.get("drift_detected") is True and outcome.get("succeeded") is not False:
+        assert "<summary>Drift ❌</summary>" in comment
+        assert "<summary>Drift ✅</summary>" not in comment
+    elif result.get("drift_detected") is None and outcome.get("succeeded") is not False:
+        assert "<summary>Drift ❔</summary>" in comment
 
 
 def test_drift_needs_no_text_and_report_still_uses_plan_counts():
@@ -180,6 +185,46 @@ def test_summary_table_uses_real_artifact_producer_shapes():
     assert "| `broken` |" in rendered and "❌ failed" in rendered
     assert "| `drift` |" in rendered and "✅ +0 ~1 -0" in rendered
     assert "| `good` |" in rendered and "❔" in rendered
+
+
+def test_single_folder_bare_delivery_has_no_visible_summary_table():
+    artifacts = _with_setup(
+        {
+            "tf/plan.out": "Plan: 1 to add, 0 to change, 0 to destroy",
+            "tfsec.json": '{"results":[]}',
+            "infracost.json": '{"totalMonthlyCost":"0"}',
+        }
+    )
+    rendered = folder_comment(
+        "infra/a",
+        {"status": "succeeded", "account_id": "123456789012", "succeeded": True},
+        artifacts,
+        action="plan",
+    )
+    before_details = rendered.split("<details>", 1)[0]
+    assert "| Folder | Setup | Plan |" not in before_details
+
+
+def test_single_folder_compact_delivery_shows_title_table_then_one_collapsed_block():
+    artifacts = _with_setup(
+        {
+            "tf/plan.out": "Plan: 1 to add, 0 to change, 0 to destroy",
+            "tfsec.json": '{"results":[]}',
+            "infracost.json": '{"totalMonthlyCost":"0"}',
+        }
+    )
+    rendered = folder_comment(
+        "infra/a",
+        {"status": "succeeded", "account_id": "123456789012", "succeeded": True},
+        artifacts,
+        action="plan",
+        include_compact_summary=True,
+    )
+    visible = rendered.split("<details>", 1)[0]
+    assert visible.startswith("## Plan of 1 folder:")
+    assert "| `infra/a` | ✅ | ✅ +1 ~0 -0 |" in visible
+    assert rendered.count("| Folder | Setup | Plan |") == 1
+    assert "<summary>infra/a · Plan" in rendered
 
 
 def test_folder_comment_for_plan_starts_with_collapsed_summary():
@@ -267,7 +312,8 @@ def test_folder_comment_report_cannot_be_applied():
         tmp_bucket="tmp-bucket",
         region="us-east-1",
     )
-    assert rendered.startswith("### Report for `infra/good`:")
+    assert rendered.startswith("## Report of 1 folder:")
+    assert "| `infra/good` |" in rendered
     assert "```diff" in rendered
     assert "**Next:**" not in rendered
     assert "tf apply" not in rendered

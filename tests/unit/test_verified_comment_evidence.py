@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -311,7 +312,14 @@ def test_a_changed_scan_result_is_not_shown_as_clean(github: FakeGitHub, stored:
     run.write("tfsec.json", '{"findings":[]}'[:-1] + "}")
     body = _post(github, _event("plan", run.outcome))
     assert "1 to delete, 2 to replace" in body
-    assert "no findings" not in body and "Security: ❔ result unknown" in body
+    assert "| Security | Cost |" in body
+    assert re.search(r"\| `infra/a` \| [^|]+ \| [^|]+ \| ❔ \|", body)
+    assert "<summary>Security ❔</summary>" in body
+    assert "Security output unavailable." in body
+    assert "Security: no findings" not in body
+    assert "Structured scan results reported no findings." not in body
+    assert "Security ✅ none" not in body
+    assert "tfsec.json]" not in body
 
 
 def test_verified_drift_stays_when_the_plan_text_was_changed(github: FakeGitHub, stored: FakeS3) -> None:
@@ -395,9 +403,10 @@ def test_pipeline_preview_withholds_unverified_plan_text(
     event = _event("plan", good.outcome, bad.outcome, pipeline_plan_focus=True, steps=[["infra/a"], ["infra/b"]])
     event["webhook_info"]["pipeline"] = "core"
     body = _post(github, event)
-    assert "Step 1/2 · ⚠️ `infra/a`: 1 to delete, 2 to replace" in body and "matches the configuration" not in body
+    assert "| 1/2 | `infra/a` | ⚠️ 1 to delete, 2 to replace, 1 to create, 2 to update |" in body
+    assert "matches the configuration" not in body
     if damaged:
-        assert "Step 2/2 · ❔ `infra/b`: change totals unknown" in body
+        assert "| 2/2 | `infra/b` | ❔ change totals unknown |" in body
         assert "a folder without a result is not clean" not in body and "**Next:**" not in body
         assert f"The plan text of `infra/b` is not shown: `[artifact rejected: {_REASON}]`." in body
     else:

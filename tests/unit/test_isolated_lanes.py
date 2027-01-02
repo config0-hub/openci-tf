@@ -211,17 +211,17 @@ def test_mutation_inner_probe_and_collect_keep_build_id_optional():
     assert "codebuild_build_id.$" not in states["CollectMutation"]["Parameters"]
 
 
-def test_inner_collect_keeps_probe_step_failure_optional():
-    """Probe omits step_failure on success and on failures without bounded step output."""
+def test_inner_collect_wires_probe_step_failure_with_safe_null():
+    """ProbeDone always sets step_failure (object or null) so Collect JSONPath never raises Runtime."""
     from tests.helpers.rendered_run_folder_asl import load_rendered_run_folder_definition
 
     for lane in ("read", "apply", "destroy"):
         collect_name = "CollectMutation" if lane != "read" else "Collect"
         params = load_rendered_run_folder_definition(lane)["States"][collect_name]["Parameters"]
-        assert "step_failure.$" not in params
+        assert params["step_failure.$"] == "$.probe.step_failure"
     inner = READ_INNER
-    assert '"step_failure.$"' not in _state_block(inner, "Collect")
-    assert '"step_failure.$"' not in _state_block(inner, "CollectMutation")
+    assert '"step_failure.$"        = "$.probe.step_failure"' in _state_block(inner, "Collect")
+    assert '"step_failure.$"        = "$.probe.step_failure"' in _state_block(inner, "CollectMutation")
 
 
 def test_read_inner_rendered_poll_does_not_require_codebuild_build_id():

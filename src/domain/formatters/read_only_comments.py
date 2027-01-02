@@ -80,7 +80,7 @@ def bounded_scan_text(text: str, *, max_chars: int = _SCAN_OUTPUT_CHARS) -> str:
 def init_status_icon(text: str) -> str:
     if not text:
         return "❔"
-    return "✅" if "successfully initialized" in _strip_ansi(text).lower() else "❌"
+    return "✅" if "successfully initialized" in _strip_ansi(text).lower() else "❔"
 
 
 def validate_status_icon(text: str) -> str:
@@ -107,8 +107,6 @@ def plan_counts_text(counts: tuple[int, int, int] | None) -> str:
     if counts is None:
         return "❔"
     add, change, destroy = counts
-    if not any(counts):
-        return "✅ no changes"
     return f"✅ {add:+d} ~{change} -{destroy}"
 
 
@@ -153,7 +151,10 @@ def security_status_icon(tfsec_json: str) -> str:
     return "❔"
 
 
-def security_table_label(tfsec_json: str) -> str:
+def security_table_label(tfsec_json: str, *, scans: bool = True, tfsec_output: str = "") -> str:
+    del tfsec_output
+    if not scans:
+        return "—"
     security, count = tfsec_summary_line(tfsec_json)
     if security == "clean":
         return "✅ none"
@@ -208,20 +209,44 @@ def folder_collapse_title(folder: str, row: TableRow, *, drift: bool) -> str:
     )
 
 
-def setup_collapsible(init_text: str, validate_text: str, *, wrap_collapsed: _WrapCollapsedFn) -> str:
-    body = "\n".join(
+def setup_collapsible(
+    init_text: str,
+    validate_text: str,
+    *,
+    wrap_collapsed: _WrapCollapsedFn,
+    note: str = "",
+) -> str:
+    parts: list[str] = []
+    if note:
+        parts.append(note)
+    parts.extend(
         [
             f"terraform init {init_status_icon(init_text)}",
             f"terraform validate {validate_status_icon(validate_text)}",
         ]
     )
+    if init_text.strip():
+        parts.append(f"**init.out**\n\n```\n{bounded_scan_text(init_text)}\n```")
+    if validate_text.strip():
+        parts.append(f"**validate.out**\n\n```\n{bounded_scan_text(validate_text)}\n```")
+    body = "\n\n".join(parts)
     return child_collapsible(f"Setup {setup_status_icon(init_text, validate_text)}", body, wrap_collapsed=wrap_collapsed)
+
+
+def drift_collapsible_icon(*, changes_detected: bool | None) -> str:
+    """Icon for nested drift evidence. Uses Collect's bool only, not plan text counts."""
+    if changes_detected is True:
+        return "❌"
+    if changes_detected is False:
+        return "✅"
+    return "❔"
 
 
 def plan_collapsible(
     plan_text: str,
     *,
     drift: bool,
+    changes_detected: bool | None = None,
     plan_view_factory: Callable[[str, int], PlanDiff],
     plan_fence: Callable[[PlanDiff, str], str],
     fenced_block: _FenceFn,
@@ -246,31 +271,53 @@ def plan_collapsible(
         counts = (int(parsed.get("add", 0)), int(parsed.get("change", 0)), int(parsed.get("destroy", 0)))
     if drift:
         label = "Drift"
-        icon = "❌" if counts and any(counts) else "✅" if counts is not None else "❔"
+        icon = drift_collapsible_icon(changes_detected=changes_detected)
     else:
         label = "Plan"
         icon = "❔" if counts is None else "✅"
     return child_collapsible(f"{label} {icon}", body, wrap_collapsed=wrap_collapsed)
 
 
-def tfsec_collapsible(tfsec_json: str, tfsec_output: str, *, fenced_block: _FenceFn, wrap_collapsed: _WrapCollapsedFn) -> str:
+def tfsec_collapsible(
+    tfsec_json: str,
+    tfsec_output: str,
+    *,
+    scans: bool,
+    fenced_block: _FenceFn,
+    wrap_collapsed: _WrapCollapsedFn,
+) -> str:
+    if not scans:
+        return scan_not_run_collapsible("Security", wrap_collapsed=wrap_collapsed)
     if tfsec_json and _artifact_skipped(tfsec_json, "not run"):
-        return ""
-    security, _ = tfsec_summary_line(tfsec_json) if tfsec_json else ("unknown", None)
+        return child_collapsible("Security —", "Security scan not run.", wrap_collapsed=wrap_collapsed)
+    security, finding_count = tfsec_summary_line(tfsec_json) if tfsec_json else ("unknown", None)
     if security == "unknown":
         return child_collapsible(
             "Security ❔",
             "Security output unavailable.",
             wrap_collapsed=wrap_collapsed,
         )
-    readable = bounded_scan_text(tfsec_output) if tfsec_output else ""
-    if not readable.strip():
-        readable = "Security output unavailable."
+    readable = bounded_scan_text(tfsec_output) if _strip_ansi(tfsec_output).strip() else ""
+    if security == "clean" and not readable.strip():
+        readable = "Structured scan results reported no findings."
+    elif not readable.strip():
+        if finding_count:
+            noun = "finding" if finding_count == 1 else "findings"
+            readable = (
+                f"Structured scan results reported {finding_count} {noun}. "
+                "Raw scanner output is not in the run files."
+            )
+        else:
+            readable = "Structured scan results recorded a finding. Raw scanner output is not in the run files."
     return child_collapsible(
         f"Security {security_status_icon(tfsec_json)}",
         fenced_block(readable),
         wrap_collapsed=wrap_collapsed,
     )
+
+
+def scan_not_run_collapsible(kind: str, *, wrap_collapsed: _WrapCollapsedFn) -> str:
+    return child_collapsible(f"{kind} —", "—", wrap_collapsed=wrap_collapsed)
 
 
 def infracost_collapsible(
@@ -282,7 +329,7 @@ def infracost_collapsible(
     wrap_collapsed: _WrapCollapsedFn,
 ) -> str:
     if not scans:
-        return ""
+        return scan_not_run_collapsible("Cost", wrap_collapsed=wrap_collapsed)
     if infracost_json and _artifact_skipped(infracost_json, "not run"):
         return ""
     monthly = extract_infracost_monthly(infracost_json)
@@ -318,8 +365,8 @@ def build_table_row(
 ) -> TableRow:
     init_text = artifacts.get("init.out", "")
     validate_text = artifacts.get("validate.out", "")
-    setup_icon = setup_status_icon(init_text, validate_text)
-    setup_bad = setup_failed(init_text, validate_text)
+    setup_bad = False if busy or skipped else setup_failed(init_text, validate_text)
+    setup_icon = "—" if busy or skipped else setup_status_icon(init_text, validate_text)
     drift = action == "drift"
     if failed:
         plan_cell = "❌ failed"
@@ -342,8 +389,12 @@ def build_table_row(
     elif security == "unknown":
         security_cell = "❔"
     else:
-        security_cell = security_table_label(artifacts.get("tfsec.json", ""))
-    if action == "plan_destroy":
+        security_cell = security_table_label(
+            artifacts.get("tfsec.json", ""),
+            scans=scans,
+            tfsec_output=artifacts.get("tfsec.output", ""),
+        )
+    if action == "plan_destroy" or busy or skipped:
         cost_cell = "—"
     else:
         cost_cell = cost_table_label(artifacts.get("infracost.json", ""), scans=scans)
@@ -382,6 +433,31 @@ def compose_summary_table(
     return lines
 
 
+def summary_table_markdown(
+    rows: list[TableRow],
+    *,
+    action: str,
+    folder_urls: dict[str, str] | None,
+) -> str:
+    """One Markdown table block with single newlines between rows (no blank lines inside)."""
+    drift = action == "drift"
+    header, sep = summary_table_header(drift=drift)
+    body = [header, sep, *(summary_table_line(row, folder_urls=folder_urls) for row in rows)]
+    return "\n".join(body)
+
+
+def compact_read_only_summary_lines(
+    title: str,
+    rows: list[TableRow],
+    *,
+    action: str,
+    folder_urls: dict[str, str] | None,
+    wrap_collapsed: _WrapCollapsedFn,
+) -> list[str]:
+    """Visible heading and one summary table row before collapsed folder evidence."""
+    return [title, *compose_summary_table(rows, action=action, folder_urls=folder_urls, wrap_collapsed=wrap_collapsed)]
+
+
 def mutation_action_column(action: str) -> str:
     return "Destroy" if action == "destroy" else "Apply"
 
@@ -416,3 +492,35 @@ def mutation_table_line(
 ) -> str:
     folder_col = folder_table_cell(folder, folder_urls)
     return f"| {folder_col} | {approved_cell} | {action_cell} |"
+
+
+def pipeline_preview_table_header() -> tuple[str, str]:
+    header = "| Step | Folder | Result |"
+    sep = "|------|--------|--------|"
+    return header, sep
+
+
+def pipeline_preview_table_line(
+    step_label: str,
+    folder: str,
+    result_cell: str,
+    *,
+    folder_urls: dict[str, str] | None,
+) -> str:
+    folder_col = folder_table_cell(folder, folder_urls)
+    return f"| {step_label} | {folder_col} | {result_cell} |"
+
+
+def pipeline_checkpoint_progress_body(last_step: int | None, checkpoint_count: int) -> str:
+    """Facts only. ``last_step`` is None when the registry could not be read."""
+    if last_step is None:
+        return "Recorded checkpoint progress is not available. The registry could not be read."
+    if last_step == 0:
+        return (
+            f"No checkpoint of this pipeline has succeeded on this pull request head yet "
+            f"({checkpoint_count} step{'s' if checkpoint_count != 1 else ''})."
+        )
+    return (
+        f"The last succeeded checkpoint on this pull request head is step {last_step} "
+        f"of {checkpoint_count}."
+    )

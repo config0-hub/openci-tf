@@ -273,6 +273,7 @@ def controller_policies(render) -> dict[str, dict]:
             "deploy/modules/run_folder",
             {
                 **_BUCKETS, **shared, "project_name": "openci-tf", "lane": lane, "tags": {},
+                "install_mode": "standalone",
                 "engine_init_lambda_arn": f"arn:aws:lambda:{_REGION}:{_HUB}:function:openci-tf-init-job",
                 "engine_init_lambda_name": "openci-tf-init-job",
                 "engine_codebuild_state_machine_arn": f"{_STATE_MACHINE}:openci-tf-codebuild",

@@ -4,14 +4,74 @@
 from __future__ import annotations
 
 import os
+import re
 
 from src.core.models import RepoSettings
 from src.platform.aws.dynamo_resource import dynamodb_resource
 from src.platform.aws.ssm import get_parameter
 
+_CONFIG0_MUTATION_DISPATCH_PK = "config0_mutation_dispatch"
+_PLAN_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_VALID_MUTATION_EXECUTORS = frozenset({"lambda", "codebuild"})
+_VALID_MUTATION_ACTIONS = frozenset({"apply", "destroy"})
+
 
 def _table(table_name: str):
     return dynamodb_resource().Table(table_name)
+
+
+def _settings_table_name() -> str:
+    return os.environ.get("SETTINGS_TABLE_NAME") or f"{os.environ['PROJECT_NAME']}-settings"
+
+
+def config0_mutation_dispatch_sk(
+    *,
+    source_plan_run_id: str,
+    folder: str,
+    action: str,
+    plan_sha256: str,
+) -> str:
+    if not source_plan_run_id or not folder:
+        raise ValueError("mutation dispatch key requires source plan run id and folder")
+    if action not in _VALID_MUTATION_ACTIONS:
+        raise ValueError("mutation dispatch key action must be apply or destroy")
+    if not isinstance(plan_sha256, str) or not _PLAN_SHA256.fullmatch(plan_sha256):
+        raise ValueError("mutation dispatch key requires a 64-character plan_sha256")
+    return f"{source_plan_run_id}\x1f{folder}\x1f{action}\x1f{plan_sha256}"
+
+
+def get_config0_mutation_execution_target(
+    *,
+    source_plan_run_id: str,
+    folder: str,
+    action: str,
+    plan_sha256: str,
+    table_name: str | None = None,
+) -> str:
+    """Read Config0's trusted per-approval executor choice from the settings table."""
+    sk = config0_mutation_dispatch_sk(
+        source_plan_run_id=source_plan_run_id,
+        folder=folder,
+        action=action,
+        plan_sha256=plan_sha256,
+    )
+    item = (
+        _table(table_name or _settings_table_name())
+        .get_item(Key={"pk": _CONFIG0_MUTATION_DISPATCH_PK, "sk": sk})
+        .get("Item")
+    )
+    if not item:
+        raise ValueError(
+            "no trusted Config0 executor selection for this approved plan; "
+            "Config0 must write the selection to the settings table before dispatch"
+        )
+    stored_digest = item.get("plan_sha256")
+    if stored_digest != plan_sha256:
+        raise ValueError("trusted Config0 executor selection plan digest mismatch")
+    target = item.get("execution_target")
+    if target not in _VALID_MUTATION_EXECUTORS:
+        raise ValueError("trusted Config0 executor selection is malformed")
+    return str(target)
 
 
 def get_repo_settings(

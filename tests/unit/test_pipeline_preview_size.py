@@ -80,8 +80,9 @@ def _assert_complete(body: str, action: str, folders: list[str], each: int) -> N
     assert f"## ⚠️ {label} `core`: {count * each} to delete, {count * each} to replace" in body
     assert f"**{count} folders, in {order}**" in body
     for index, folder in enumerate(folders, start=1):
-        assert f"- Step {index}/{count} · ⚠️ `{folder}`: {each} to delete, {each} to replace\n" in body
+        assert f"| {index}/{count} | `{folder}` | ⚠️ {each} to delete, {each} to replace |" in body
     _assert_no_operational_advice(body)
+    assert "<summary>Scope of this preview</summary>" in body
     assert _preview_scope_note(action) in body
     assert body.count("<details>") == body.count("</details>") and body.count("<pre>") == body.count("</pre>")
     assert len(re.findall(r"^```", body, re.MULTILINE)) % 2 == 0

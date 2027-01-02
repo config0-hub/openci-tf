@@ -48,13 +48,56 @@ def _artifacts():
         (_outcome(status="infrastructure_error", error="engine failed"), "### ❌ Plan failed for `infra/a`"),
         (_outcome(credential_expired=True), "### ❌ Plan failed for `infra/a`"),
         (_outcome(succeeded=False, error="step failed"), "### ❌ Plan failed for `infra/a`"),
-        (_outcome(), "✅ no changes"),
+        (_outcome(), "✅ +0 ~0 -0"),
     ],
 )
 def test_folder_comment_shows_each_terminal_outcome_before_any_disclosure(outcome, needle):
     rendered = folder_comment("infra/a", outcome, _artifacts(), action="plan", commit_hash=_FULL_SHA)
     assert needle in rendered
     assert rendered.count("<details>") == rendered.count("</details>")
+
+
+def _assert_contiguous_markdown_table(segment: str) -> None:
+    rows = [line for line in segment.splitlines() if line.startswith("|")]
+    assert len(rows) >= 3
+    start = segment.index(rows[0])
+    end = segment.index(rows[-1]) + len(rows[-1])
+    assert "\n\n" not in segment[start:end]
+
+
+def test_failed_folder_comment_keeps_matcher_headline_and_hides_error_until_disclosure():
+    rendered = folder_comment(
+        "infra/a",
+        _outcome(succeeded=False, error="boom"),
+        _artifacts(),
+        action="plan",
+        commit_hash=_FULL_SHA,
+    )
+    visible = rendered.split("<details>", 1)[0]
+    assert visible.startswith("### ❌ Plan failed for `infra/a`\n")
+    assert "## Plan of" not in visible
+    assert visible.count("### ") == 1
+    assert "| `infra/a` |" in visible
+    assert "❌ failed" in visible
+    _assert_contiguous_markdown_table(visible)
+    assert "boom" not in visible
+    assert "boom" in rendered
+    assert "It changed no resources." in rendered
+
+
+@pytest.mark.parametrize("action", ["plan", "drift", "report"])
+def test_failed_folder_uses_one_title_and_contiguous_table(action):
+    rendered = folder_comment(
+        "infra/a",
+        _outcome(succeeded=False, error="boom", status="failed"),
+        _artifacts(),
+        action=action,
+        commit_hash=_FULL_SHA,
+    )
+    visible = rendered.split("<details>", 1)[0]
+    assert visible.startswith("### ❌")
+    assert "\n## " not in visible
+    _assert_contiguous_markdown_table(visible)
 
 
 def test_busy_folder_is_skipped_and_leaves_nothing_pending():

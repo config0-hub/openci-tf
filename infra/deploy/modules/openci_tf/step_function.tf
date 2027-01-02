@@ -1,5 +1,15 @@
 # SPDX-FileCopyrightText: 2026 Config0, Inc.
 # SPDX-License-Identifier: AGPL-3.0-or-later
+locals {
+  # Intent-request machines never call RenderPR on the happy path; only RenderPipelineFailure
+  # reaches RouteAfterRender. Drop orphan terminals that read/mutation graphs own.
+  intent_request_terminal_states = {
+    for name, state in local.outer_github_delivery_terminal_states :
+    name => state
+    if !contains(["RenderPR", "FinalizeAfterRenderFailure", "RenderPRFailed"], name)
+  }
+}
+
 resource "aws_cloudwatch_log_group" "read_outer_step_function" {
   for_each          = local.read_outer_machine_suffix
   name              = "/aws/vendedlogs/states/${var.project_name}-${each.value}"
@@ -44,7 +54,7 @@ resource "aws_sfn_state_machine" "intent_request" {
     StartAt = "CreateIntent"
     States = merge(
       local.intent_request_workflow_states,
-      local.outer_github_delivery_terminal_states,
+      local.intent_request_terminal_states,
     )
   })
 

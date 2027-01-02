@@ -134,12 +134,43 @@ locals {
     return _terraform_eval_locals(hcl, "local.definition")
 
 
+def _github_pr_delivery_retry_locals_hcl() -> str:
+    source = (_OPENCI_TF_MODULE / "step_function_github_pr_delivery.tf").read_text(encoding="utf-8")
+    resource_marker = 'resource "aws_cloudwatch_log_group" "github_pr_delivery_step_function"'
+    return source.split(resource_marker, 1)[0].strip()
+
+
 def render_github_pr_delivery_definition() -> dict[str, Any]:
     source = (_OPENCI_TF_MODULE / "step_function_github_pr_delivery.tf").read_text(encoding="utf-8")
     inner = _extract_jsonencode_inner(source, "definition = jsonencode({")
     locals_hcl = (
         _combined_outer_locals_hcl()
+        + "\n\n"
+        + _github_pr_delivery_retry_locals_hcl()
         + f"\n\nlocals {{\n  definition = {{\n{inner}\n  }}\n}}\n"
+    )
+    return _terraform_eval_locals(locals_hcl, "local.definition")
+
+
+def render_intent_request_definition(action: str = "apply") -> dict[str, Any]:
+    _ = action  # apply-request and destroy-request share one ASL shape today.
+    source = (_OPENCI_TF_MODULE / "step_function.tf").read_text(encoding="utf-8")
+    marker = 'resource "aws_sfn_state_machine" "intent_request"'
+    resource_block = source.split(marker, 1)[1]
+    definition_inner = _extract_jsonencode_inner(resource_block, "definition = jsonencode({")
+    locals_hcl = (
+        _combined_outer_locals_hcl()
+        + """
+
+locals {
+  intent_request_terminal_states = {
+    for name, state in local.outer_github_delivery_terminal_states :
+    name => state
+    if !contains(["RenderPR", "FinalizeAfterRenderFailure", "RenderPRFailed"], name)
+  }
+}
+"""
+        + f"\n\nlocals {{\n  definition = {{\n{definition_inner}\n  }}\n}}\n"
     )
     return _terraform_eval_locals(locals_hcl, "local.definition")
 

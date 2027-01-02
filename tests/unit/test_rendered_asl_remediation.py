@@ -187,9 +187,12 @@ def test_safe_collect_lane_omits_source_plan_run_id():
             collect_task_parameters({k: v for k, v in state.items() if k != field}, mutation=False)
 
 
-def test_collect_asl_parameters_resolve_without_optional_probe_step_failure():
+def test_collect_asl_parameters_resolve_probe_step_failure_for_both_lanes():
+    for lane, mutation in (("read", False), ("apply", True), ("destroy", True)):
+        collect_name = "CollectMutation" if mutation else "Collect"
+        parameters = load_rendered_run_folder_definition(lane)["States"][collect_name]["Parameters"]
+        assert parameters["step_failure.$"] == "$.probe.step_failure"
     parameters = load_rendered_run_folder_definition("read")["States"]["Collect"]["Parameters"]
-    assert "step_failure.$" not in parameters
     base = {
         **_plan_map_item(),
         **_shared_map_context(),
@@ -210,6 +213,7 @@ def test_collect_asl_parameters_resolve_without_optional_probe_step_failure():
         "credential_expired": False,
         "steps": [{"step_name": "step-0", "status": "succeeded", "exit_code": 0}],
         "error": None,
+        "step_failure": None,
         "pointers": {"done": "s3://done/run.infra.0/done"},
         "submitted_at": 1.0,
         "probe_status": "complete",
@@ -219,17 +223,18 @@ def test_collect_asl_parameters_resolve_without_optional_probe_step_failure():
     mirrored_success = collect_task_parameters(state, mutation=False)
     for key, value in mirrored_success.items():
         assert resolved_success[key] == value
-    assert "step_failure" not in resolved_success
+    assert resolved_success["step_failure"] is None
     timeout_probe = {
         **success_probe,
         "succeeded": False,
         "probe_status": "terminal",
         "error": "codebuild_timed_out_without_result",
         "steps": [],
+        "step_failure": None,
     }
     state = {**base, "probe": timeout_probe}
     resolved = resolve_task_parameters(parameters, state)
-    assert "step_failure" not in resolved
+    assert resolved["step_failure"] is None
     assert resolved["error"] == "codebuild_timed_out_without_result"
     stale_probe = {
         **success_probe,
@@ -247,10 +252,8 @@ def test_collect_asl_parameters_resolve_without_optional_probe_step_failure():
     mirrored = collect_task_parameters(state, mutation=False)
     assert mirrored["step_failure"]["message"] == "Error: Saved plan is stale"
     resolved_stale = resolve_task_parameters(parameters, state)
-    assert "step_failure" not in resolved_stale
+    assert resolved_stale["step_failure"] == stale_probe["step_failure"]
     for key, value in mirrored.items():
-        if key == "step_failure":
-            continue
         assert resolved_stale[key] == value
 
 

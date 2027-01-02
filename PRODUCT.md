@@ -55,6 +55,12 @@ resources first.
 - Operators stop a run from the Step Functions console; failed or stopped outers
   invoke `finalize-run` so locks and registry rows recover. Failed GitHub
   publication retries from registry state without re-executing folders.
+- **Standalone** installs run confirmed apply and destroy on CodeBuild; operators
+  can stop an active mutation from the build. **Config0 add-on** installs are
+  wired to honor the executor the integration supplies per confirmed apply or
+  destroy (Lambda or CodeBuild) with the approved saved plan.
+  CodeBuild mutations are stoppable; a running Lambda mutation is not. Folder
+  `execution_target` does not override integrated or standalone mutation routing.
 - Opening a PR or pushing to it plans the changed folders when the repository
   setting is on.
 - PR comments support `tf plan`, `tf drift pipeline <name>` and `tf report`.

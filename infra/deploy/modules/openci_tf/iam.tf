@@ -95,7 +95,7 @@ resource "aws_iam_role_policy" "lambda" {
         {
           Effect   = "Allow"
           Action   = ["s3:PutObject"]
-          Resource = "${var.tmp_bucket_arn}/openci-tf/*/pr-*/report-all.env"
+          Resource = local.deferred_publication_tmp_writes
         },
         # ListBucket on the tmp bucket is required for render list_text_prefix; execution
         # IDs are runtime-generated so only a bounded prefix wildcard is feasible.
@@ -138,7 +138,7 @@ resource "aws_iam_role_policy" "lambda" {
           Effect    = "Allow"
           Action    = ["kms:GenerateDataKey"]
           Resource  = var.kms_key_arn
-          Condition = merge(local.report_all_pointer_kms_context, local.foundation_kms_via_s3)
+          Condition = merge(local.deferred_publication_kms_context, local.foundation_kms_via_s3)
         },
       ],
       var.engine_init_lambda_arn != "" ? [{

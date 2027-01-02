@@ -101,7 +101,7 @@ def test_clean_summary_is_one_line_and_one_disclosure():
             "",
             "| Folder | Setup | Plan | Security | Cost |",
             "|--------|-------|------|----------|------|",
-            "| `infra/a` | ✅ | ✅ no changes | ✅ none | ✅ $0/mo |",
+            "| `infra/a` | ✅ | ✅ +0 ~0 -0 | ✅ none | ✅ $0/mo |",
         ]
     )
     assert rendered.startswith(prefix)
@@ -287,15 +287,12 @@ def _assert_pipeline_body_order(body: str, *, note: str, action: str = "apply") 
     assert body.count(note) == 1
 
 
-@pytest.mark.parametrize("action,flag", [("apply", ""), ("destroy", " --destroy")])
-def test_render_pipeline_next_step_body_order(monkeypatch, action, flag):
+@pytest.mark.parametrize("action", ["apply", "destroy"])
+def test_render_pipeline_next_step_body_order(monkeypatch, action):
     body = _capture_pipeline_terminal_body(
         monkeypatch, action=action, step_index=1, step_count=2
     )
-    note = (
-        f"> [!NOTE]\n> Replan with `tf plan{flag} pipeline data/primary`.\n"
-        f"> After reviewing the result, post `tf {action} pipeline data/primary step 2`."
-    )
+    note = "> [!NOTE]\n> Pipeline `data/primary` recorded step 1 of 2."
     _assert_pipeline_body_order(body, action=action, note=note)
     assert " · approved plan</summary>\n\n```diff\n" in body
 

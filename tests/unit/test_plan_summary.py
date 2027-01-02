@@ -307,5 +307,5 @@ def test_pipeline_step_title_names_every_kind_of_change(totals, title):
         outcomes, {"a": {"tf/plan.out": f"Plan: {totals}."}}, steps=[["a"], ["b"]]
     )
     assert f"<summary>Step 1/2 · <code>a</code> · {title}</summary>" in rendered
-    assert "- Step 2/2 · ❔ `b`: change totals unknown" in rendered
+    assert "| 2/2 | `b` | ❔ change totals unknown |" in rendered
     assert ": 1 folder without a result. Others: " in rendered

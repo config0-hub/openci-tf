@@ -61,6 +61,7 @@ locals {
         Type     = "Task"
         Resource = local.lambda_arns["render-pr"]
         Parameters = {
+          defer_github_publication   = true
           "pipeline_failure.$"       = "$.pipeline_failure"
           "webhook_info.$"           = "$.webhook_info"
           "settings.$"               = "$.settings"
@@ -77,9 +78,9 @@ locals {
           "confirm_token.$"          = "$.confirm_token"
           "execution_arn.$"          = "$$.Execution.Id"
         }
-        ResultPath = null
+        ResultPath = "$.render_flags"
         Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FinalizeRun" }]
-        Next       = "FinalizeRun"
+        Next       = "RouteAfterRender"
       }
     },
   )

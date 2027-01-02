@@ -12,6 +12,17 @@
 | `tf destroy confirm <token>` | `destroy` | `openci-tf-destroy` | `openci-tf-run-folder-destroy` | poweruser |
 | Deferred GitHub delivery | (from registry) | `openci-tf-github-pr` | n/a | n/a |
 
+Confirmed **apply** and **destroy** on the inner mutation machines submit
+CodeBuild only when `install_mode` is `standalone` (default). When
+`install_mode` is `config0-addon`, each confirmed mutation uses the executor
+the integration records with the approved saved plan (Lambda via engine init or
+CodeBuild). OpenCI-TF does not hardcode Lambda for integrated mutations, infer
+the executor from folder settings or deadlines, or fall back between services.
+Integrated deploy wiring sets `OPENCI_TF_INSTALL_MODE` and
+`OPENCI_TF_WORKER_TIMEOUT_SECONDS` on apply and destroy prepare Lambdas from the
+deployed engine worker timeout. Folder `execution_target` still routes read jobs
+only.
+
 `openci-tf` is a safe-path GitHub PR automation service. Authentication requires a
 collaborator with write or admin permission, a pinned PR head SHA, and a non-fork
 pull request. The webhook starts runs for

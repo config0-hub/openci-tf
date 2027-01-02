@@ -58,12 +58,14 @@ def test_pipeline_plan_preview_orders_steps_and_omits_report_sections():
         action="plan",
         steps=steps,
     )
-    assert body.startswith("## Pipeline plan: 4 to add\n\n**2 folders, in apply order**\n")
+    assert body.startswith("## Pipeline plan: 4 to add\n\n**2 folders, in apply order**\n\n| Step | Folder | Result |")
     assert "Security:" not in body
     assert "Cost:" not in body
     assert body.index(folder_a) < body.index(folder_b)
-    assert f"- Step 1/2 · 📝 `{folder_a}`: 3 to add" in body
-    assert f"- Step 2/2 · 📝 `{folder_b}`: 1 to add" in body
+    assert f"| 1/2 | `{folder_a}` | 📝 3 to add |" in body
+    assert f"| 2/2 | `{folder_b}` | 📝 1 to add |" in body
+    assert "<summary>Scope of this preview</summary>" in body
+    assert "This preview shows only plans" in body
     assert body.count("<details>") == body.count("</details>")
 
 
@@ -74,9 +76,12 @@ def test_failed_folder_without_plan_has_no_result():
         steps=[["db"]],
     )
     assert body.startswith("## Pipeline plan: 1 folder without a result\n")
-    assert "- Step 1/1 · ❌ `db`: failed" in body
-    assert "a folder without a result is not clean" in body
+    assert "| 1/1 | `db` | ❌ failed |" in body
+    assert "a folder without a result is not clean" not in body
+    assert "**Next:**" not in body
     assert "no changes" not in body.lower()
+    assert "no resource changes" not in body.lower()
+    assert "0 to add" not in body
 
 
 def test_destroy_pipeline_plan_preview_reverses_step_order():
@@ -104,7 +109,7 @@ def test_destroy_pipeline_plan_preview_reverses_step_order():
     assert body.startswith("## ⚠️ Pipeline destroy plan: 4 to destroy, replacements included\n")
     assert "**2 folders, in destroy order**" in body
     assert body.index(folder_b) < body.index(folder_a)
-    assert f"- Step 2/2 · ⚠️ `{folder_a}`: 3 to destroy, replacements included" in body
+    assert f"| 2/2 | `{folder_a}` | ⚠️ 3 to destroy, replacements included |" in body
 
 
 @pytest.mark.parametrize(("action", "steps", "expected"), [
@@ -115,7 +120,7 @@ def test_preview_numbers_parallel_folders_like_the_registry(action, steps, expec
     outcomes = [{"folder": name, "account_id": "123456789012", "succeeded": True} for name in "abc"]
     body = pipeline_plan_preview_comment(outcomes, {}, action=action, steps=steps)
 
-    assert re.findall(r"^- Step (\d+/\d+) · \S+ `(\w)`: ", body, re.M) == [(step, name) for name, step in expected]
+    assert re.findall(r"^\| (\d+/\d+) \| `(\w)` \|", body, re.M) == [(step, name) for name, step in expected]
     with_plans = pipeline_plan_preview_comment(
         outcomes,
         {name: {"tf/plan.out": "Plan: 1 to add, 0 to change, 0 to destroy.",
@@ -141,7 +146,7 @@ def test_group_note_matches_the_order_mutations_use(tmp_path):
     def rows_and_body(action):
         steps = _pipeline_steps(pipeline.steps, action=action)
         body = pipeline_plan_preview_comment([], {}, action=action, steps=steps)
-        return re.findall(r"^- Step \d+/\d+ · \S+ `(\w)`: ", body, re.M), body
+        return re.findall(r"^\| \d+/\d+ \| `(\w)` \|", body, re.M), body
 
     rows, body = rows_and_body("plan")
     assert rows == list(flatten_pipeline_folders(pipeline)) == ["a", "b", "c"]
@@ -177,7 +182,7 @@ def test_render_pipeline_plan_focus_posts_single_preview_comment(monkeypatch):
     monkeypatch.setattr(render_handler, "_plan_artifact_metadata", lambda *_, **__: None)
     monkeypatch.setattr(render_handler.run_lock, "release", lambda *_, **__: None)
     monkeypatch.setattr(render_handler, "_delete_generated_comment", lambda *_, **__: None)
-    monkeypatch.setattr(render_handler, "_retire_answered_skip_notices", lambda *_: None)
+    monkeypatch.setattr(render_handler, "_retire_answered_skip_notices", lambda *_a, **_k: None)
     monkeypatch.setattr(render_handler, "_delete_transient_status_comment", lambda *_args: [])
     monkeypatch.setattr(
         render_handler,
@@ -225,5 +230,9 @@ def test_render_pipeline_plan_focus_posts_single_preview_comment(monkeypatch):
     summary_body = next(body for folder, body in posted if folder == "all")
     assert summary_body.startswith("## Pipeline plan `data/primary`: 1 to add\n")
     assert "tfsec" not in summary_body
-    assert "comment `tf apply pipeline data/primary`. Each folder then needs its own confirmation." in summary_body
+    assert "`tf apply pipeline" not in summary_body
+    assert "**Next:**" not in summary_body
+    assert "Each folder then needs its own confirmation" not in summary_body
+    assert summary_body.count("## ") == 1
     assert "**Command:** `tf plan pipeline data/primary`" in summary_body
+    assert "This preview shows only plans" in summary_body

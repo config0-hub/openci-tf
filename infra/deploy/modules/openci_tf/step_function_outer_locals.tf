@@ -68,8 +68,22 @@ locals {
         Input           = local.outer_github_delivery_start_input
       }
       ResultPath = null
-      Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "Done" }]
-      Next       = "RouteAfterGithubDelivery"
+      Retry = [{
+        ErrorEquals     = ["States.ServiceException", "States.TaskFailed", "States.Timeout", "States.ThrottlingException", "States.SdkClientException"]
+        IntervalSeconds = 2
+        MaxAttempts     = 5
+        BackoffRate     = 2.0
+      }]
+      Catch = [
+        { ErrorEquals = ["States.ExecutionAlreadyExists"], ResultPath = null, Next = "RouteAfterGithubDelivery" },
+        { ErrorEquals = ["States.ALL"], ResultPath = null, Next = "GithubDeliveryStartFailed" },
+      ]
+      Next = "RouteAfterGithubDelivery"
+    }
+    GithubDeliveryStartFailed = {
+      Type  = "Fail"
+      Error = "GithubDeliveryStartFailed"
+      Cause = "deferred GitHub publication delivery could not be started"
     }
     RouteAfterGithubDelivery = {
       Type = "Choice"
@@ -135,20 +149,21 @@ locals {
       Type     = "Task"
       Resource = local.lambda_arns["render-pr"]
       Parameters = {
-        "pipeline_failure.$"    = "$.pipeline_failure"
-        "webhook_info.$"        = "$.webhook_info"
-        "settings.$"            = "$.settings"
-        "action.$"              = "$.action"
-        "run_id.$"              = "$.run_id"
-        "notification_target.$" = "$.notification_target"
-        "folders.$"             = "$.folders"
-        "all_flag.$"            = "$.all_flag"
-        "affected_flag.$"       = "$.affected_flag"
-        "execution_arn.$"       = "$$.Execution.Id"
+        defer_github_publication = true
+        "pipeline_failure.$"     = "$.pipeline_failure"
+        "webhook_info.$"         = "$.webhook_info"
+        "settings.$"             = "$.settings"
+        "action.$"               = "$.action"
+        "run_id.$"               = "$.run_id"
+        "notification_target.$"  = "$.notification_target"
+        "folders.$"              = "$.folders"
+        "all_flag.$"             = "$.all_flag"
+        "affected_flag.$"        = "$.affected_flag"
+        "execution_arn.$"        = "$$.Execution.Id"
       }
-      ResultPath = null
+      ResultPath = "$.render_flags"
       Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "FinalizeRun" }]
-      Next       = "FinalizeRun"
+      Next       = "RouteAfterRender"
     }
     FinalizeRun = {
       Type       = "Task"

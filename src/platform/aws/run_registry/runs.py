@@ -301,6 +301,32 @@ def mark_pipeline_checkpoint_succeeded(
     return True
 
 
+def mark_publication_report_pointer_published(run_id: str, *, commit_hash: str) -> bool:
+    """Record that the report-all execution pointer was written for this delivered bundle."""
+    if not isinstance(commit_hash, str) or len(commit_hash) != _PUBLICATION_MAX_COMMIT_HASH_LEN:
+        raise ValueError("commit_hash must be a 40-character SHA")
+    now = int(time.time())
+    try:
+        _shared._table().update_item(
+            Key={"pk": run_pk(run_id), "sk": run_publication_pending_sk()},
+            UpdateExpression="SET report_pointer_published_at = :published, updated_at = :updated",
+            ConditionExpression=(
+                "attribute_exists(pk) AND attribute_exists(delivered_at) "
+                "AND commit_hash = :commit_hash AND attribute_not_exists(report_pointer_published_at)"
+            ),
+            ExpressionAttributeValues={
+                ":published": now,
+                ":updated": now,
+                ":commit_hash": commit_hash.lower(),
+            },
+        )
+    except ClientError as error:
+        if error.response["Error"]["Code"] == "ConditionalCheckFailedException":
+            return False
+        raise
+    return True
+
+
 def mark_publication_checkpoint_granted(run_id: str, *, commit_hash: str) -> bool:
     """Record that pipeline checkpoint credit was granted for this delivery bundle."""
     if not isinstance(commit_hash, str) or len(commit_hash) != _PUBLICATION_MAX_COMMIT_HASH_LEN:

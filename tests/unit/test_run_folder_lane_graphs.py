@@ -3,6 +3,8 @@
 """Structural isolation checks for the three physical run-folder graphs."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from tests.helpers.asl_reachability import dangling_transitions, unreachable_states
@@ -175,6 +177,18 @@ def test_polling_retry_and_failure_routing_are_collapsed() -> None:
             "WriteCredentialRetryManifestMutation",
         }
         assert removed.isdisjoint(states)
+
+
+def test_inner_run_folder_workflow_never_requires_codebuild_build_id_on_lambda_path() -> None:
+    """Apply/destroy graphs poll by exec_id; no ASL field mandates a CodeBuild build id."""
+    for lane in ("read", "apply", "destroy"):
+        definition = load_rendered_run_folder_definition(lane)
+        serialized = json.dumps(definition)
+        assert "build_id" not in serialized
+        assert "BuildId" not in serialized
+        prepare = definition["States"]["PrepareAndSubmit"]
+        assert prepare["Type"] == "Task"
+        assert "build" not in prepare.get("Parameters", {})
 
 
 def test_every_probe_choice_value_check_has_a_presence_guard() -> None:

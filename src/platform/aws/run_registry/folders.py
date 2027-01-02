@@ -20,6 +20,8 @@ from .keys import (
 )
 from .step_index import validate_registry_step_index
 
+from src.core.mutation_execution_target import normalize_mutation_execution_target
+
 from . import _shared
 from ._shared import (
     _TERMINAL_RANK,
@@ -48,6 +50,7 @@ def put_folder_submission(
     engine_execution_arn: str | None = None,
     codebuild_build_id: str | None = None,
     state_location: str | None = None,
+    execution_target: str | None = None,
 ) -> dict[str, Any]:
     """Persist immutable engine acceptance before any progress notification."""
     if not run_id or not folder or not execution_id:
@@ -78,6 +81,11 @@ def put_folder_submission(
         item["codebuild_build_id"] = codebuild_build_id
     if state_location:
         item["state_location"] = state_location
+    normalized_target = (
+        normalize_mutation_execution_target(execution_target) if execution_target is not None else None
+    )
+    if normalized_target is not None:
+        item["execution_target"] = normalized_target
     table = _shared._table()
     try:
         table.put_item(
@@ -105,8 +113,11 @@ def put_folder_submission(
         "attempt",
         "status",
         "engine_execution_arn",
+        "execution_target",
     }
     for key in replay_fields:
+        if key == "execution_target" and existing.get(key) is None:
+            continue
         if existing.get(key) != item.get(key):
             raise ValueError(f"submission acknowledgement replay mismatch on {key}")
     existing_build_id = existing.get("codebuild_build_id")
@@ -128,6 +139,7 @@ def record_folder_submission_notification(
     attempt: int,
     notification_status: str,
     notification_error: str | None = None,
+    execution_target: str | None = None,
 ) -> None:
     """Record notification outcome without changing accepted submission status."""
     if notification_status not in {"succeeded", "failed", "skipped", "not_applicable"}:
@@ -146,6 +158,9 @@ def record_folder_submission_notification(
     if bounded_error is not None:
         expression += ", notification_error = :notification_error"
         values[":notification_error"] = bounded_error
+    if execution_target is not None:
+        expression += ", execution_target = :execution_target"
+        values[":execution_target"] = normalize_mutation_execution_target(execution_target)
     _shared._table().update_item(
         Key={"pk": run_pk(run_id), "sk": folder_submission_sk(folder, attempt)},
         UpdateExpression=expression,
@@ -174,6 +189,7 @@ def put_folder_attempt(
     checks: list[dict[str, str]] | None = None,
     plan_summary: dict[str, Any] | None = None,
     outcome_evidence: dict[str, Any] | None = None,
+    execution_target: str | None = None,
 ) -> None:
     if drift_detected is not None and type(drift_detected) is not bool:
         raise ValueError("drift_detected must be a boolean")
@@ -201,6 +217,8 @@ def put_folder_attempt(
         item["manifest_sha256"] = manifest_sha256
     if drift_detected is not None:
         item["drift_detected"] = drift_detected
+    if execution_target is not None:
+        item["execution_target"] = normalize_mutation_execution_target(execution_target)
     bounded = _bound_outcome(outcome)
     if bounded:
         item["outcome"] = bounded
@@ -235,6 +253,9 @@ def put_folder_attempt(
     if drift_detected is not None:
         summary_expression += ", drift_detected = :drift_detected"
         summary_values[":drift_detected"] = drift_detected
+    if execution_target is not None:
+        summary_expression += ", execution_target = :execution_target"
+        summary_values[":execution_target"] = normalize_mutation_execution_target(execution_target)
     summary_removals: list[str] = []
     if checks is not None:
         if not checks:
@@ -323,7 +344,7 @@ def put_folder_attempt(
             if key == "status" and terminal_rank(str(existing.get("status") or "")) == rank:
                 continue
             # Rows written before these fields existed can still be replayed.
-            if key in {"step_index", *_EVIDENCE_FIELDS} and existing.get(key) is None:
+            if key in {"step_index", "execution_target", *_EVIDENCE_FIELDS} and existing.get(key) is None:
                 continue
             if existing.get(key) != value:
                 raise ValueError(f"attempt item replay mismatch on {key}")

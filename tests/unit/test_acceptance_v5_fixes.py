@@ -262,7 +262,10 @@ def test_collect_missing_artifact_names_step_exit_code_and_output_tail(monkeypat
         )
     failed_message = str(failed_step.value)
     assert "step step-0 exit_code 1:" in failed_message
-    assert slowdown in failed_message
+    assert "SlowDown: Please reduce your request rate." in failed_message
+    assert slowdown not in failed_message
+    assert "openci-tf-tmp" not in failed_message
+    assert "123456789012" not in failed_message
     assert "ghp_" not in failed_message
 
 

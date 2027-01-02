@@ -854,6 +854,7 @@ def test_render_defers_registry_terminalization_until_after_github(monkeypatch):
     from types import SimpleNamespace
 
     from src.services.render import handler as render_handler
+    from tests.helpers.comment_client import CommentClient
 
     updates: list[tuple[str, str]] = []
     monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
@@ -861,7 +862,8 @@ def test_render_defers_registry_terminalization_until_after_github(monkeypatch):
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
     monkeypatch.setattr(render_handler, "_uses_github_pr", lambda _event: True)
     monkeypatch.setattr(render_handler, "get_github_token", lambda _path: "token")
-    monkeypatch.setattr(render_handler, "_retire_answered_skip_notices", lambda *_: None)
+    monkeypatch.setattr(render_handler, "GitHubClient", lambda _token: CommentClient())
+    monkeypatch.setattr(render_handler, "_retire_answered_skip_notices", lambda *_a, **_k: None)
     monkeypatch.setattr("src.services.unmerged_apply.get_folder_submission", lambda *_: None)
     monkeypatch.setattr(
         render_handler, "list_text_prefix", lambda *_args, **_kwargs: {}

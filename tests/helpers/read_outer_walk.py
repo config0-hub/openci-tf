@@ -148,9 +148,14 @@ class ReadRun:
                 "put_run_busy_folder": lambda _run, busy: self.busy.update(busy),
                 "get_run": lambda _run: None,
                 "put_run_review_only": lambda _run, folders: self.review_only.update(folders),
+                "boto3": SimpleNamespace(resource=lambda *_: tables),
             },
-            resolve.boto3: {"resource": lambda *_: tables},
             resolve.run_lock: {
+                "acquire": self._acquire,
+                "release": self._release,
+                "release_all": self._release_all,
+            },
+            render.run_lock: {
                 "acquire": self._acquire,
                 "release": self._release,
                 "release_all": self._release_all,
@@ -170,6 +175,7 @@ class ReadRun:
                 "_delete_transient_status_comment": lambda *_: [],
                 "_cleanup_terminal_mutation_comments": lambda *_: None,
                 "delete_acknowledged_command_comment": lambda *_: None,
+                "boto3": SimpleNamespace(resource=lambda *_: tables),
             },
             run_registry: {
                 "put_folder_record": self._put_row,
@@ -311,7 +317,14 @@ class ReadRun:
         if resource == _START_EXECUTION or name == "StartGithubDelivery":
             nested = payload.get("Input")
             delivery_event = _resolve(nested, state) if isinstance(nested, dict) else payload
-            self._walk(self._load_github_delivery_graph(), delivery_event, self.path)
+            # startExecution (not .sync) returns after the child is started. Delivery failures are
+            # independent; the outer run still routes through RouteAfterGithubDelivery.
+            try:
+                self._walk(self._load_github_delivery_graph(), delivery_event, self.path)
+            except AssertionError:
+                raise
+            except Exception:
+                pass
             return None
         if name == "ValidateAndResolve":
             return resolve.handler(payload, None)

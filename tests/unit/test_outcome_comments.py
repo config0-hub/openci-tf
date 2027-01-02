@@ -110,7 +110,7 @@ def test_replacement_order_and_cause_are_absent_when_the_plan_does_not_print_the
 def test_an_unchanged_plan_is_one_line(tool: str) -> None:
     comment = _comment(_plan(tool, "no-changes"))
     assert comment.startswith("<details>")
-    assert "✅ no changes" in comment
+    assert "✅ +0 ~0 -0" in comment
 
 
 @pytest.mark.parametrize("tool", _TOOLS)
@@ -165,9 +165,11 @@ def test_failed_read_run_shows_the_place_and_that_nothing_changed() -> None:
         "infra/a", _outcome(status="failed", succeeded=False, error="exit 1", failure_details=details), {}, action="plan"
     )
     assert comment.startswith("### ❌ Plan failed for `infra/a`\n")
+    assert "| `infra/a` |" in comment.split("<details>", 1)[0]
     assert "**Error during plan:** `Reference to undeclared resource`" in comment
     assert "**Where:** `main.tf` line 12" in comment
     assert "It changed no resources." in comment
+    assert "Reference to undeclared resource" not in comment.split("<details>", 1)[0]
 
 
 def test_mobile_list_goes_from_unresolved_to_clean() -> None:
@@ -321,6 +323,17 @@ def _deadline_error() -> str:
     return str(poll_done._expired(probe)["failure_reason"])  # type: ignore[arg-type]
 
 
+def test_registry_failed_label_does_not_hide_recorded_outcome_unknown() -> None:
+    row = {
+        "folder": "infra/a",
+        "status": "failed",
+        "outcome": {"status": "unknown", "error": "ConnectionClosedError: unable to send to engine"},
+    }
+    stopped = _stopped([row], folders=["infra/a"])
+    assert stopped.startswith("## Apply result unknown ❔: `infra/a`\n")
+    assert "Apply failed" not in stopped.split("\n", 1)[0]
+
+
 def test_a_mutation_past_its_deadline_is_unknown_and_may_still_run() -> None:
     error = _deadline_error()
     row = {"folder": "infra/a", "status": "failed", "outcome": {"error": error}}
@@ -383,7 +396,7 @@ def test_pipeline_preview_keeps_the_step_order_and_marks_the_risky_step() -> Non
         pipeline="core",
     )
     assert preview.startswith("## ⚠️ Pipeline plan `core`: 2 to destroy, replacements included, 1 to add\n")
-    assert preview.index("- Step 1/2 · 📝 `a`: 1 to add") < preview.index("- Step 2/2 · ⚠️ `b`: 2 to destroy")
+    assert preview.index("| 1/2 | `a` | 📝 1 to add |") < preview.index("| 2/2 | `b` | ⚠️ 2 to destroy")
     assert "comment `tf apply pipeline core`" not in preview
     assert "**Next:**" not in preview
 
@@ -393,7 +406,7 @@ def test_pipeline_preview_shows_an_unchanged_step_as_clean_without_a_scan() -> N
         [_outcome("a")], {"a": {"tf/plan.out": _plan("tofu", "no-changes")}}, steps=[["a"]], pipeline="core"
     )
     assert preview.startswith("## Pipeline plan `core`: no resource changes\n")
-    assert "- Step 1/1 · ✅ `a`: no resource changes" in preview
+    assert "| 1/1 | `a` | ✅ no resource changes |" in preview
     assert "**Next:**" not in preview and "```" not in preview
 
 

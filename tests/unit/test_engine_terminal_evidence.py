@@ -12,8 +12,11 @@ from src.domain.engine.apply_result import parse_apply_result
 from src.domain.engine.failure_details import parse_failure_details
 from src.domain.engine.result import derive_error_from_steps, parse_result
 from src.core.terminal_evidence import sanitize_captured_output
+from src.domain.engine.result import bound_step_metadata
 from src.domain.engine.step_terminal import probe_terminal_error, structured_step_failure
 from src.services.run_folder import collect, poll_done, write_failure_manifest
+from tests.helpers.inner_run_folder_state import collect_task_parameters, resolve_task_parameters
+from tests.helpers.rendered_run_folder_asl import load_rendered_run_folder_definition
 
 
 _SECRET = "SYNTHFAKESECRET9"
@@ -133,12 +136,45 @@ def test_probe_terminal_error_prefers_step_failure_over_generic_marker() -> None
     ) == "sops_key_expired"
 
 
-def test_collect_derives_step_failure_from_steps_when_asl_omits_optional_field(
+def test_poll_done_success_sets_null_step_failure(monkeypatch: pytest.MonkeyPatch, _poll_env: None) -> None:
+    step = {
+        "step_name": "step-0",
+        "status": "succeeded",
+        "exit_code": 0,
+        "duration_seconds": 1.0,
+        "output": "Apply complete!\n",
+    }
+    marker = {"trigger_id": "run", "status": "succeeded", "steps": [step]}
+    fresh_modified = __import__("datetime").datetime.fromtimestamp(
+        1_700_000_002, tz=__import__("datetime").timezone.utc
+    )
+    monkeypatch.setattr(
+        poll_done,
+        "get_bounded_json_with_meta",
+        lambda *_: (marker, {"version_id": "v1", "last_modified": fresh_modified}),
+    )
+    result = poll_done.handler(
+        {
+            "exec_id": "run",
+            "budget": 1,
+            "deadline_at": "2099-01-01T00:00:00Z",
+            "attempt": 0,
+            "submitted_at": 1_700_000_000.0,
+            "done_baseline_version_id": None,
+        },
+        object(),
+    )
+    assert result["probe_status"] == "complete"
+    assert "step_failure" in result
+    assert result["step_failure"] is None
+
+
+def test_rendered_collect_receives_bounded_step_failure_not_stripped_steps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Collect parameters pass steps only; structured evidence is resolved in the handler."""
+    """Bounded steps omit output; Collect must receive probe step_failure via ASL parameters."""
     submitted_at = 1_700_000_000.0
-    exec_id = "run.derive.0"
+    exec_id = "run.stale.0"
     step = {
         "step_name": "step-0",
         "status": "failed",
@@ -146,15 +182,19 @@ def test_collect_derives_step_failure_from_steps_when_asl_omits_optional_field(
         "duration_seconds": 1.0,
         "output": "Error: Saved plan is stale\n",
     }
-    collect_event = {
+    probe = {
         "exec_id": exec_id,
         "attempt": 0,
         "submitted_at": submitted_at,
         "succeeded": False,
         "error": "engine execution failed",
         "credential_expired": False,
-        "steps": [step],
+        "step_failure": structured_step_failure(step),
+        "steps": bound_step_metadata([step]),
         "pointers": {"done": f"s3://done/{exec_id}/done"},
+        "probe_status": "terminal",
+    }
+    inner_state = {
         "action": "plan",
         "repo_name": "org/repo",
         "commit_hash": "a" * 40,
@@ -163,7 +203,25 @@ def test_collect_derives_step_failure_from_steps_when_asl_omits_optional_field(
         "run_id": "run123",
         "rules_commit": None,
         "rules_tree": None,
+        "deadline_at": "2099-01-01T00:00:00Z",
+        "step_index": 0,
+        "pipeline_plan_focus": False,
+        "probe": probe,
     }
+    parameters = load_rendered_run_folder_definition("read")["States"]["Collect"]["Parameters"]
+    collect_event = resolve_task_parameters(parameters, inner_state)
+    assert collect_event["steps"] == probe["steps"]
+    assert collect_event["step_failure"] == probe["step_failure"]
+    steps_only = dict(collect_event)
+    del steps_only["step_failure"]
+    assert collect._collect_step_failure(steps_only) is None
+    assert (
+        probe_terminal_error(
+            error=steps_only["error"],
+            step_failure=collect._collect_step_failure(steps_only),
+        )
+        == "engine execution failed"
+    )
     persisted: list[dict] = []
     monkeypatch.setenv("TMP_BUCKET_NAME", "tmp")
     monkeypatch.setenv("DONE_BUCKET_NAME", "done")
@@ -206,6 +264,13 @@ def test_collect_derives_step_failure_from_steps_when_asl_omits_optional_field(
     summary = collect.handler(collect_event, object())
     assert summary["error"] == "Error: Saved plan is stale"
     assert persisted[0]["outcome"]["error"] == "Error: Saved plan is stale"
+    mutation_parameters = load_rendered_run_folder_definition("apply")["States"]["CollectMutation"]["Parameters"]
+    mutation_event = resolve_task_parameters(
+        mutation_parameters,
+        {**inner_state, "action": "apply", "source_plan_run_id": "plan-run"},
+    )
+    assert mutation_event["step_failure"] == probe["step_failure"]
+    assert collect_task_parameters(inner_state, mutation=False)["step_failure"] == probe["step_failure"]
 
 
 def test_collect_surfaces_step_failure_through_manifest(monkeypatch: pytest.MonkeyPatch) -> None:

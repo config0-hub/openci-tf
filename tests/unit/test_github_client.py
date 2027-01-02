@@ -25,7 +25,9 @@ from src.domain.github.comment_object_id import (
 from src.platform.github import command_audit
 from src.platform.github.client import (
     GITHUB_API,
+    GitHubCallError,
     GitHubClient,
+    delivery_github_error_mapping,
     find_bot_comments,
     get_collaborator_permission,
     get_pull_request,
@@ -452,3 +454,58 @@ def test_create_comment_does_not_retry_a_4xx():
         with pytest.raises(requests.HTTPError):
             client.create_comment("org/repo", 56, "apply intent")
     assert make_request.call_count == 1
+
+
+@pytest.mark.parametrize("status", [429, 502, 503])
+def test_delivery_create_comment_maps_retryable_http_to_github_call_error(status: int) -> None:
+    client = GitHubClient("token")
+    body = _github_response(status, b'{"message": "try again"}')
+    answers = [body] if status == 429 else [body] * 4
+    with delivery_github_error_mapping(client):
+        with patch.object(HTTPConnectionPool, "_make_request", side_effect=answers) as make_request:
+            with pytest.raises(GitHubCallError) as raised:
+                client.create_comment("org/repo", 56, "apply intent")
+    assert raised.value.status_code == status
+    assert raised.value.rate_limited == (status == 429)
+    assert make_request.call_count == len(answers)
+
+
+def test_delivery_create_comment_maps_exhausted_502_retries_to_github_call_error() -> None:
+    client = GitHubClient("token")
+    answers = [
+        _github_response(502, b'{"message": "Bad Gateway"}'),
+        _github_response(502, b'{"message": "Bad Gateway"}'),
+        _github_response(502, b'{"message": "Bad Gateway"}'),
+        _github_response(502, b'{"message": "Bad Gateway"}'),
+    ]
+    with delivery_github_error_mapping(client):
+        with patch.object(HTTPConnectionPool, "_make_request", side_effect=answers) as make_request:
+            with pytest.raises(GitHubCallError) as raised:
+                client.create_comment("org/repo", 56, "apply intent")
+    assert raised.value.status_code == 502
+    assert make_request.call_count == 4
+
+
+def test_delivery_get_maps_429_to_github_call_error() -> None:
+    client = GitHubClient("token")
+    answers = [_github_response(429, b'{"message": "rate limited"}')]
+    with delivery_github_error_mapping(client):
+        with patch.object(HTTPConnectionPool, "_make_request", side_effect=answers):
+            with pytest.raises(GitHubCallError) as raised:
+                client.session.get(f"{GITHUB_API}/repos/org/repo/issues/7/comments")
+    assert raised.value.status_code == 429
+    assert raised.value.rate_limited is True
+
+
+def test_delivery_create_comment_maps_connection_failure_to_github_call_error() -> None:
+    client = GitHubClient("token")
+
+    def _closed(*_args: object, **_kwargs: object) -> HTTPResponse:
+        raise requests.exceptions.ConnectionError("Connection aborted")
+
+    with delivery_github_error_mapping(client):
+        with patch.object(HTTPConnectionPool, "_make_request", side_effect=_closed):
+            with pytest.raises(GitHubCallError) as raised:
+                client.create_comment("org/repo", 56, "apply intent")
+    assert raised.value.status_code is None
+    assert "ConnectionError" in str(raised.value)

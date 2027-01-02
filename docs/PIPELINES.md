@@ -133,6 +133,11 @@ Review those changes in the saved plan before confirming apply.
 Apply visits one folder per checkpoint in listed order. A parallel pair takes
 two checkpoints. Destroy visits the folders in reverse order.
 
+Standalone checkpoint apply and destroy always use CodeBuild. Config0 add-on
+checkpoints use the executor the integration chose for that approved plan (Lambda
+or CodeBuild). Folder `execution_target` does not override that choice. See
+[Installation mode and mutation executors](APPLY.md#installation-mode-and-mutation-executors).
+
 Each checkpoint needs fresh plans for its own folder and every folder after it
 in that order. All must come from one plan run. From checkpoint 2 onward, the
 previous checkpoint must have succeeded with the same pipeline definition.

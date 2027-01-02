@@ -155,7 +155,7 @@ def test_a_key_is_hidden_before_its_lines_are_split(monkeypatch):
         monkeypatch.setattr(collect, "get_bounded_json", lambda *_, marker=marker: marker)
         error = parse_result(marker, "e").error
         _check_hidden(error, collect._step_failure_evidence("s3://done/e/done"))
-        assert error == "sent"
+        assert error == "step failed with exit code 1"
         _check_hidden(parse_failure_details(f"Error: refused\n\n{output}"))
 
 

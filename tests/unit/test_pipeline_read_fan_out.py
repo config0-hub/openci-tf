@@ -13,6 +13,10 @@ from tests.helpers.asl_reachability import render_read_outer_definition
 from tests.helpers.read_outer_walk import RUN_ID, ReadRun
 
 
+def _path_ends(path: list[str], suffix: list[str]) -> bool:
+    return len(path) >= len(suffix) and path[-len(suffix) :] == suffix
+
+
 def _deferred_publication_text(run: ReadRun) -> str:
     pending = run._publication_pending.get(RUN_ID)
     if not pending:
@@ -142,9 +146,20 @@ def test_map_failure_keeps_finished_rows_and_fails_the_missing_ones(
 
     assert run.start(definition, action="plan", pipeline="core") == "PipelineFailed"
 
-    assert run.path[-5:] == [
-        "RunFolders", "FailRunFolders", "RenderPipelineFailure", "FinalizeRun", "PipelineFailed",
-    ]
+    assert _path_ends(
+        run.path,
+        [
+            "RunFolders",
+            "FailRunFolders",
+            "RenderPipelineFailure",
+            "RouteAfterRender",
+            "StartGithubDelivery",
+            "DeliverGithubPR",
+            "RouteAfterGithubDelivery",
+            "FinalizeRun",
+            "PipelineFailed",
+        ],
+    )
     assert "failed at RunFolders" in run.comments["pipeline-failure"]
     assert run.run["status"] == "failed"
     assert _rows(run, "status") == {
@@ -201,15 +216,19 @@ def test_no_affected_folder_ends_in_the_render_without_a_map(
 
     assert run.start(definition, action="plan", affected_flag=True) == "Done"
 
-    assert run.path[-7:] == [
-        "RenderPlaceholder",
-        "NextStep",
-        "RenderPR",
-        "RouteAfterRender",
-        "StartGithubDelivery",
-        "DeliverGithubPR",
-        "Done",
-    ]
+    assert _path_ends(
+        run.path,
+        [
+            "RenderPlaceholder",
+            "NextStep",
+            "RenderPR",
+            "RouteAfterRender",
+            "StartGithubDelivery",
+            "DeliverGithubPR",
+            "RouteAfterGithubDelivery",
+            "Done",
+        ],
+    )
     assert run.maps == []
     assert run.rows == {}
     assert run.run["status"] == "succeeded"
@@ -228,14 +247,20 @@ def test_locked_folders_end_in_the_render_without_a_map(
     last = run.start(definition, action="plan", folders=["infra/vpc", "infra/rds"])
 
     assert last == "PipelineFailed"
-    assert run.path[-6:] == [
-        "RenderPlaceholder",
-        "NextStep",
-        "RenderPR",
-        "RouteAfterRender",
-        "FinalizeRun",
-        "PipelineFailed",
-    ]
+    assert _path_ends(
+        run.path,
+        [
+            "RenderPlaceholder",
+            "NextStep",
+            "RenderPR",
+            "RouteAfterRender",
+            "StartGithubDelivery",
+            "DeliverGithubPR",
+            "RouteAfterGithubDelivery",
+            "FinalizeRun",
+            "PipelineFailed",
+        ],
+    )
     assert run.maps == []
     assert run.run["status"] == "skipped"
     assert _rows(run, "status") == {"infra/vpc": "in_progress", "infra/rds": "in_progress"}
@@ -266,6 +291,9 @@ def test_one_locked_folder_refuses_the_whole_pipeline(definition: dict[str, Any]
         "NormalizeConfigError",
         "RenderPR",
         "RouteAfterRender",
+        "StartGithubDelivery",
+        "DeliverGithubPR",
+        "RouteAfterGithubDelivery",
         "FinalizeRun",
         "PipelineFailed",
     ]
@@ -280,3 +308,30 @@ def test_one_locked_folder_refuses_the_whole_pipeline(definition: dict[str, Any]
     }
     archive = _deferred_publication_text(run) or "\n".join(run.comments.values())
     assert "in use" in archive and "infra/app" in archive
+
+
+def test_map_pipeline_failure_defers_github_until_delivery(
+    definition: dict[str, Any], run: ReadRun, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    child = run._child
+
+    def second_folder_breaks_the_map(item: dict[str, Any]) -> dict[str, Any]:
+        if item["folder"] == "infra/rds":
+            run.broken_states.add("NormalizeFolderOutcome")
+        return child(item)
+
+    monkeypatch.setattr(run, "_child", second_folder_breaks_the_map)
+    posted_before_delivery: list[str] = []
+    original_comment = run._comment
+
+    def track_posts(*args: Any, **kwargs: Any) -> int:
+        if "DeliverGithubPR" not in run.path:
+            posted_before_delivery.append(kwargs.get("action") or kwargs.get("folder") or "")
+        return original_comment(*args, **kwargs)
+
+    run._comment = track_posts  # type: ignore[method-assign]
+
+    assert run.start(definition, action="plan", pipeline="core") == "PipelineFailed"
+
+    assert posted_before_delivery == []
+    assert "failed at RunFolders" in run.comments["pipeline-failure"]

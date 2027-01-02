@@ -125,12 +125,9 @@ def stop(world: _World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
 @pytest.mark.parametrize("action", ["apply", "destroy"])
 def test_a_busy_folder_is_named_with_its_holder_and_the_way_back(stop: Any, action: str) -> None:
     body, _, failure = stop(action)
-    plan = "tf plan infra/a" if action == "apply" else "tf plan --destroy infra/a"
-    assert body.startswith(f"## {action.capitalize()} not started ⏭️: `infra/a`\n")
-    assert "`infra/a` is in use by another run (destroy) from PR #12." in body
-    assert "did not start any folder, so this run changed nothing" in body
-    assert "Wait until that run ends" in body and f"comment `{plan}`" in body
-    assert f"comment `tf {action} infra/a` and confirm again" in body and "used up" in body
+    visible = body.split("\n\n", 1)[0]
+    assert visible == "⏭️ Blocked: PR #12 is using `infra/a`."
+    assert "Wait until that run ends" not in body and "comment `tf " not in body and "used up" not in body
     assert "could not be resolved" not in body and "fix" not in body.lower() and "ordered mutation" not in body
     assert failure == {
         "stage": "resolve", "summary": "another run holds folder 'infra/a', so nothing was started",
@@ -141,15 +138,16 @@ def test_a_busy_folder_is_named_with_its_holder_and_the_way_back(stop: Any, acti
 def test_the_folders_that_were_free_are_given_back(stop: Any) -> None:
     body, locks, _ = stop("apply", ("infra/a", "infra/b"))
     assert locks.taken == [f"{REPO}/infra/a"] and locks.released == [_RUN]
-    assert "`infra/a`, `infra/b`" in body.splitlines()[0]
-    assert "`infra/b` is in use by" in body and "`infra/a` is in use by" not in body
+    assert body.split("\n\n", 1)[0] == "⏭️ Blocked: PR #12 is using `infra/b`."
+    assert "`infra/a` is in use by" not in body
 
 
 def test_a_busy_pipeline_step_names_its_own_commands(stop: Any) -> None:
     body, _, _ = stop("apply", pipeline=True)
-    assert body.startswith("## Apply not started ⏭️: pipeline `data` step 2\n")
-    assert "`infra/a` is in use by another run (destroy) from PR #12." in body
-    assert "`tf plan pipeline data`" in body and "`tf apply pipeline data step 2`" in body
+    assert body.split("\n\n", 1)[0] == (
+        "⏭️ Blocked: PR #12 is using `infra/a` (pipeline `data` step 2)."
+    )
+    assert "`tf plan pipeline data`" not in body and "`tf apply pipeline data step 2`" not in body
 
 
 @pytest.mark.parametrize(
@@ -162,8 +160,8 @@ def test_a_busy_pipeline_step_names_its_own_commands(stop: Any) -> None:
 )
 def test_an_unknown_holder_is_not_guessed(stop: Any, holder: dict[str, Any]) -> None:
     body, _, _ = stop(**holder)
-    assert "`infra/a` is in use by another run. openci-tf did not start" in body
-    assert "PR #" not in body
+    assert body.split("\n\n", 1)[0] == "⏭️ Blocked: another run is using `infra/a`."
+    assert "PR #" not in body.split("\n\n", 1)[0]
 
 
 def test_a_repeated_attempt_does_not_blame_its_own_lock_on_another_run(stop: Any) -> None:

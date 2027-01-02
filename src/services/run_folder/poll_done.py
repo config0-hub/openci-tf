@@ -21,6 +21,7 @@ from src.core.models import DEFAULT_POLL_SECONDS
 from src.core.terminal_evidence import redact_and_bound_terminal_evidence
 from src.domain.deadlines import deadline_epoch
 from src.domain.engine.artifact_limits import MAX_DONE_MARKER_BYTES
+from src.core.mutation_execution_target import normalize_mutation_execution_target
 from src.domain.engine.result import (
     bound_poll_done_payload,
     bound_step_metadata,
@@ -47,6 +48,7 @@ class ProbeInput:
     baseline_version_id: str | None
     plan_metadata_uri: str | None
     codebuild_build_id: str | None
+    execution_target: str
     deadline_at: float
     poll_seconds: int
 
@@ -78,6 +80,7 @@ class ProbeInput:
             plan_metadata_uri=_optional_string(source.get("plan_metadata_uri")),
             codebuild_build_id=previous_build_id
             or _optional_string(source.get("codebuild_build_id")),
+            execution_target=normalize_mutation_execution_target(source.get("execution_target")),
             deadline_at=float(deadline_epoch(event["deadline_at"])),
             poll_seconds=(event.get("folder_config") or {}).get("poll_seconds", DEFAULT_POLL_SECONDS),
         )
@@ -177,7 +180,9 @@ def handler(event: dict[str, Any], _context: object) -> dict[str, Any]:
     if time.time() >= probe.deadline_at:
         return _expired(probe)
 
-    codebuild_build_id = _resolve_codebuild_build_id(probe.exec_id, probe.codebuild_build_id)
+    codebuild_build_id = None
+    if probe.execution_target == "codebuild":
+        codebuild_build_id = _resolve_codebuild_build_id(probe.exec_id, probe.codebuild_build_id)
     try:
         marker, meta = _load_done_marker(
             os.environ["DONE_BUCKET_NAME"], f"{probe.exec_id}/done"
@@ -235,10 +240,12 @@ def handler(event: dict[str, Any], _context: object) -> dict[str, Any]:
     }
     if codebuild_build_id is not None:
         payload["codebuild_build_id"] = codebuild_build_id
-    if not result.succeeded and result.steps:
-        step_failure = structured_step_failure(result.steps[-1])
-        if step_failure is not None:
-            payload["step_failure"] = step_failure
+    if result.succeeded:
+        payload["step_failure"] = None
+    elif result.steps:
+        payload["step_failure"] = structured_step_failure(result.steps[-1])
+    else:
+        payload["step_failure"] = None
     bounded = bound_poll_done_payload(payload)
     bounded["probe_status"] = "complete" if result.succeeded else "terminal"
     logger.info("poll_done handler completed", extra={"exec_id": probe.exec_id, "status_code": bounded["probe_status"]})

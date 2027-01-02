@@ -1,5 +1,20 @@
 # SPDX-FileCopyrightText: 2026 Config0, Inc.
 # SPDX-License-Identifier: AGPL-3.0-or-later
+locals {
+  github_pr_delivery_deliver_retry = [{
+    ErrorEquals = [
+      "Lambda.ServiceException",
+      "Lambda.AWSLambdaException",
+      "Lambda.SdkClientException",
+      "Lambda.TooManyRequestsException",
+      "GitHubCallError",
+    ]
+    IntervalSeconds = 2
+    MaxAttempts     = 5
+    BackoffRate     = 2.0
+  }]
+}
+
 resource "aws_cloudwatch_log_group" "github_pr_delivery_step_function" {
   name              = "/aws/vendedlogs/states/${local.github_pr_delivery_machine_name}"
   retention_in_days = var.log_retention_days
@@ -24,13 +39,8 @@ resource "aws_sfn_state_machine" "github_pr_delivery" {
           "notification_target.$"   = "$.notification_target"
           "execution_arn.$"         = "$$.Execution.Id"
         }
-        Retry = [{
-          ErrorEquals     = ["Lambda.ServiceException", "Lambda.AWSLambdaException", "Lambda.SdkClientException", "Lambda.TooManyRequestsException"]
-          IntervalSeconds = 2
-          MaxAttempts     = 5
-          BackoffRate     = 2.0
-        }]
-        End = true
+        Retry = local.github_pr_delivery_deliver_retry
+        End   = true
       }
     }
   })

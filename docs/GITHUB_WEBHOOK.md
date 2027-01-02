@@ -176,16 +176,25 @@ delivery path after terminal render. A transient GitHub error retries inside
 
 Folder locks are taken during validate-and-resolve and released when the outer
 run finalizes. Stopping the outer Step Functions execution in the AWS console
-aborts work that has not started; runs already in CodeBuild keep going until
-they finish. When an outer execution ends FAILED, TIMED_OUT, or ABORTED, an
-EventBridge rule invokes `finalize-run` so registry state and locks recover even
-if GitHub never received a comment.
+aborts work that has not started, including the grace wait before the next
+folder. It does not roll back Terraform changes already made.
+
+On **standalone**, confirmed apply and destroy always use CodeBuild; a folder
+already sent to CodeBuild keeps running until the build finishes or you stop it
+in the CodeBuild console. On **config0 add-on**, a folder sent to CodeBuild
+behaves the same way. A folder already on the execution engine Lambda cannot be
+stopped from GitHub or by stopping the outer execution; wait for the result or
+inspect the engine execution.
+
+When an outer execution ends FAILED, TIMED_OUT, or ABORTED, an EventBridge rule
+invokes `finalize-run` so registry state and locks recover even if GitHub never
+received a comment.
 
 Webhook redelivery uses the GitHub delivery id in the idempotency key, so the
-same event does not start two runs. A synchronize replay for a newer head is a
-separate delivery with its own key. Automatic plans that arrive after the PR
-head moved may plan nothing and post a configuration error instead of replacing
-newer results.
+same event does not start two runs and does not move a confirmed apply to another
+executor. A synchronize replay for a newer head is a separate delivery with its
+own key. Automatic plans that arrive after the PR head moved may plan nothing
+and post a configuration error instead of replacing newer results.
 
 ## Result comments
 
@@ -210,11 +219,13 @@ and execution links, in that order. Details stay closed by default.
 - Deletions and replacements still appear inside the plan disclosure when the plan text lists them.
 
 A `tf report` summary keeps attention-first grouping with the same five-column table shape.
-The skip notice and the list of a run that skipped a folder are separate comments. They
-never replace the progress or the results of the other run. When the other run posts the result of
-the same action and commit, the notice of that folder goes. It does not matter which of the two runs
-ends first. The list then says "skipped, another run posted its result" for that folder and no longer
-asks for another run of it. A list that holds nothing but such folders goes too.
+The skip notice and the shared summary of a run that skipped folders are separate comments. They
+never replace the progress or the results of the other run. When the holding run posts the result
+of the same action and commit, the notice for that folder goes. It does not matter which of the two
+runs ends first. The shared summary table then shows that folder's verified result and a link to the
+holder's comment instead of `⏭️ blocked`. Rows for folders this run actually executed stay as they
+were. When every skipped row is answered that way and none of the linked results belong to this run,
+the whole shared summary comment is removed.
 
 A notice stays in these cases:
 

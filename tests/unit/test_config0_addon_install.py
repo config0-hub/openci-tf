@@ -235,6 +235,11 @@ def test_deploy_root_supports_config0_addon_inputs():
     variables = (_REPO_ROOT / "infra/deploy/variables.tf").read_text(encoding="utf-8")
     data = (_REPO_ROOT / "infra/deploy/data.tf").read_text(encoding="utf-8")
     main = (_REPO_ROOT / "infra/deploy/main.tf").read_text(encoding="utf-8")
+    for module_name in ("run_folder_apply", "run_folder_destroy"):
+        block = main.split(f'module "{module_name}"', 1)[1].split("module ", 1)[0]
+        assert "install_mode" in block
+        assert "engine_worker_timeout_seconds" in block
+    assert 'data "aws_lambda_function" "engine_worker"' in data
     for variable in ("install_mode", "state_bucket_name", "engine_name"):
         assert f'variable "{variable}"' in variables
     assert "use_lock_table" not in data

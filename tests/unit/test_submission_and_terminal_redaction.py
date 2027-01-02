@@ -231,6 +231,42 @@ def test_engine_acceptance_survives_progress_comment_failure(monkeypatch) -> Non
     assert notification[0]["notification_error"] == result["notification_error"]
 
 
+def test_persist_submission_acknowledgement_records_execution_target(monkeypatch) -> None:
+    captured: list[dict[str, object]] = []
+
+    def persist(**kwargs: object) -> dict[str, object]:
+        captured.append(dict(kwargs))
+        return {
+            "run_id": kwargs["run_id"],
+            "folder": kwargs["folder"],
+            "account_id": kwargs["account_id"],
+            "execution_id": kwargs["execution_id"],
+            "attempt": kwargs["attempt"],
+            "status": "accepted",
+            "submitted_at": str(kwargs["submitted_at"]),
+            "notification_status": "pending",
+            "notification_failed": False,
+            "execution_target": kwargs.get("execution_target"),
+        }
+
+    monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
+    monkeypatch.setattr(prepare_and_submit, "put_folder_submission", persist)
+    result: dict[str, object] = {
+        "exec_id": "run.infra-app.0",
+        "attempt": 0,
+        "submitted_at": 100.0,
+        "execution_target": "lambda",
+    }
+    prepare_and_submit._persist_submission_acknowledgement(
+        event={"run_id": "run", "folder": "infra/app"},
+        account_id="123456789012",
+        result=result,
+        state_location="s3://state/infra/app.tfstate",
+    )
+    assert captured[0]["execution_target"] == "lambda"
+    assert result["execution_target"] == "lambda"
+
+
 def test_persist_submission_acknowledgement_rejects_non_integer_attempt(monkeypatch) -> None:
     monkeypatch.setenv("RUN_REGISTRY_TABLE_NAME", "registry")
     event = {"run_id": "run", "folder": "infra/app"}

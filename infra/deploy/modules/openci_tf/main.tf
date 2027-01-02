@@ -20,9 +20,15 @@ locals {
       "kms:ViaService" = "s3.${local.region}.amazonaws.com"
     }
   }
-  report_all_pointer_kms_context = {
+  publication_bundle_tmp_object = "${var.tmp_bucket_arn}/openci-tf/*/*/publication/github-deliver.json"
+  report_all_pointer_tmp_object = "${var.tmp_bucket_arn}/openci-tf/*/pr-*/report-all.env"
+  deferred_publication_tmp_writes = [
+    local.report_all_pointer_tmp_object,
+    local.publication_bundle_tmp_object,
+  ]
+  deferred_publication_kms_context = {
     StringLike = {
-      "kms:EncryptionContext:aws:s3:arn" = "${var.tmp_bucket_arn}/openci-tf/*/pr-*/report-all.env"
+      "kms:EncryptionContext:aws:s3:arn" = local.deferred_publication_tmp_writes
     }
   }
 

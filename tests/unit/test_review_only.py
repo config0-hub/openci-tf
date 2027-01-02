@@ -179,7 +179,7 @@ def test_a_blocked_pipeline_preview_still_shows_a_failed_folder() -> None:
     )
     assert _REVIEW_ONLY in body
     assert "whole pipeline while one of its folders does not allow it" in body
-    assert "`infra/b`: failed" in body
+    assert "| 2/2 | `infra/b` | ❌ failed |" in body
     _no_apply_advice(body)
 
 

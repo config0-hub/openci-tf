@@ -194,6 +194,13 @@ timeout: 1800
 poll_seconds: 45
 ```
 
+`execution_target` applies to **read** lanes (`plan`, `plan_destroy`, `drift`,
+`report`, and previews). It does not choose where confirmed **apply** or
+**destroy** runs. Standalone mutations always use CodeBuild. Config0 add-on
+mutations use the executor the integration supplies with the approved saved
+plan. See
+[Installation mode and mutation executors](APPLY.md#installation-mode-and-mutation-executors).
+
 A lower value notices a finished run sooner and makes more calls, a higher value
 suits a long run.
 

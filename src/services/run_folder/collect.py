@@ -34,6 +34,7 @@ from src.domain.engine.plan_summary import parse_plan_summary
 from src.domain.engine.result import ExecutionResult, derive_error_from_steps
 from src.domain.engine.step_terminal import probe_terminal_error, structured_step_failure
 from src.domain.engine.summary import bounded_summary, validate_outer_child_output
+from src.core.mutation_execution_target import normalize_mutation_execution_target
 from src.domain.engine.pointer_publish import publish_execution_pointer
 from src.platform.aws.run_registry import (
     RunRegistryError,
@@ -71,13 +72,15 @@ _STAGE_OUTPUTS = (
 
 
 def _collect_step_failure(event: dict) -> dict[str, object] | None:
-    """Structured step evidence from the Collect event or its bounded steps list."""
-    raw = event.get("step_failure")
-    if isinstance(raw, dict):
-        return raw
+    """Structured step evidence wired from ProbeDone; steps in state omit raw output."""
+    if "step_failure" in event:
+        raw = event["step_failure"]
+        return raw if isinstance(raw, dict) else None
     steps = event.get("steps")
     if isinstance(steps, list) and steps:
-        return structured_step_failure(steps[-1])
+        last = steps[-1]
+        if isinstance(last, dict) and isinstance(last.get("output"), str):
+            return structured_step_failure(last)
     return None
 
 
@@ -96,6 +99,16 @@ def _step_failure_evidence(done_uri: str) -> str:
     return (
         f"step {step.get('step_name')} exit_code {step.get('exit_code')}: {bounded}"
     )
+
+
+def _recorded_execution_target(event: dict) -> str | None:
+    for key in ("result", "probe"):
+        block = event.get(key)
+        if isinstance(block, dict) and block.get("execution_target") is not None:
+            return normalize_mutation_execution_target(block.get("execution_target"))
+    if event.get("execution_target") is not None:
+        return normalize_mutation_execution_target(event.get("execution_target"))
+    return None
 
 
 def _submitted_at(event: dict) -> datetime | None:
@@ -293,6 +306,7 @@ def _persist_manifest_registry(
     checks: list[dict[str, str]] | None = None,
     plan_summary: dict[str, object] | None = None,
     outcome_evidence: dict[str, object] | None = None,
+    execution_target: str | None = None,
 ) -> None:
     if not run_id or not folder or not os.environ.get("RUN_REGISTRY_TABLE_NAME"):
         return
@@ -317,6 +331,7 @@ def _persist_manifest_registry(
         checks=checks,
         plan_summary=plan_summary,
         outcome_evidence=outcome_evidence,
+        execution_target=execution_target,
     )
 
 
@@ -605,6 +620,7 @@ def handler(event: dict, _context: object) -> dict:
                 checks=evidence.checks if evidence else None,
                 plan_summary=plan_summary,
                 outcome_evidence=outcome_evidence,
+                execution_target=_recorded_execution_target(event),
             )
             registry_error = None
             break

@@ -17,7 +17,7 @@ from botocore.exceptions import ClientError
 
 from dataclasses import replace
 
-from src.core.errors import CredentialExpiredError
+from src.core.errors import BudgetUnmintableError, CredentialExpiredError
 from src.core.logging import get_logger
 from src.core.models import FolderConfig
 from src.domain.accounts.binding import (
@@ -51,7 +51,10 @@ from src.domain.engine.presign import effective_horizon, validate_presign_budget
 from src.domain.engine.result import has_credential_expiry_signature
 from src.domain.ssm_env.resolve import resolve_ssm_env_vars
 from src.platform.aws import engine, s3, sops, sts
-from src.platform.aws.dynamo import get_allowed_state_pairs
+from src.platform.aws.dynamo import (
+    get_allowed_state_pairs,
+    get_config0_mutation_execution_target,
+)
 from src.platform.aws.run_registry import put_folder_submission
 from src.platform.aws.ssm import get_github_token, get_parameter
 from src.platform.git.clone import cleanup_clone, read_rules, shallow_clone
@@ -75,6 +78,7 @@ _SAFE_ACTIONS = frozenset(
     {"plan", "drift", "report", "plan_destroy", "apply", "destroy"}
 )
 _READ_ACTIONS = frozenset({"plan", "drift", "report", "plan_destroy"})
+_TRUSTED_INSTALL_MODES = frozenset({"standalone", "config0-addon"})
 
 
 def _assume_target_role(
@@ -197,6 +201,63 @@ def _lane_mode() -> str:
     return os.environ.get("LANE_MODE", "read")
 
 
+def _trusted_install_mode() -> str:
+    mode = os.environ.get("OPENCI_TF_INSTALL_MODE", "standalone")
+    if mode not in _TRUSTED_INSTALL_MODES:
+        raise ValueError(
+            "OPENCI_TF_INSTALL_MODE must be 'standalone' or 'config0-addon'"
+        )
+    return mode
+
+
+def _mutation_dispatch_uses_codebuild(execution_target: str) -> bool:
+    return execution_target == "codebuild"
+
+
+def _resolve_mutation_execution_target(
+    *,
+    install_mode: str,
+    action: str,
+    folder: str,
+    folder_pin: dict,
+) -> str:
+    if install_mode == "standalone":
+        return "codebuild"
+    if install_mode != "config0-addon":
+        raise ValueError("unknown install mode for mutation dispatch")
+    return get_config0_mutation_execution_target(
+        source_plan_run_id=str(folder_pin.get("source_run_id") or ""),
+        folder=folder,
+        action=action,
+        plan_sha256=str(folder_pin.get("plan_sha256") or ""),
+    )
+
+
+def _positive_env_int(name: str) -> int:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        raise ValueError(f"{name} is required for config0-addon Lambda mutations")
+    if isinstance(raw, bool) or not str(raw).isdigit():
+        raise ValueError(f"{name} must be a positive integer")
+    value = int(raw)
+    if value <= 0:
+        raise ValueError(f"{name} must be a positive integer")
+    return value
+
+
+def _assert_config0_lambda_fits_worker(requested_budget: int) -> None:
+    """Refuse Lambda when the full run budget cannot fit the deployed worker ceiling.
+
+    Uses the requested budget from the run row before any shortening to the
+    remaining deadline, so a shorter remaining window cannot bypass the check.
+    """
+    worker_timeout = _positive_env_int("OPENCI_TF_WORKER_TIMEOUT_SECONDS")
+    if requested_budget > worker_timeout:
+        raise BudgetUnmintableError(
+            "execution budget exceeds deployed worker timeout"
+        )
+
+
 def _role_arn_for_lane(binding: AccountBinding, *, lane_mode: str) -> str:
     if lane_mode in _MUTATION_ACTIONS:
         if not binding.poweruser_role_name:
@@ -255,6 +316,12 @@ def _persist_submission_acknowledgement(
     attempt_value = result.get("attempt")
     if type(attempt_value) is not int:
         raise TypeError("accepted submission requires integer attempt")
+    raw_execution_target = result.get("execution_target")
+    execution_target = (
+        str(raw_execution_target)
+        if raw_execution_target in {"lambda", "codebuild"}
+        else None
+    )
     accepted = put_folder_submission(
         run_id=str(event["run_id"]),
         folder=str(event["folder"]),
@@ -273,6 +340,7 @@ def _persist_submission_acknowledgement(
             else None
         ),
         state_location=state_location,
+        execution_target=execution_target,
     )
     if not isinstance(accepted, dict):
         return
@@ -282,6 +350,9 @@ def _persist_submission_acknowledgement(
     stored_build_id = accepted.get("codebuild_build_id")
     if isinstance(stored_build_id, str) and stored_build_id:
         result["codebuild_build_id"] = stored_build_id
+    stored_execution_target = accepted.get("execution_target")
+    if stored_execution_target in {"lambda", "codebuild"}:
+        result["execution_target"] = stored_execution_target
 
 
 def handler(event: dict, _context: object) -> dict:
@@ -295,6 +366,7 @@ def handler(event: dict, _context: object) -> dict:
     _validate_lane_action(action, lane_mode)
     if action not in _SAFE_ACTIONS:
         raise ValueError(f"unsafe action: {action}")
+    install_mode = _trusted_install_mode() if lane_mode in _MUTATION_ACTIONS else ""
     attempt, budget = int(event["attempt"]), int(event["budget"])
     deadline_at = event["deadline_at"]
     execution_budget = remaining_seconds(deadline_at, cap_seconds=budget)
@@ -304,8 +376,7 @@ def handler(event: dict, _context: object) -> dict:
     )
     config = _folder_config(event)
     resolved = resolve_commands(action, config)
-    if lane_mode in _MUTATION_ACTIONS:
-        resolved = replace(resolved, execution_target="codebuild")
+    mutation_execution_target = ""
     execution_id = compose_execution_id(event["run_id"], event["folder"], attempt)
     package_bucket, done_bucket, tmp_bucket = (
         os.environ["PACKAGE_BUCKET_NAME"],
@@ -375,6 +446,15 @@ def handler(event: dict, _context: object) -> dict:
         _validate_folder_pin(
             folder_pin, account_id=binding.account_id, tf_runtime=config.tf_runtime
         )
+        mutation_execution_target = _resolve_mutation_execution_target(
+            install_mode=install_mode,
+            action=action,
+            folder=str(event["folder"]),
+            folder_pin=folder_pin,
+        )
+        if mutation_execution_target == "lambda":
+            _assert_config0_lambda_fits_worker(budget)
+        resolved = replace(resolved, execution_target=mutation_execution_target)
     if isinstance(folder_pin, dict):
         _update_without_collision(
             secrets,
@@ -493,15 +573,19 @@ def handler(event: dict, _context: object) -> dict:
             )
         )
         try:
-            if lane_mode in _MUTATION_ACTIONS:
+            if lane_mode in _MUTATION_ACTIONS and _mutation_dispatch_uses_codebuild(
+                resolved.execution_target
+            ):
                 codebuild_arn = os.environ.get("ENGINE_CODEBUILD_STATE_MACHINE_ARN", "")
                 if not codebuild_arn:
                     raise ValueError(
                         "ENGINE_CODEBUILD_STATE_MACHINE_ARN is required for mutation lanes"
                     )
+
                 def submit(body: dict) -> dict:
                     return engine.start_codebuild_execution(codebuild_arn, body)
             else:
+
                 def submit(body: dict) -> dict:
                     return engine.invoke_init_job(
                         os.environ["ENGINE_INIT_LAMBDA_NAME"], body
@@ -539,6 +623,9 @@ def handler(event: dict, _context: object) -> dict:
             "submission_status": "accepted",
         }
         if lane_mode in _MUTATION_ACTIONS:
+            # Notify/progress peers read this field for PR wording; it reflects
+            # trusted installation routing, not the folder execution_target alone.
+            result["execution_target"] = resolved.execution_target
             engine_execution_arn = submission.get("engine_execution_arn")
             codebuild_build_id = submission.get("codebuild_build_id")
             if isinstance(engine_execution_arn, str):

@@ -52,6 +52,7 @@ def masked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     for module in (plan_details, artifacts, outcome_text):
         monkeypatch.setattr(module, "redact_plan_text", record)
     monkeypatch.setattr(outcome_text, "_RECENT_FACTS", type(outcome_text._RECENT_FACTS)())
+    monkeypatch.setattr(outcome_text, "_RECENT_MASKED", type(outcome_text._RECENT_MASKED)())
     return seen
 
 
@@ -94,6 +95,8 @@ def test_the_folder_comments_and_their_list_mask_each_plan_once(masked: list[str
     # A warm Lambda can still hold the facts of an earlier run.
     artifacts.folder_comment("old", _outcome("old"), {"tf/plan.out": texts[folders[0]]["tf/plan.out"]})
     masked.clear()
+    outcome_text._RECENT_FACTS.clear()
+    outcome_text._RECENT_MASKED.clear()
 
     comments = [artifacts.folder_comment(folder, _outcome(folder), texts[folder]) for folder in folders]
     listed = artifacts.summary([_outcome(folder) for folder in folders], texts)

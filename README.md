@@ -10,7 +10,10 @@ folders when a pull request is opened or pushed to
 durable audit comment on the PR; invalid commands get a short help comment and
 are removed. Each read verb (`plan`, `plan_destroy`, `drift`, `report`) uses its
 own outer Step Functions state machine; apply and destroy use separate intent,
-confirm, and inner CodeBuild lanes documented in [`docs/APPLY.md`](docs/APPLY.md).
+confirm, and inner mutation lanes documented in [`docs/APPLY.md`](docs/APPLY.md).
+Standalone confirmed apply and destroy always run on CodeBuild. Config0 add-on
+installs honor the integration's per-mutation executor choice (Lambda or
+CodeBuild) tied to each approved saved plan.
 Terminal PR comments are published through a dedicated `openci-tf-github-pr`
 delivery machine after results are persisted. The command set and comment
 lifecycle are in [`docs/GITHUB_WEBHOOK.md`](docs/GITHUB_WEBHOOK.md). See

@@ -367,7 +367,8 @@ def test_failed_marker_requires_non_empty_error_when_key_present():
         _engine_marker("run", status="failed", exit_code=1, output="boom"),
         "run",
     )
-    assert result.error == "boom"
+    assert result.error == "step failed with exit code 1"
+    assert "boom" not in (result.error or "")
 
 
 def test_failed_marker_without_error_key_derives_from_steps():

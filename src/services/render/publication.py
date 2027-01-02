@@ -25,9 +25,11 @@ from src.platform.aws.s3 import get_object_bytes, put_text
 logger = get_logger(__name__)
 
 _PUBLICATION_BUNDLE_VERSION = 1
-_MAX_BUNDLE_BYTES = 512_000
+# GitHub comment bodies are bounded at record time; the tmp bucket carries the full delivery bundle.
+_MAX_BUNDLE_BYTES = 5_000_000
 _PUBLICATION_OBJECT = "publication/github-deliver.json"
 _PUBLICATION_REF_MARKER = "openci-tf-publication-ref:"
+_REF_PAD_WIDTH = 6
 
 
 def pull_request_url(repo: str, pr_number: int) -> str:
@@ -48,8 +50,10 @@ def resolve_publication_refs_in_text(
     resolved: dict[str, str],
 ) -> str:
     """Swap recorded ref links for authoritative comment URLs. Only touches our refs."""
-    for ref, target in resolved.items():
-        pending = publication_ref_url(repo, pr, ref)
+    for ref, target in sorted(
+        resolved.items(), key=lambda item: len(str(item[0])), reverse=True
+    ):
+        pending = publication_ref_url(repo, pr, str(ref))
         if pending in body:
             body = body.replace(pending, target)
     return body
@@ -65,6 +69,16 @@ def _bundle_digest(body: bytes) -> str:
     return hashlib.sha256(body).hexdigest()
 
 
+def _serialize_publication_bundle(bundle: dict[str, Any]) -> bytes:
+    """UTF-8 JSON bytes for S3. Non-ASCII plan text must not expand via \\u escapes."""
+    return json.dumps(
+        bundle,
+        separators=(",", ":"),
+        sort_keys=True,
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+
 def save_publication_bundle(
     *,
     repo_name: str,
@@ -75,7 +89,7 @@ def save_publication_bundle(
 ) -> dict[str, Any]:
     """Persist delivery steps in the tmp bucket and point the run registry at them."""
     bucket = os.environ["TMP_BUCKET_NAME"]
-    raw = json.dumps(bundle, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    raw = _serialize_publication_bundle(bundle)
     if len(raw) > _MAX_BUNDLE_BYTES:
         raise ValueError("publication bundle exceeds bounded size")
     digest = _bundle_digest(raw)
@@ -167,7 +181,7 @@ class GitHubDelivery:
             self.steps.append({"op": op, **fields})
 
     def _allocate_ref(self) -> str:
-        ref = str(self._next_ref)
+        ref = str(self._next_ref).zfill(_REF_PAD_WIDTH)
         self._next_ref += 1
         return ref
 

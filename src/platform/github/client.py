@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,6 +34,158 @@ class GitHubCallError(requests.RequestException):
         super().__init__(message)
         self.status_code = status_code
         self.rate_limited = rate_limited
+
+
+_GITHUB_OK_HTTP = frozenset({200, 201, 204})
+_URLLIB3_TOO_MANY_STATUS = re.compile(r"too many (\d{3}) error")
+
+
+def _http_status_code(response: requests.Response) -> int | None:
+    status = getattr(response, "status_code", None)
+    return status if type(status) is int else None
+
+
+def _github_rate_limited(response: requests.Response) -> bool:
+    status = _http_status_code(response)
+    if status is None:
+        return False
+    return status == 429 or (
+        status == 403
+        and (
+            "retry-after" in response.headers
+            or response.headers.get("x-ratelimit-remaining") == "0"
+        )
+    )
+
+
+def is_retryable_github_http(response: requests.Response) -> bool:
+    """Say whether Step Functions should retry the render delivery task for this HTTP answer."""
+    status = _http_status_code(response)
+    if status is None:
+        return False
+    if status >= 500:
+        return True
+    return _github_rate_limited(response)
+
+
+def github_call_error_for_response(purpose: str, response: requests.Response) -> GitHubCallError:
+    return GitHubCallError(
+        f"{purpose} failed: HTTP {response.status_code}",
+        status_code=response.status_code,
+        rate_limited=_github_rate_limited(response),
+    )
+
+
+def _github_transport_call_error(purpose: str, error: requests.RequestException) -> GitHubCallError:
+    return GitHubCallError(f"{purpose} failed: {type(error).__name__}")
+
+
+def _synthetic_response_for_status(status: int) -> requests.Response:
+    wrapped = requests.Response()
+    wrapped.status_code = status
+    return wrapped
+
+
+def _status_from_urllib3_retry_reason(reason: object) -> int | None:
+    detail = getattr(reason, "reason", reason)
+    match = _URLLIB3_TOO_MANY_STATUS.search(str(detail))
+    if match is None:
+        return None
+    return int(match.group(1))
+
+
+def _response_from_request_retry_failure(error: requests.RequestException) -> requests.Response | None:
+    """Best-effort last HTTP answer when urllib3 exhausts retries."""
+    response = getattr(error, "response", None)
+    if response is not None:
+        return response
+    reason = error.args[0] if error.args else None
+    if reason is None:
+        return None
+    pool_response = getattr(reason, "response", None)
+    if pool_response is not None:
+        status = getattr(pool_response, "status", None)
+        if isinstance(status, int):
+            wrapped = _synthetic_response_for_status(status)
+            headers = getattr(pool_response, "headers", None)
+            if headers is not None:
+                wrapped.headers = dict(headers)
+            return wrapped
+    status = _status_from_urllib3_retry_reason(reason)
+    if status is None:
+        return None
+    return _synthetic_response_for_status(status)
+
+
+def _github_call_error_from_request_failure(
+    purpose: str, error: requests.RequestException
+) -> GitHubCallError:
+    response = _response_from_request_retry_failure(error)
+    if response is not None and is_retryable_github_http(response):
+        return github_call_error_for_response(purpose, response)
+    return _github_transport_call_error(purpose, error)
+
+
+def _delivery_finish_response(response: requests.Response, purpose: str) -> requests.Response:
+    status = _http_status_code(response)
+    if status == 404:
+        return response
+    if status is not None and status in _GITHUB_OK_HTTP:
+        return response
+    if status is not None and is_retryable_github_http(response):
+        raise github_call_error_for_response(purpose, response)
+    response.raise_for_status()
+    return response
+
+
+def _delivery_invoke_http(
+    call: Callable[..., requests.Response],
+    purpose: str,
+    *args: Any,
+    **kwargs: Any,
+) -> requests.Response:
+    try:
+        response = call(*args, **kwargs)
+    except GitHubCallError:
+        raise
+    except requests.HTTPError as error:
+        response = error.response
+        if response is not None and is_retryable_github_http(response):
+            raise github_call_error_for_response(purpose, response) from None
+        raise
+    except requests.RequestException as error:
+        raise _github_call_error_from_request_failure(purpose, error) from None
+    return _delivery_finish_response(response, purpose)
+
+
+@contextmanager
+def delivery_github_error_mapping(client: GitHubClient) -> Iterator[GitHubClient]:
+    """During deferred publication delivery, map retryable GitHub HTTP to ``GitHubCallError``."""
+    session = getattr(client, "session", None)
+    if session is None:
+        yield client
+        return
+    saved: dict[str, Callable[..., Any]] = {}
+
+    def _wrap(verb: str, original: Callable[..., Any]) -> Callable[..., Any]:
+        def wrapped(*args: Any, **kwargs: Any) -> requests.Response:
+            url = args[0] if args else kwargs.get("url", "")
+            purpose = f"GitHub delivery {verb.upper()} {url}"
+            return _delivery_invoke_http(original, purpose, *args, **kwargs)
+
+        return wrapped
+
+    for verb in ("get", "post", "patch", "delete"):
+        original = getattr(session, verb, None)
+        if not callable(original):
+            continue
+        saved[verb] = original
+        setattr(session, verb, _wrap(verb, original))
+    try:
+        yield client
+    finally:
+        for verb, original in saved.items():
+            setattr(session, verb, original)
 
 
 @dataclass(frozen=True)
@@ -80,15 +233,9 @@ def call_github(
     try:
         response = session.request(method, f"{GITHUB_API}{path}", json=body, timeout=10, allow_redirects=False)
     except requests.RequestException as error:
-        raise GitHubCallError(f"{purpose} failed: {type(error).__name__}") from None
+        raise _github_call_error_from_request_failure(purpose, error) from None
     if response.status_code not in (200, 201):
-        raise GitHubCallError(
-            f"{purpose} failed: HTTP {response.status_code}",
-            status_code=response.status_code,
-            rate_limited=response.status_code == 429
-            or (response.status_code == 403
-                and ("retry-after" in response.headers or response.headers.get("x-ratelimit-remaining") == "0")),
-        )
+        raise github_call_error_for_response(purpose, response)
     try:
         payload = response.json()
     except ValueError:

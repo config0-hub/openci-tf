@@ -134,6 +134,15 @@ def test_every_mutation_parameters_block_reading_optional_keys_is_fed_by_start_i
 
 
 @pytest.mark.parametrize("resource", ["openci_tf_apply", "openci_tf_destroy"])
+def test_render_pipeline_failure_defers_github_publication(resource: str) -> None:
+    definition = render_mutation_outer_definition(resource)
+    render_failure = definition["States"]["RenderPipelineFailure"]
+    assert render_failure["Parameters"]["defer_github_publication"] is True
+    assert render_failure["ResultPath"] == "$.render_flags"
+    assert render_failure["Next"] == "RouteAfterRender"
+
+
+@pytest.mark.parametrize("resource", ["openci_tf_apply", "openci_tf_destroy"])
 def test_render_pr_failure_posts_failure_comment_before_finalizing(resource):
     definition = render_mutation_outer_definition(resource)
     render_pr = definition["States"]["RenderPR"]
@@ -148,8 +157,11 @@ def test_render_pr_failure_posts_failure_comment_before_finalizing(resource):
     render_failure = definition["States"]["RenderPRFailureComment"]
     assert render_failure["Parameters"]["pipeline_failure.$"] == "$.pipeline_failure"
     assert render_failure["Parameters"]["confirm_token.$"] == "$.confirm_token"
+    assert "defer_github_publication" not in render_failure["Parameters"]
     assert render_failure["Next"] == "FinalizeAfterRenderFailure"
     assert render_failure["Catch"][0]["Next"] == "FinalizeAfterRenderFailure"
+    assert "StartGithubDelivery" not in render_failure.values()
+    assert render_failure["ResultPath"] is None
 
 
 @pytest.mark.parametrize("resource", ["openci_tf_apply", "openci_tf_destroy"])

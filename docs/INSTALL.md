@@ -17,6 +17,35 @@ Both modes lock Terraform state with the S3 native lock file
 (`use_lockfile=true` at init, tofu/terraform >= 1.10); no DynamoDB lock table
 exists in either mode.
 
+## Install modes and mutation routing
+
+The deploy root variable `install_mode` is `standalone` by default or
+`config0-addon` for the add-on recipe. It is not a runtime toggle and
+repository authors cannot override mutation executors from the repository.
+
+| Mode | Confirmed apply | Confirmed destroy |
+| --- | --- | --- |
+| `standalone` | CodeBuild only | CodeBuild only |
+| `config0-addon` | Lambda or CodeBuild per integration choice | Lambda or CodeBuild per integration choice |
+
+Standalone mutation prepare Lambdas submit CodeBuild only. Integrated mutation
+prepare Lambdas are granted **both** CodeBuild submission and engine init
+`lambda:InvokeFunction` at deploy so either executor can run when the
+integration supplies a choice with the approved saved plan.
+
+Terraform sets `OPENCI_TF_INSTALL_MODE` on apply and destroy prepare Lambdas.
+Integrated installs also set `OPENCI_TF_WORKER_TIMEOUT_SECONDS` from the
+deployed engine **worker** Lambda timeout at add-on deploy time. When the
+recorded choice is Lambda, preparation compares the folder execution budget to
+that limit and refuses to start when it does not fit. A missing or invalid
+choice stops before submit. OpenCI-TF honors a supplied executor tied to each
+approved saved plan and does not re-derive it from folder `execution_target`,
+pull request input, or OpenCI-TF deadline math.
+See [Installation mode and mutation executors](APPLY.md#installation-mode-and-mutation-executors).
+
+Folder `.openci_tf/config.yaml` may still set `execution_target` for **read**
+jobs and long plans only.
+
 ## Prerequisites
 
 - AWS credentials in the environment (e.g. `source /tmp/test.env`); admin in the
@@ -87,9 +116,15 @@ install logs (for example `/tmp/openci-round2/install/phase1-install.log`).
 
 `just install` provisions `openci-tf-executor-readonly` in the hub account via `just deploy`
 (hub-setup module). Opt in to mutation IAM separately with `just target-create-aws-poweruser`
-in each account that should allow apply/destroy. Deploy creates three outer state machines
-(`openci-tf`, `openci-tf-apply`, `openci-tf-destroy`) and three inner run-folder machines
+in each account that should allow apply/destroy. Deploy creates nine outer state machines
+(four read lanes `openci-tf-plan`, `openci-tf-plan-destroy`, `openci-tf-drift`,
+`openci-tf-report`; mutation lanes `openci-tf-apply` and `openci-tf-destroy`; intent
+request lanes `openci-tf-apply-request` and `openci-tf-destroy-request`; and deferred
+GitHub publication `openci-tf-github-pr`) and three inner run-folder machines
 (`openci-tf-run-folder`, `openci-tf-run-folder-apply`, `openci-tf-run-folder-destroy`).
+The read-lane and intent-request machines share the `openci-tf-stepfunction-role` IAM role;
+mutation apply and destroy each have their own Step Functions role; deferred GitHub
+publication uses `openci-tf-stepfunction-github-delivery-role`.
 After [registration](#after-install), use hub credentials for
 `just account-set-apply <alias> true` only for aliases that should allow
 apply/destroy intents. Standalone registration defaults to disabled.

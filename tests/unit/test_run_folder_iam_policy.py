@@ -169,6 +169,13 @@ def test_collect_tmp_list_denies_unapproved_prefixes():
     assert '"*"' not in block.split("collect")[1].split("write_failure_manifest")[0]
 
 
+def test_prepare_mutation_routing_locals_allow_dual_paths_for_integrated_install():
+    main = (_REPO_ROOT / "infra/deploy/modules/run_folder/main.tf").read_text(encoding="utf-8")
+    assert "integrated_mutation" in main
+    assert "lambda:InvokeFunction" in main
+    assert "states:StartExecution" in main
+
+
 def test_prepare_can_get_and_put_run_artifacts_for_pinned_plan_presign():
     """prepare-and-submit presigns the pinned-plan GET with its own role, so it
     needs GetObject on tmp openci-tf/* (live failure: 'failed to download pinned plan')."""
