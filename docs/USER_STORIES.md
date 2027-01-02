@@ -9,8 +9,12 @@ Apply and destroy always require human confirmation through the gated token flow
 | Mutation risk | `none` = read-only lane; `intent` = posts token only; `confirmed` = poweruser after confirm |
 | PR-visible | What appears in the GitHub PR comment thread |
 | Artifacts | S3 manifest keys under `openci-tf/<repo>/<execution_id>/<folder>/` |
-| Step Functions | Outer and inner execution state |
-| CodeBuild | Engine build when the mutation lane or configured folder execution uses it |
+| Step Functions | Outer machine per verb (`openci-tf-plan`, `openci-tf-drift`, `openci-tf-apply-request`, `openci-tf-apply`, …) plus inner `openci-tf-run-folder*`; deferred comments use `openci-tf-github-pr` |
+| CodeBuild | Engine build on confirmed apply/destroy inners, or when a read folder sets `execution_target: codebuild` |
+| Locks | Per-folder DynamoDB lock for the duration of validate-and-resolve through terminal finalize |
+| Stop | Stopping the outer execution aborts before the next folder; EventBridge + `finalize-run` release locks on FAILED/TIMED_OUT/ABORTED |
+| Replay | Webhook redelivery reuses the same idempotency key and does not start a second run |
+| Checkpoint | Pipeline apply/destroy intents address one `step <n>` per confirmation token |
 
 ## US-01 — Plan one folder
 

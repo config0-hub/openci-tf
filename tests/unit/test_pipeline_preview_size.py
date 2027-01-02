@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Config0, Inc.
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The largest pipeline previews keep their totals, risks, warnings and next step, and say what they leave out."""
+"""The largest pipeline previews keep their totals, risks, warnings and summary table, and say what they leave out."""
 from __future__ import annotations
 
 import re
@@ -25,6 +25,20 @@ from tests.unit.test_verified_comment_evidence import (  # noqa: F401  (fixtures
 )
 
 _WARN = {"kind": "opa", "name": "openci.sample", "status": "warn", "message": "Review this. " * 60, "rules_commit": "b" * 40}
+
+
+def _assert_no_operational_advice(body: str) -> None:
+    assert "**Next:**" not in body
+    assert "If a newer run of any step stopped" not in body
+    assert "continue with `tf " not in body
+    assert "comment `tf " not in body
+    assert not re.findall(r"`(tf (?:apply|destroy) [^`]+)`", body)
+
+
+def _preview_scope_note(action: str) -> str:
+    if action == "plan_destroy":
+        return "This preview shows only destroy plans, in reverse pipeline order."
+    return "This preview shows only plans, in the order they interact."
 
 
 def _plan(each: int, width: int) -> str:
@@ -59,14 +73,16 @@ def preview(github: Any, stored: Any, registry: Any, monkeypatch: pytest.MonkeyP
 
 
 def _assert_complete(body: str, action: str, folders: list[str], each: int) -> None:
-    verb = "destroy" if action == "plan_destroy" else "apply"
     count = len(folders)
+    order = "destroy order" if action == "plan_destroy" else "apply order"
+    label = "Pipeline destroy plan" if action == "plan_destroy" else "Pipeline plan"
     assert len(body) <= _MAX_COMMENT_CHARS and _TRUNCATION_NOTE.strip() not in body
-    assert f"{count * each} to delete, {count * each} to replace" in body
+    assert f"## ⚠️ {label} `core`: {count * each} to delete, {count * each} to replace" in body
+    assert f"**{count} folders, in {order}**" in body
     for index, folder in enumerate(folders, start=1):
         assert f"- Step {index}/{count} · ⚠️ `{folder}`: {each} to delete, {each} to replace\n" in body
-    assert "If a newer run of any step stopped, repeat that step first" in body
-    assert f"continue with `tf {verb} pipeline core step 2` for `{folders[1]}`" in body
+    _assert_no_operational_advice(body)
+    assert _preview_scope_note(action) in body
     assert body.count("<details>") == body.count("</details>") and body.count("<pre>") == body.count("</pre>")
     assert len(re.findall(r"^```", body, re.MULTILINE)) % 2 == 0
     assert body.count("\n<!-- comment_object_id:") == 1
@@ -101,7 +117,9 @@ def test_plan_texts_that_do_not_fit_are_counted_and_can_be_found(preview: Any, c
     )
     assert shown + (int(left[1]) if left else 0) == count
     assert left[2] == _RUN if left else count < MAX_FOLDERS_PER_REQUEST
-    assert "continue with `tf apply pipeline core step 2`" in body and _TRUNCATION_NOTE.strip() not in body
+    _assert_no_operational_advice(body)
+    assert _preview_scope_note("plan") in body
+    assert len(body) <= _MAX_COMMENT_CHARS and _TRUNCATION_NOTE.strip() not in body
 
 
 def test_a_small_preview_shows_every_name_and_plan(preview: Any) -> None:
@@ -120,5 +138,5 @@ def test_notices_and_checks_do_not_push_out_the_next_step(preview: Any, monkeypa
     folders = _folders(MAX_FOLDERS_PER_REQUEST, 100)
     body = preview("plan", folders, _plan(10, 120), checks=[_WARN])
     _assert_complete(body, "plan", folders, 10)
-    assert body.count("is not merged**") == 1 and body.count("> - [PR #") == len(folders)
+    assert body.count("is not merged**") == 1 and body.count("- [PR #") == len(folders)
     assert all(f"warn | {folder[:12]}" in body for folder in folders)

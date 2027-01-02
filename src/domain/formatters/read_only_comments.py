@@ -55,16 +55,18 @@ def extract_infracost_monthly(text: str) -> str:
     return formatted
 
 
-def _html_escape(text: str) -> str:
+def html_escape(text: str) -> str:
     return html.escape(text, quote=False)
 
 
-def _indent_blockquote(text: str) -> str:
-    return "\n".join(">" if not line else f"> {line}" for line in text.splitlines())
+def wrap_collapsed(summary_line: str, body: str) -> str:
+    """One closed disclosure. Backticks in the summary become HTML code spans."""
+    title = re.sub(r"`([^`]*)`", r"<code>\1</code>", html_escape(summary_line))
+    return f"<details>\n<summary>{title}</summary>\n\n{body.rstrip()}\n\n</details>"
 
 
 def child_collapsible(summary_line: str, body: str, *, wrap_collapsed: _WrapCollapsedFn) -> str:
-    return _indent_blockquote(wrap_collapsed(summary_line, body))
+    return wrap_collapsed(summary_line, body)
 
 
 def bounded_scan_text(text: str, *, max_chars: int = _SCAN_OUTPUT_CHARS) -> str:

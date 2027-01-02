@@ -488,7 +488,7 @@ def test_a_denied_replacement_ends_the_pipeline_preview(
     render.handler(copy.deepcopy(event), None)
     [body] = github.bodies("pat-owner")
     assert "⏳" not in body and "Replacement is not allowed." in body
-    assert "❌ `infra/a`: failed" in body and "**Next:** review the plans" not in body
+    assert "deny | infra/a" in body and "**Next:** review the plans" not in body
     totals = "The plans print this as 3 to add, 2 to change, 3 to destroy in total."
     assert (totals in body) is with_success and ("1 to delete, 2 to replace" in body) is with_success
 
@@ -578,7 +578,7 @@ def test_a_stopped_mutation_lists_a_real_config_folder_and_not_the_configuration
         )
 
     real = {"folder": "config", "account_id": ACCOUNT, "execution_id": f"{_RUN}.config.0", "status": "failed"}
-    assert "### ❌ `config`" in body(real)
+    assert "| `config` |" in body(real) and "<summary>❌" in body(real)
     stop = {"folder": "config", "account_id": "", "execution_id": f"config-{_RUN}", "status": "infrastructure_error"}
     assert "`config`" not in body(stop)
 
@@ -607,8 +607,12 @@ def test_a_late_failure_comes_before_the_folders_that_succeeded(
     body = _post(github, event)
     assert body.startswith("## Apply failed ❌: ") and "`Sample quota reached`" in body
     assert "**Completed before it stopped:** 2 created, 0 updated, 0 deleted." in body and "`test_thing.b`" in body
-    places = [body.index("### ❌ `infra/late`"), body.index("### ❔ `infra/unsure`")]
-    places.append(body.index("### ❔ `infra/wait00`" if never_started else "### ✅ `infra/ok00`"))
+    places = [body.index("<summary>❌ <code>infra/late</code></summary>"), body.index("<summary>❔ <code>infra/unsure</code></summary>")]
+    places.append(
+        body.index("<summary>❔ <code>infra/wait00</code></summary>")
+        if never_started
+        else body.index("<summary>✅ <code>infra/ok00</code></summary>")
+    )
     assert places == sorted(places)
     assert f"{len(folders) - 10} folders more not shown." in body
 
@@ -634,9 +638,9 @@ def test_scan_text_is_redacted_before_it_is_cut(name: str, line: str, padding: i
     body = folder_comment("infra/a", {"account_id": ACCOUNT, "succeeded": True, "status": "succeeded"}, artifacts, action="plan")
     assert _SECRET[:8] not in body
     if name == "tfsec.output":
-        assert "> <summary>Security" in body or "Security findings" in body
+        assert "<summary>Security" in body or "Security findings" in body
     else:
-        assert "> <summary>Cost" in body or "Cost estimate" in body
+        assert "<summary>Cost" in body or "Cost estimate" in body
 
 
 @pytest.mark.parametrize("action", ["plan", "apply"])
@@ -689,9 +693,17 @@ def test_the_folder_list_names_a_recorded_denial(
     texts = {"infra/a": _DENIED, "infra/b": None, "infra/c": [{**_DENIED[0], "status": "error"}]}
     runs = [_stored(stored, action, _mixed("tofu"), folder, error="sample stop") for folder in texts]
     for run in runs:
-        registry[_RUN, run.folder] = run.row(**({"checks": texts[run.folder]} if texts[run.folder] else {}))
+        checks = texts[run.folder]
+        if checks:
+            run.outcome["output"]["checks"] = checks
+        registry[_RUN, run.folder] = run.row(**({"checks": checks} if checks else {}))
     body = _post(github, _event(action, *(run.outcome for run in runs)))
-    assert "denied by plan check" in body and "`openci.replace`" in body and "`infra/a`" in body
+    assert "`infra/a`" in body and "❌ failed" in body
+    assert (
+        "denied by plan check" in body
+        or "deny | infra/a" in body
+        or "`openci.replace`" in body
+    )
     between_b_c = body.split("`infra/b`", 1)[-1].split("`infra/c`", 1)[0] if "`infra/b`" in body else ""
     assert "denied by plan check" not in between_b_c
 

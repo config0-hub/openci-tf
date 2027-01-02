@@ -196,10 +196,12 @@ applied. OpenCI TF warns about it in three places:
   **Earlier pull request on shared state**);
 - the folder row in run history when that run finished.
 
-Plan and preview comments keep the full warning text. The intent prompt uses one
-linked line per earlier pull request with merge status, and puts per-folder apply
-times under **Earlier pull request on shared state**. Preview warnings add the
-title and author if GitHub returned them.
+Plan, preview and per-folder comments keep earlier pull request facts inside a
+collapsed **Earlier pull request on this state** section: one linked line per
+pull request with merge status, without the retired merge-or-update advice. The
+intent prompt uses the same linked facts under **Earlier pull request on shared
+state**, and adds per-folder apply times and destroy counts there. Run history
+still stores the title and author when GitHub returned them.
 The author opened the pull request and is not necessarily the person who applied.
 The warning blocks nothing and changes no plan, lock, or approval.
 Its destroy count covers only the folders it lists, so it can be lower than the
@@ -402,8 +404,9 @@ while the current checkpoint is waiting for confirmation.
    It opens with the summary table of folders, accounts and change counts, then the
    confirmation command. Deleted and replaced resource names stay in a collapsed section.
    The comment also carries a fenced JSON block with `intent_id`,
-   `confirm_token`, `expires_at`, `pipeline`, and `step` so automation can read
-   the token as a field (see the machine-readable intent block in
+   `confirm_token`, `expires_at`, `pipeline`, and `step` inside the collapsed
+   **Machine-readable confirmation** section so automation can read the token as
+   a field (see the machine-readable intent block in
    [docs/PIPELINES.md](PIPELINES.md)). Its command context links to the
    still-live request comment.
 3. `tf apply confirm <token>` is recorded as `accepted` with the token redacted.

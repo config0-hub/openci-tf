@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Any
 
 from src.domain.formatters.artifacts import extract_plan_summary
 from src.domain.formatters.command_text import bound_command_line, sanitize_command_line
@@ -30,6 +32,7 @@ _UNMERGED_NOTICE = " Per-folder apply times for earlier pull requests are under 
 _CHECK_PLAN = "check its plan."
 _CHECK_NOTICE = " Where a folder says to check its plan, the totals do not show every deletion and replacement."
 _JSON_DETAILS_TITLE = "Machine-readable confirmation"
+_CONFIRMATION_JSON_RE = re.compile(r"```json\n(?P<payload>\{.*?\})\n```", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -98,14 +101,37 @@ def intent_json_block(record: IntentRecord) -> str:
     """
     if not record.intent_id:
         raise ValueError("intent record has no intent_id; cannot render the intent JSON block")
-    payload = {
+    payload = intent_confirmation_payload(record)
+    return f"```json\n{json.dumps(payload)}\n```"
+
+
+def intent_confirmation_payload(record: IntentRecord) -> dict[str, Any]:
+    """Return the stable JSON object carried in the intent confirmation comment."""
+    if not record.intent_id:
+        raise ValueError("intent record has no intent_id; cannot render the intent JSON block")
+    return {
         "intent_id": record.intent_id,
         "confirm_token": record.token,
         "expires_at": record.expires_at,
         "pipeline": record.pipeline,
         "step": record.step_index,
     }
-    return f"```json\n{json.dumps(payload)}\n```"
+
+
+def parse_intent_confirmation_json(body: str) -> dict[str, Any]:
+    """Read the fenced JSON from an intent confirmation comment.
+
+    The block may sit inside the collapsed **Machine-readable confirmation**
+    section or at the end of an older release.
+    """
+    match = _CONFIRMATION_JSON_RE.search(body)
+    if match is None:
+        raise ValueError("intent confirmation comment has no fenced JSON block")
+    parsed: dict[str, Any] = json.loads(match.group("payload"))
+    for key in ("intent_id", "confirm_token", "expires_at"):
+        if key not in parsed:
+            raise ValueError(f"intent confirmation JSON is missing {key!r}")
+    return parsed
 
 
 def _review_words(facts: PlanFacts, output: str) -> tuple[str, str]:

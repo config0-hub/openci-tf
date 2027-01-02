@@ -189,8 +189,8 @@ def test_folder_comment_for_plan_starts_with_collapsed_summary():
     rendered = folder_comment("infra/good", {"status": "succeeded", "account_id": "123456789012"}, artifacts, action="plan")
     assert rendered.startswith("<details>")
     assert "Plan ✅ +1 ~1 -0" in rendered
-    assert "> <summary>Setup ✅</summary>" in rendered
-    assert "> <summary>Security" in rendered
+    assert "<summary>Setup ✅</summary>" in rendered
+    assert "<summary>Security" in rendered
 
 
 def test_folder_comment_redacts_confirm_token_in_artifact_output():

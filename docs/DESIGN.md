@@ -1,5 +1,17 @@
 # Design
 
+| Trigger | Stored `action` | Outer Step Function (default project `openci-tf`) | Inner Step Function | Target role |
+|---------|-----------------|---------------------------------------------------|---------------------|-------------|
+| `tf plan …`, automatic plan | `plan` | `openci-tf-plan` | `openci-tf-run-folder` | `openci-tf-executor-readonly` |
+| `tf plan --destroy …` | `plan_destroy` | `openci-tf-plan-destroy` | `openci-tf-run-folder` | readonly |
+| `tf drift pipeline …` | `drift` | `openci-tf-drift` | `openci-tf-run-folder` | readonly |
+| `tf report` | `report` | `openci-tf-report` | `openci-tf-run-folder` | readonly |
+| `tf apply …` (intent) | `apply` | `openci-tf-apply-request` | (intent gate only) | n/a |
+| `tf destroy …` (intent) | `destroy` | `openci-tf-destroy-request` | (intent gate only) | n/a |
+| `tf apply confirm <token>` | `apply` | `openci-tf-apply` | `openci-tf-run-folder-apply` | poweruser |
+| `tf destroy confirm <token>` | `destroy` | `openci-tf-destroy` | `openci-tf-run-folder-destroy` | poweruser |
+| Deferred GitHub delivery | (from registry) | `openci-tf-github-pr` | n/a | n/a |
+
 `openci-tf` is a safe-path GitHub PR automation service. Authentication requires a
 collaborator with write or admin permission, a pinned PR head SHA, and a non-fork
 pull request. The webhook starts runs for

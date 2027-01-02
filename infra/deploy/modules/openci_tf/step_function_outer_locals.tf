@@ -4,10 +4,10 @@ locals {
   read_outer_lane_actions = ["plan", "plan_destroy", "drift", "report"]
 
   read_outer_machine_suffix = {
-    plan          = "plan"
-    plan_destroy  = "plan-destroy"
-    drift         = "drift"
-    report        = "report"
+    plan         = "plan"
+    plan_destroy = "plan-destroy"
+    drift        = "drift"
+    report       = "report"
   }
 
   intent_request_machine_suffix = {
@@ -15,7 +15,7 @@ locals {
     destroy = "destroy-request"
   }
 
-  github_pr_delivery_machine_name = "${var.project_name}-github-pr"
+  github_pr_delivery_machine_name      = "${var.project_name}-github-pr"
   github_pr_delivery_step_function_arn = "arn:aws:states:${local.region}:${local.account_id}:stateMachine:${local.github_pr_delivery_machine_name}"
 
   read_outer_step_function_arns = {
@@ -49,13 +49,13 @@ locals {
   }
 
   outer_github_delivery_start_input = {
-    publish_pending_github_pr      = true
-    "run_id.$"                     = "$.run_id"
-    "webhook_info.$"               = "$.webhook_info"
-    "settings.$"                   = "$.settings"
-    "action.$"                     = "$.action"
-    "notification_target.$"        = "$.notification_target"
-    "execution_arn.$"              = "$$.Execution.Id"
+    publish_pending_github_pr = true
+    "run_id.$"                = "$.run_id"
+    "webhook_info.$"          = "$.webhook_info"
+    "settings.$"              = "$.settings"
+    "action.$"                = "$.action"
+    "notification_target.$"   = "$.notification_target"
+    "execution_arn.$"         = "$$.Execution.Id"
   }
 
   outer_github_delivery_terminal_states = {
@@ -69,7 +69,20 @@ locals {
       }
       ResultPath = null
       Catch      = [{ ErrorEquals = ["States.ALL"], ResultPath = null, Next = "Done" }]
-      Next       = "Done"
+      Next       = "RouteAfterGithubDelivery"
+    }
+    RouteAfterGithubDelivery = {
+      Type = "Choice"
+      Choices = [
+        {
+          And = [
+            { Variable = "$.render_flags.execution_failed", IsPresent = true },
+            { Variable = "$.render_flags.execution_failed", BooleanEquals = true },
+          ]
+          Next = "FinalizeRun"
+        },
+      ]
+      Default = "Done"
     }
     RenderPR = {
       Type       = "Task"
@@ -84,6 +97,13 @@ locals {
       Choices = [
         {
           And = [
+            { Variable = "$.render_flags.pending_publication", IsPresent = true },
+            { Variable = "$.render_flags.pending_publication", BooleanEquals = true },
+          ]
+          Next = "StartGithubDelivery"
+        },
+        {
+          And = [
             { Variable = "$.config_resolution_failed", IsPresent = true },
             { Variable = "$.config_resolution_failed", BooleanEquals = true },
           ]
@@ -95,13 +115,6 @@ locals {
             { Variable = "$.render_flags.execution_failed", BooleanEquals = true },
           ]
           Next = "FinalizeRun"
-        },
-        {
-          And = [
-            { Variable = "$.render_flags.pending_publication", IsPresent = true },
-            { Variable = "$.render_flags.pending_publication", BooleanEquals = true },
-          ]
-          Next = "StartGithubDelivery"
         },
       ]
       Default = "Done"

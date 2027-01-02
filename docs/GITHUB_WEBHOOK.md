@@ -151,6 +151,42 @@ Bare `tf plan`, `tf plan all`, bare or folder-targeted `tf drift`, and
 `tf report <folder>` are rejected. Comments that do not start with `tf` are
 ignored with no PR comment.
 
+## Outer routing and GitHub delivery
+
+The webhook Lambda (`openci-tf-trigger-stepf`) picks exactly one outer state
+machine from the parsed command. Names use the hub `project_name` (default
+`openci-tf`):
+
+| Comment or automatic plan | Outer state machine |
+| --- | --- |
+| `tf plan …`, PR open/sync plan | `openci-tf-plan` |
+| `tf plan --destroy …` | `openci-tf-plan-destroy` |
+| `tf drift pipeline …` | `openci-tf-drift` |
+| `tf report` | `openci-tf-report` |
+| `tf apply …` (not confirm) | `openci-tf-apply-request` |
+| `tf destroy …` (not confirm) | `openci-tf-destroy-request` |
+| `tf apply confirm <token>` | `openci-tf-apply` |
+| `tf destroy confirm <token>` | `openci-tf-destroy` |
+
+Read and intent-request outers render with `defer_github_publication`, persist
+registry rows and comment bodies, then start `openci-tf-github-pr` with
+`publish_pending_github_pr`. Confirmed apply and destroy follow the same
+delivery path after terminal render. A transient GitHub error retries inside
+`openci-tf-github-pr` without re-running folder work.
+
+Folder locks are taken during validate-and-resolve and released when the outer
+run finalizes. Stopping the outer Step Functions execution in the AWS console
+aborts work that has not started; runs already in CodeBuild keep going until
+they finish. When an outer execution ends FAILED, TIMED_OUT, or ABORTED, an
+EventBridge rule invokes `finalize-run` so registry state and locks recover even
+if GitHub never received a comment.
+
+Webhook redelivery uses the GitHub delivery id in the idempotency key, so the
+same event does not start two runs. A synchronize replay for a newer head is a
+separate delivery with its own key. Automatic plans that arrive after the PR
+head moved may plan nothing and post a configuration error instead of replacing
+newer results.
+
 ## Result comments
 
 Plan, drift, and destroy-plan results use one layout. A multi-folder run opens with a

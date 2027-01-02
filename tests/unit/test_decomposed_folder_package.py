@@ -76,6 +76,15 @@ class _Submission:
 
 def _planned_item(monkeypatch: pytest.MonkeyPatch, clone: Path) -> dict[str, Any]:
     """The Map item of the automatic plan that a push to the folder starts."""
+    read_arn = "arn:aws:states:us-east-1:123456789012:stateMachine:openci-tf-plan"
+    for name in (
+        "STEP_FUNCTION_ARN",
+        "PLAN_STEP_FUNCTION_ARN",
+        "PLAN_DESTROY_STEP_FUNCTION_ARN",
+        "DRIFT_STEP_FUNCTION_ARN",
+        "REPORT_STEP_FUNCTION_ARN",
+    ):
+        monkeypatch.setenv(name, read_arn)
     github = FakeGitHub(monkeypatch, pat=_PAT)
     github.changed_files = [{"filename": f"{_COMMITTED}/main.tf", "status": "modified"}]
     flow = PullRequestFlow(monkeypatch, clone, github, _PAT, ["infra", _COMMITTED])

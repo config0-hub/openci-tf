@@ -117,6 +117,8 @@ from src.services.render.publication import (
     load_pending_for_delivery,
     publication_already_delivered,
     publication_checkpoint_credit_recorded,
+    publication_ref_url,
+    pull_request_url,
     record_publication_checkpoint_credit,
     replay_delivery_steps,
     save_publication_bundle,
@@ -1804,10 +1806,20 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
                         else _folder_comment_key(action, folder, config_failed=is_config_failure(outcome)),
                         evidence=evidence,
                     )
-                    folder_urls[folder] = comment_url(repo, pr, comment_id)
+                    if defer_publication and delivery.last_comment_ref is not None:
+                        folder_urls[folder] = publication_ref_url(
+                            repo, pr, delivery.last_comment_ref
+                        )
+                    else:
+                        folder_urls[folder] = comment_url(repo, pr, comment_id)
+            status_target = (
+                pull_request_url(repo, pr)
+                if defer_publication
+                else folder_urls.get(folder)
+            )
             statuses.publish(
                 outcome, plan_text=_human_plan_text(action, artifacts), verified=manifest is not None,
-                target_url=folder_urls.get(folder),
+                target_url=status_target,
             )
         finally:
             if defer_publication:

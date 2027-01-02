@@ -43,6 +43,54 @@ _DELETES = (
     "Plan: 1 to add, 0 to change, 2 to destroy.\n"
 )
 _HEADLINE = "Another pull request applied to this Terraform state"
+_PLAN_EARLIER_SUMMARY = "Earlier pull request on this state"
+_INTENT_EARLIER_SUMMARY = "Earlier pull request on shared state"
+_BRIEF_MERGE = {
+    "open": "Open, not merged",
+    "closed": "Closed without merging",
+    "unknown": "Merge status could not be checked",
+}
+
+
+def _details_inner(body: str, summary: str) -> str:
+    """Return the body of the first disclosure block with this summary line."""
+    marker = f"<summary>{summary}</summary>\n\n"
+    start = body.find(marker)
+    if start < 0:
+        return ""
+    start += len(marker)
+    depth = 1
+    index = start
+    while index < len(body) and depth:
+        open_at = body.find("<details>", index)
+        close_at = body.find("</details>", index)
+        if close_at < 0:
+            break
+        if open_at >= 0 and open_at < close_at:
+            depth += 1
+            index = open_at + len("<details>")
+        else:
+            depth -= 1
+            if depth == 0:
+                return body[start:close_at]
+            index = close_at + len("</details>")
+    return ""
+
+
+def _plan_earlier_facts(body: str) -> str:
+    return _details_inner(body, _PLAN_EARLIER_SUMMARY)
+
+
+def _intent_earlier_facts(body: str) -> str:
+    return _details_inner(body, _INTENT_EARLIER_SUMMARY)
+
+
+def _linked_pr(number: int, repo: str = "org/repo") -> str:
+    return f"[PR #{number}](https://github.com/{repo}/pull/{number})"
+
+
+def _notice_text(body: str) -> str:
+    return " ".join(body.replace("\n>", "\n").split())
 
 
 def _state(folder: str = "infra/a", account: str = _ACCOUNT, repo: str = "org/repo") -> str:
@@ -316,20 +364,22 @@ def test_plan_prompt_and_console_name_the_earlier_pull_request(world: _World) ->
     world.mutate("apply-12", 12)
 
     comment = world.plan()
+    plan_facts = _plan_earlier_facts(comment)
 
-    assert "[PR #12](https://github.com/org/repo/pull/12) `Add job queue`" in comment
-    assert "PR author `sample-author`" in comment
-    assert "not necessarily the person who applied" in " ".join(comment.replace(">", " ").split())
-    assert "`infra/a` applied 2026-08-10 09:01 UTC" in comment
-    assert "Open, not merged." in comment
-    assert "The plan for `infra/a` counts 2 to destroy, replacements included." in comment
-    assert "merge them, update this branch and plan again" in comment
-    # The alert is above the collapsed plan, and the plan itself is still there.
-    assert comment.index("[!WARNING]") < comment.index("<details>")
+    assert _linked_pr(12) in plan_facts
+    assert _BRIEF_MERGE["open"] in plan_facts
+    assert "Add job queue" not in plan_facts and "PR author" not in plan_facts
+    assert "merge them, update this branch" not in comment
+    assert "replacements included" not in comment
     assert "aws_sqs_queue.jobs" in comment
 
     prompt = world.intent()
     assert find_confirm_intent_marker(prompt) == {"action": "apply", "token": _TOKEN}
+    intent_facts = _intent_earlier_facts(prompt)
+    assert _linked_pr(12) in intent_facts and _BRIEF_MERGE["open"] in intent_facts
+    assert "`infra/a` applied 2026-08-10 09:01 UTC" in intent_facts
+    assert "The plan for `infra/a` counts 2 to destroy, replacements included." in intent_facts
+    assert "merge them, update this branch" not in prompt
 
     assert world.folder_row()["unmerged_apply"] == {
         "pr_number": 12, "applied_at": 1_786_352_460, "pr_state": "open",
@@ -363,7 +413,7 @@ _DESTROY_ADVICE = (
 
 
 def _posted_notice(world: _World, surface: str, *, destroy: bool) -> str:
-    """Return the text of one posted comment, without quote marks and line breaks."""
+    """Return flattened text of one posted comment."""
     if surface == "prompt":
         body = world.intent(action="destroy" if destroy else "apply")
     else:
@@ -374,8 +424,9 @@ def _posted_notice(world: _World, surface: str, *, destroy: bool) -> str:
             else {}
         )
         body = world.plan(action="plan_destroy" if destroy else "plan", **pipeline)
-    assert len(world.posted) == 1 and body.count(_HEADLINE) == 1
-    return " ".join(body.replace("\n>", "\n").split())
+    assert len(world.posted) == 1
+    assert "pull/12" in body
+    return _notice_text(body)
 
 
 @pytest.mark.parametrize("state", ["open", "closed", "unknown"])
@@ -384,16 +435,17 @@ def test_destroy_advice_does_not_rely_on_a_merge(world: _World, surface: str, st
     world.mutate("apply-12", 12)
     world.pull(12, state=state, merged=None if state == "unknown" else False)
     notice = _posted_notice(world, surface, destroy=True)
-    for advice in _DESTROY_ADVICE:
-        assert advice in notice
     for advice in _BRANCH_ADVICE:
         assert advice not in notice
-    assert "[PR #12](https://github.com/org/repo/pull/12) `Add job queue`, PR author `sample-author`" in notice
-    assert {
-        "open": "Open, not merged.", "closed": "Closed without merging.",
-        "unknown": "Merge status could not be checked",
-    }[state] in notice
-    assert "This notice blocks nothing." in notice
+    assert _linked_pr(12) in notice and _BRIEF_MERGE[state] in notice
+    assert "Add job queue" not in notice and "PR author" not in notice
+    if surface == "prompt":
+        intent_facts = _intent_earlier_facts(world.posted[0])
+        for advice in _DESTROY_ADVICE:
+            assert advice not in intent_facts
+    else:
+        for advice in _DESTROY_ADVICE:
+            assert advice not in notice
 
 
 @pytest.mark.parametrize("surface", ["folder", "pipeline"])
@@ -401,9 +453,10 @@ def test_plan_and_apply_keep_the_branch_advice(world: _World, surface: str) -> N
     world.mutate("apply-12", 12)
     notice = _posted_notice(world, surface, destroy=False)
     for advice in _BRANCH_ADVICE:
-        assert advice in notice
+        assert advice not in notice
     for advice in _DESTROY_ADVICE:
         assert advice not in notice
+    assert _linked_pr(12) in notice and _BRIEF_MERGE["open"] in notice
 
 
 def test_pipeline_preview_warns_once_for_all_steps(world: _World) -> None:
@@ -413,9 +466,10 @@ def test_pipeline_preview_warns_once_for_all_steps(world: _World) -> None:
         folders=("infra/a", "infra/b"), pipeline_plan_focus=True, steps=[["infra/a"], ["infra/b"]]
     )
     assert len(world.posted) == 1
-    assert comment.count(_HEADLINE) == comment.count("pull/12") == 1
-    assert "`infra/a` applied" in comment and "`infra/b` applied" in comment
-    assert "The plans for the 2 affected folders listed above count 4 to destroy in total" in comment
+    assert comment.count("pull/12") == 1
+    assert "`infra/a` applied" not in comment and "`infra/b` applied" not in comment
+    assert "replacements included" not in comment
+    assert _linked_pr(12) in _plan_earlier_facts(comment)
     assert len(world.github_reads) == 1
 
 
@@ -460,21 +514,24 @@ def test_pipeline_count_names_the_one_affected_folder(world: _World, action: str
     comment = world.plan(
         action=action, folders=_PAIR, pipeline_plan_focus=True, steps=[["infra/a"], ["infra/b"]]
     )
-    warning = next(line for line in comment.splitlines() if "replacements included" in line)
-    assert "The plan for `infra/a` counts 2 to destroy, replacements included." in warning
-    assert _ONLY_LISTED in warning
-    # The pipeline still totals both folders.
+    assert "replacements included" not in comment
     assert ": 2 to delete, 2 to replace\n" in comment
     assert "2 to add, 0 to change, 4 to destroy in total" in comment
+    prompt = world.intent(action="destroy" if action == "plan_destroy" else "apply", folders=_PAIR)
+    intent_facts = _intent_earlier_facts(prompt)
+    assert "The plan for `infra/a` counts 2 to destroy, replacements included." in intent_facts
+    assert _ONLY_LISTED in intent_facts
 
 
 @pytest.mark.parametrize("action", ["apply", "destroy"])
 def test_prompt_count_names_the_one_affected_folder(world: _World, action: str) -> None:
     world.mutate("apply-12", 12, folder="infra/a")
     plan = world.plan(folders=_PAIR)
-    assert "The plan for `infra/a` counts 2 to destroy, replacements included." in plan
-    assert _ONLY_LISTED in plan
+    assert "replacements included" not in plan
     prompt = world.intent(action=action, folders=_PAIR)
+    intent_facts = _intent_earlier_facts(prompt)
+    assert "The plan for `infra/a` counts 2 to destroy, replacements included." in intent_facts
+    assert _ONLY_LISTED in intent_facts
     # Each pinned plan keeps its own totals.
     assert prompt.count("in account `123456789012`: **") == 2
 
@@ -485,20 +542,22 @@ def test_partial_counts_say_how_many_folders_they_cover(world: _World, surface: 
     for folder in folders:
         world.mutate(f"apply-{folder}", 12, folder=folder)
     text = {"infra/a": _DELETES, "infra/b": _DELETES, "infra/c": _NO_TOTALS}
-    body = (
-        world.intent(folders=folders, text=text)
-        if surface == "prompt"
-        else world.plan(
+    if surface == "prompt":
+        body = world.intent(folders=folders, text=text)
+    else:
+        body = world.plan(
             folders=folders, text=text, pipeline_plan_focus=True, steps=[[folder] for folder in folders]
         )
-    )
+        world.intent(folders=folders, text=text)
+    facts = _intent_earlier_facts(world.posted[-1])
     assert (
         "The plans for 2 of the 3 affected folders listed above count 4 to destroy in total, "
-        "replacements included." in body
+        "replacements included." in facts
     )
-    assert "The change count is unknown for 1 affected folder listed above." in body
+    assert "The change count is unknown for 1 affected folder listed above." in facts
     if surface == "pipeline":
         assert ": 1 folder without a result. Others: 2 to delete, 2 to replace" in body
+        assert "replacements included" not in body
 
 
 def test_one_known_count_names_its_folder_among_several(world: _World) -> None:
@@ -592,8 +651,9 @@ def test_folder_that_applied_warns_when_a_later_folder_failed(world: _World) -> 
     world.mutate("apply-12", 12, folder="infra/a")
     world.mutate("apply-12", 12, folder="infra/b", succeeded=False)
     world.plan(folders=("infra/a", "infra/b"))
-    warned = [body for body in world.posted if _HEADLINE in body]
-    assert len(warned) == 1 and "`infra/a` applied" in warned[0]
+    warned = [body for body in world.posted if "pull/12" in body]
+    assert len(warned) == 1
+    assert _linked_pr(12) in _plan_earlier_facts(warned[0])
 
 
 # --- lifecycle -------------------------------------------------------------
@@ -611,7 +671,7 @@ def test_merge_between_plan_and_prompt_ends_the_warning(world: _World) -> None:
 def test_closed_without_merging_still_warns(world: _World) -> None:
     world.mutate("apply-12", 12)
     world.pull(12, state="closed")
-    assert "Closed without merging." in world.plan()
+    assert _BRIEF_MERGE["closed"] in _plan_earlier_facts(world.plan())
 
 
 def test_latest_apply_replaces_an_earlier_one(world: _World) -> None:
@@ -744,10 +804,11 @@ def test_pull_request_text_cannot_change_the_comment(world: _World) -> None:
 def test_backticks_in_a_title_cannot_hide_a_marker(world: _World, title: str) -> None:
     world.mutate("apply-12", 12)
     world.pull(12, title=title)
-    line = next(line for line in world.plan().splitlines() if "pull/12" in line)
-    for text in (line, world.folder_row()["unmerged_apply"]["title"]):
-        assert "Add " in text and " queue" in text
-        assert "<!--" not in text and "-->" not in text and "comment_object_id:" not in text
+    comment = world.plan()
+    assert "comment_object_id:" not in comment and "<!--" not in comment
+    stored = world.folder_row()["unmerged_apply"]["title"]
+    assert "Add " in stored and " queue" in stored
+    assert "<!--" not in stored and "-->" not in stored and "comment_object_id:" not in stored
 
 
 def _fake_token() -> str:
@@ -886,6 +947,7 @@ def test_markup_without_a_secret_keeps_the_title(world: _World) -> None:
 
 
 def test_oversized_comments_keep_warning_token_and_json(world: _World) -> None:
+    from src.domain.formatters.intent import parse_intent_confirmation_json
     folders = tuple(f"infra/service-{index:02d}" for index in range(50))
     for index, folder in enumerate(folders):
         world.pull(100 + index, title="t" * 300)
@@ -895,8 +957,7 @@ def test_oversized_comments_keep_warning_token_and_json(world: _World) -> None:
     assert len(prompt) < 60_000
     assert "pull/100)" in prompt and "pull/149)" in prompt
     assert find_confirm_intent_marker(prompt) == {"action": "apply", "token": _TOKEN}
-    block = prompt.split("```json\n")[1].split("\n```")[0]
-    assert json.loads(block)["confirm_token"] == _TOKEN
+    assert parse_intent_confirmation_json(prompt)["confirm_token"] == _TOKEN
 
     world.mutate("apply-12", 12)
     long_plan = _DELETES.replace("\n\nPlan:", "\n" + "    + line = 1\n" * 8_000 + "\nPlan:")

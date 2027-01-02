@@ -267,7 +267,7 @@ def controller_policies(render) -> dict[str, dict]:
         "deploy/modules/openci_tf",
         {**{k: v for k, v in _BUCKETS.items() if k != "package_bucket_arn"}, **shared, **machines},
     )
-    policies = {"webhook": core["aws_iam_role_policy.lambda"], "api": core["aws_iam_role_policy.api_lambda"]}
+    policies = {"webhook": core["aws_iam_role_policy.lambda"]}
     for lane in ("read", "apply", "destroy"):
         policies[lane] = render(
             "deploy/modules/run_folder",

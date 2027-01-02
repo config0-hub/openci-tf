@@ -9,8 +9,15 @@ from typing import Any
 
 import pytest
 
+from src.platform.github.client import comment_url
 from src.services.render import handler as render
 from src.services.render import registry_update as render_registry
+from src.services.render.publication import (
+    GitHubDelivery,
+    publication_ref_url,
+    replay_delivery_steps,
+    resolve_publication_refs_in_text,
+)
 from tests.helpers.comment_client import CommentClient
 
 
@@ -590,3 +597,62 @@ def test_idempotent_delivery_grants_checkpoint_credit_after_interrupted_grant(
     assert result.get("idempotent") is True
     assert grants == ["apply"]
     assert github.posted == []
+
+
+def test_replay_replaces_recorded_publication_refs_with_posted_comment_urls() -> None:
+    repo, pr = "org/repo", 7
+    folder_ref = "0"
+    summary_ref = "2"
+    folder_pending = publication_ref_url(repo, pr, folder_ref)
+    summary_pending = publication_ref_url(repo, pr, summary_ref)
+    summary_body = f"See [`infra/a`]({folder_pending})"
+    posted: list[str] = []
+    comment_ids = iter([101, 102, 103])
+
+    def _post(_repo: str, _pr: int, body: str, _action: str, folder: str) -> int:
+        posted.append(body)
+        return next(comment_ids)
+
+    folder_urls, _ = replay_delivery_steps(
+        [
+            {
+                "op": "delete_and_repost",
+                "repo": repo,
+                "pr": pr,
+                "body": "folder",
+                "action": "plan",
+                "folder": "infra/a",
+                "ref": folder_ref,
+                "kwargs": {},
+            },
+            {
+                "op": "delete_and_repost",
+                "repo": repo,
+                "pr": pr,
+                "body": summary_body,
+                "action": "plan",
+                "folder": "all",
+                "ref": summary_ref,
+                "kwargs": {},
+            },
+        ],
+        delete_and_repost=_post,
+        void_ops={},
+        mutation_ops={},
+    )
+
+    resolved = comment_url(repo, pr, 101)
+    assert folder_urls["infra/a"] == resolved
+    assert summary_pending not in posted[1]
+    assert resolved in posted[1]
+    assert (
+        resolve_publication_refs_in_text(
+            summary_body, repo=repo, pr=pr, resolved={folder_ref: resolved}
+        )
+        == f"See [`infra/a`]({resolved})"
+    )
+    delivery = GitHubDelivery(record=True)
+    assert delivery.delete_and_repost(
+        lambda *_a, **_k: 99, None, repo, pr, "x", "plan", "infra/a"
+    ) == 0
+    assert delivery.last_comment_ref == "0"

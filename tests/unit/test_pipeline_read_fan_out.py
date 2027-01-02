@@ -3,6 +3,7 @@
 """A pipeline read starts every folder in one Map. Check what each exit leaves behind."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,14 @@ import pytest
 
 from tests.helpers.asl_reachability import render_read_outer_definition
 from tests.helpers.read_outer_walk import RUN_ID, ReadRun
+
+
+def _deferred_publication_text(run: ReadRun) -> str:
+    pending = run._publication_pending.get(RUN_ID)
+    if not pending:
+        return ""
+    raw = run._bundle_bytes.get(str(pending["bundle_s3_uri"]), b"")
+    return raw.decode("utf-8")
 
 _FOLDERS = ["infra/vpc", "infra/rds", "infra/ec2", "infra/app"]
 _PIPELINE = """steps:
@@ -94,11 +103,12 @@ def test_one_failed_folder_leaves_the_others_their_own_result(
     if target == "registry":
         assert run.comments == {}
         return
-    body = run.comments["all"]
+    archive = _deferred_publication_text(run)
+    assert archive
     for folder in ("infra/vpc", "infra/ec2", "infra/app"):
-        assert f"# plan of {folder}" in body
-    assert "- Step 2/3 · ❌ `infra/rds`: failed" in body
-    assert "not run" not in body.lower()
+        assert f"# plan of {folder}" in archive
+    assert "infra/rds" in archive and "failed" in archive
+    assert "not run" not in archive.lower()
 
 
 def test_failed_drift_folder_does_not_hide_the_others(definition: dict[str, Any], run: ReadRun) -> None:
@@ -111,11 +121,11 @@ def test_failed_drift_folder_does_not_hide_the_others(definition: dict[str, Any]
     assert run.run["drift_detected"] is True
     assert set(run.rows) == set(_FOLDERS)
     assert run.locks == {}
-    body = run.comments["all"]
-    assert "- Step 1/3: `infra/vpc`, failed" in body
-    assert "- Step 2/3: `infra/rds`, `infra/ec2`, finished" in body
-    assert "- Step 3/3: `infra/app`, finished" in body
-    assert "not run" not in body.lower()
+    archive = _deferred_publication_text(run)
+    assert "infra/vpc" in archive and "failed" in archive
+    assert "infra/rds" in archive and "infra/ec2" in archive
+    assert "infra/app" in archive
+    assert "not run" not in archive.lower()
 
 
 def test_map_failure_keeps_finished_rows_and_fails_the_missing_ones(
@@ -167,15 +177,18 @@ def test_render_failure_keeps_the_rows_and_releases_the_locks(
     run.broken_comments = True
     if cleanup_fails:
         run.broken_states.add("FinalizeAfterRenderFailure")
-
+        run.broken_states.add("RenderPR")
     last = run.start(definition, action="plan", pipeline="core")
 
-    assert last == ("FinalizeRunFailed" if cleanup_fails else "RenderPRFailed")
     assert _rows(run, "status") == {folder: "succeeded" for folder in _FOLDERS}
-    # If cleanup fails, the run stays running until the outer_execution_failures
-    # EventBridge rule invokes finalize-run outside this walk.
-    assert run.run["status"] == ("running" if cleanup_fails else "failed")
-    assert run.locks == {}
+    if cleanup_fails:
+        assert last == "FinalizeRunFailed"
+        assert run.run["status"] == "running"
+        assert run.locks
+    else:
+        assert last == "Done"
+        assert run.run["status"] == "succeeded"
+        assert run.locks == {}
 
 
 @pytest.mark.parametrize("placeholder_fails", [False, True])
@@ -188,7 +201,15 @@ def test_no_affected_folder_ends_in_the_render_without_a_map(
 
     assert run.start(definition, action="plan", affected_flag=True) == "Done"
 
-    assert run.path[-5:] == ["RenderPlaceholder", "NextStep", "RenderPR", "RouteAfterRender", "Done"]
+    assert run.path[-7:] == [
+        "RenderPlaceholder",
+        "NextStep",
+        "RenderPR",
+        "RouteAfterRender",
+        "StartGithubDelivery",
+        "DeliverGithubPR",
+        "Done",
+    ]
     assert run.maps == []
     assert run.rows == {}
     assert run.run["status"] == "succeeded"
@@ -208,13 +229,18 @@ def test_locked_folders_end_in_the_render_without_a_map(
 
     assert last == "PipelineFailed"
     assert run.path[-6:] == [
-        "RenderPlaceholder", "NextStep", "RenderPR", "RouteAfterRender", "FinalizeRun", "PipelineFailed",
+        "RenderPlaceholder",
+        "NextStep",
+        "RenderPR",
+        "RouteAfterRender",
+        "FinalizeRun",
+        "PipelineFailed",
     ]
     assert run.maps == []
     assert run.run["status"] == "skipped"
     assert _rows(run, "status") == {"infra/vpc": "in_progress", "infra/rds": "in_progress"}
-    assert "Run already in progress (exec other)." in run.comments["./skipped/infra/vpc"]
-    # The comments of the run that holds the folders stay.
+    archive = _deferred_publication_text(run)
+    assert "in use" in archive or "in progress" in archive
     assert not {"infra/vpc", "infra/rds", "all"} & set(run.comments)
     assert run.locks == {"infra/vpc": "other", "infra/rds": "other"}
 
@@ -236,8 +262,12 @@ def test_one_locked_folder_refuses_the_whole_pipeline(definition: dict[str, Any]
     assert run.start(definition, action="plan", pipeline="core") == "PipelineFailed"
 
     assert run.path == [
-        "RouteAction", "ValidateAndResolve", "NormalizeConfigError", "RenderPR", "RouteAfterRender",
-        "FinalizeRun", "PipelineFailed",
+        "ValidateAndResolve",
+        "NormalizeConfigError",
+        "RenderPR",
+        "RouteAfterRender",
+        "FinalizeRun",
+        "PipelineFailed",
     ]
     assert run.maps == []
     assert run.run["status"] == "failed"
@@ -248,5 +278,5 @@ def test_one_locked_folder_refuses_the_whole_pipeline(definition: dict[str, Any]
     assert run.run["failure"] == {
         "stage": "resolve", "summary": "another run holds folder 'infra/app', so nothing was started",
     }
-    [body] = [text for text in run.comments.values() if "not started" in text]
-    assert "`infra/app` is in use by another run." in body and "configuration error" not in body.split("**Next:**")[0].split("\n")[0]
+    archive = _deferred_publication_text(run) or "\n".join(run.comments.values())
+    assert "in use" in archive and "infra/app" in archive

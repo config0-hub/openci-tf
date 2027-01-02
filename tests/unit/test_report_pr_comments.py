@@ -34,7 +34,7 @@ _PLAN_TRUNCATION_NOTE = "> Plan output is cut to fit a GitHub comment."
 def _assert_plan_truncation_note_outside_fence(body: str) -> None:
     assert body.count(_PLAN_TRUNCATION_NOTE) == 1
     before_note, _, _after_note = body.partition(_PLAN_TRUNCATION_NOTE)
-    plan_start = before_note.index("> <summary>Plan")
+    plan_start = before_note.index("<summary>Plan")
     plan_section = before_note[plan_start:]
     fence_start = plan_section.index("```diff")
     fence_end = plan_section.index("```", fence_start + len("```diff"))
@@ -543,7 +543,7 @@ def test_readonly_plan_over_budget_truncates_once_with_neutral_note():
         == 1
     )
     _assert_plan_truncation_note_outside_fence(rendered)
-    assert "> <summary>Security" in rendered
+    assert "<summary>Security" in rendered
     assert "<summary>Run details and files</summary>" in rendered
     assert len(re.findall(r"<details\b", rendered)) == rendered.count("</details>")
     assert rendered.count("```") % 2 == 0

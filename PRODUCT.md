@@ -49,7 +49,12 @@ resources first.
 - Run artifacts live in S3 under `openci-tf-tmp-<account-id>` with bounded
   retention; run registry rows use a 90-day default DynamoDB TTL.
 - Core concepts: runs, folder executions, manifests, artifacts, locks,
-  registered repos/accounts/targets, and apply/destroy gates.
+  registered repos/accounts/targets, and apply/destroy gates. Each read verb and
+  each apply/destroy phase routes to its own outer Step Functions machine;
+  GitHub comments are delivered asynchronously through `openci-tf-github-pr`.
+- Operators stop a run from the Step Functions console; failed or stopped outers
+  invoke `finalize-run` so locks and registry rows recover. Failed GitHub
+  publication retries from registry state without re-executing folders.
 - Opening a PR or pushing to it plans the changed folders when the repository
   setting is on.
 - PR comments support `tf plan`, `tf drift pipeline <name>` and `tf report`.

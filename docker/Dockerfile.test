@@ -56,6 +56,7 @@ RUN curl --fail --show-error --silent --location \
 COPY src/ ${LAMBDA_TASK_ROOT}/src/
 COPY tests/ ${LAMBDA_TASK_ROOT}/tests/
 COPY docs/ ${LAMBDA_TASK_ROOT}/docs/
+COPY LICENSE README.md PRODUCT.md ${LAMBDA_TASK_ROOT}/
 COPY scripts/ ${LAMBDA_TASK_ROOT}/scripts/
 COPY infra/ ${LAMBDA_TASK_ROOT}/infra/
 COPY justfile ${LAMBDA_TASK_ROOT}/justfile

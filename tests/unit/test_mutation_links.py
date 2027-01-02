@@ -245,7 +245,7 @@ def test_codebuild_url_can_wrap_destination_in_identity_center_shortcut():
 
 
 def test_start_run_routes_read_plan_to_read_outer(monkeypatch):
-    monkeypatch.setenv("STEP_FUNCTION_ARN", "arn:read")
+    monkeypatch.setenv("PLAN_STEP_FUNCTION_ARN", "arn:read")
     monkeypatch.setenv("APPLY_STEP_FUNCTION_ARN", "arn:apply")
     monkeypatch.setenv("DESTROY_STEP_FUNCTION_ARN", "arn:destroy")
     request = github_run_request(
@@ -313,7 +313,8 @@ def test_mutation_infrastructure_error_renders_failed_not_succeeded(monkeypatch)
         pr_number=7,
     )
 
-    assert body.startswith("## Apply failed ❌: the run configuration could not be resolved")
+    assert body.startswith("## Apply failed ❌")
+    assert "configuration resolution failed" in body
     assert "This run changed nothing." in body
     assert "Apply succeeded" not in body
     assert "configuration resolution failed" in body

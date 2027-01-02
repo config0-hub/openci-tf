@@ -95,7 +95,7 @@ def test_a_record_of_an_older_release_does_not_claim_to_be_complete() -> None:
     assert "**2 errors during plan:**" in comment and "1 more error is not shown here." in comment
 
 
-def test_ten_failed_folders_fit_one_comment_with_their_next_step() -> None:
+def test_ten_failed_folders_fit_one_comment_with_their_errors() -> None:
     details = {"stage": "apply", **parse_failure_details(_many(20).replace("Not expected here.", "z" * 400))}
     folders = [f"infra/{index}" for index in range(10)]
     rows = [{"folder": folder, "account_id": _ACCOUNT, "status": "failed", "failure_details": details} for folder in folders]
@@ -105,7 +105,8 @@ def test_ten_failed_folders_fit_one_comment_with_their_next_step() -> None:
     )
     assert len(comment) < _MAX_COMMENT_CHARS - 10_000
     assert comment.count("**20 errors during apply:**") == comment.count("17 more errors are not shown here.") == 10
-    assert "**Next:** do not repeat the apply yet." in comment
+    assert "| Folder | Approved plan | Apply |" in comment
+    assert "roll anything back" in comment or "may still be running" in comment
 
 
 @pytest.mark.parametrize("failed_step", ["RunFoldersSequential", "RenderPR"])

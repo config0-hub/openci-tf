@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import html
 import json
 import re
 from dataclasses import dataclass, replace
@@ -68,8 +67,7 @@ _LEGACY_COMMENT_ID_LINE = re.compile(r"^\s*(?:<!--\s*)?#?openci-tf:::(?:tag::|st
 _IDENTITY_LINE_PLACEHOLDER = "[identity-line-removed]"
 
 
-def _html_escape(text: str) -> str:
-    return html.escape(text, quote=False)
+_wrap_collapsed = _roc.wrap_collapsed
 
 
 def _short_hash(commit_hash: str) -> str:
@@ -127,12 +125,6 @@ def _running_label(action: str) -> str:
         "apply": "Applying",
         "destroy": "Destroying",
     }[action]
-
-
-def _wrap_collapsed(summary_line: str, body: str) -> str:
-    """Return one disclosure. Backticks do not render in a summary, so code becomes a tag."""
-    title = re.sub(r"`([^`]*)`", r"<code>\1</code>", _html_escape(summary_line))
-    return f"<details>\n<summary>{title}</summary>\n\n{body.rstrip()}\n\n</details>"
 
 
 def _describe_command_line(
@@ -1182,6 +1174,75 @@ def _execution_child(console_url: str | None) -> str:
     return _roc.child_collapsible("Execution ✅", links, wrap_collapsed=_wrap_collapsed)
 
 
+def _read_only_folder_inner(
+    row: _ReportRow,
+    artifacts: dict[str, str],
+    *,
+    plan_text: str,
+    masked: str | None,
+    max_plan_chars: int,
+    console_url: str | None,
+    full_plan_note: str = "The full plan is in the run files.",
+) -> str:
+    withheld = _plan_text_withheld(plan_text)
+
+    def plan_view(text: str, max_chars: int) -> PlanDiff:
+        source = masked if masked is not None else _masked_plan(_strip_ansi(text))
+        return plan_diff(_for_comment(source), max_chars=max_chars)
+
+    children = [
+        _roc.setup_collapsible(artifacts.get("init.out", ""), artifacts.get("validate.out", ""), wrap_collapsed=_wrap_collapsed),
+        _roc.plan_collapsible(
+            plan_text,
+            drift=row.is_drift_check,
+            plan_view_factory=plan_view,
+            plan_fence=lambda view, note: _plan_fence(view, full_plan=note),
+            fenced_block=lambda text, lang="": _fenced_block(text, lang),
+            wrap_collapsed=_wrap_collapsed,
+            max_chars=max_plan_chars,
+            full_plan_note=full_plan_note,
+            rejected_note=_REJECTED,
+        ),
+        _roc.tfsec_collapsible(
+            artifacts.get("tfsec.json", ""),
+            artifacts.get("tfsec.output", ""),
+            fenced_block=_scan_fenced_block,
+            wrap_collapsed=_wrap_collapsed,
+        ),
+        _roc.infracost_collapsible(
+            artifacts.get("infracost.json", ""),
+            artifacts.get("infracost.output", ""),
+            scans=row.scans,
+            fenced_block=_scan_fenced_block,
+            wrap_collapsed=_wrap_collapsed,
+        ),
+        _execution_child(console_url),
+    ]
+    removals = "" if row.is_drift_check or withheld else "\n".join(row.facts.removal_lines())
+    if row.failed:
+        facts_line = f"**{row.result_words()}**"
+    elif row.is_drift_check:
+        facts_line = ""
+    elif not withheld and row.facts.unchanged and not row.facts.outputs_only and not row.facts.state_only:
+        facts_line = ""
+    else:
+        facts_line = f"**{row.facts.words()}**"
+    if withheld and plan_text.strip():
+        facts_line = "\n\n".join(part for part in [facts_line, plan_text.strip()] if part)
+    checks = " · ".join(row.check_words())
+    return "\n\n".join(
+        part
+        for part in [
+            facts_line,
+            checks,
+            removals,
+            row.facts.native_totals() if not row.is_drift_check and not withheld else "",
+            *children,
+        ]
+        if part
+    )
+
+
 def _report_folder_comment_legacy(
     folder: str,
     outcome: dict[str, Any],
@@ -1256,59 +1317,14 @@ def _report_folder_comment(
     full_plan = "The full plan is in the run files." if files and plan_file and not withheld else ""
     fixed = 400
     room = min(_REPORT_PLAN_CHARS, max(_MIN_PLAN_CHARS, _MAX_COMMENT_CHARS - _COMMENT_RESERVE - fixed))
-
-    def plan_view(text: str, max_chars: int) -> PlanDiff:
-        source = masked if masked is not None else _masked_plan(_strip_ansi(text))
-        return plan_diff(_for_comment(source), max_chars=max_chars)
-
-    children = [
-        _roc.setup_collapsible(artifacts.get("init.out", ""), artifacts.get("validate.out", ""), wrap_collapsed=_wrap_collapsed),
-        _roc.plan_collapsible(
-            plan_text,
-            drift=row.is_drift_check,
-            plan_view_factory=plan_view,
-            plan_fence=lambda view, note: _plan_fence(view, full_plan=note),
-            fenced_block=lambda text, lang="": _fenced_block(text, lang),
-            wrap_collapsed=_wrap_collapsed,
-            max_chars=room,
-            full_plan_note=full_plan,
-            rejected_note=_REJECTED,
-        ),
-        _roc.tfsec_collapsible(
-            artifacts.get("tfsec.json", ""),
-            artifacts.get("tfsec.output", ""),
-            fenced_block=_scan_fenced_block,
-            wrap_collapsed=_wrap_collapsed,
-        ),
-        _roc.infracost_collapsible(
-            artifacts.get("infracost.json", ""),
-            artifacts.get("infracost.output", ""),
-            scans=row.scans,
-            fenced_block=_scan_fenced_block,
-            wrap_collapsed=_wrap_collapsed,
-        ),
-        _execution_child(console_url),
-    ]
-    removals = "" if row.is_drift_check or withheld else "\n".join(row.facts.removal_lines())
-    facts_line = (
-        ""
-        if row.is_drift_check
-        or (not withheld and row.facts.unchanged and not row.facts.outputs_only and not row.facts.state_only)
-        else f"**{row.facts.words()}**"
-    )
-    if withheld and plan_text.strip():
-        facts_line = "\n\n".join(part for part in [facts_line, plan_text.strip()] if part)
-    checks = " · ".join(row.check_words())
-    inner = "\n\n".join(
-        part
-        for part in [
-            facts_line,
-            checks,
-            removals,
-            row.facts.native_totals() if not row.is_drift_check and not withheld else "",
-            *children,
-        ]
-        if part
+    inner = _read_only_folder_inner(
+        row,
+        artifacts,
+        plan_text=plan_text,
+        masked=masked,
+        max_plan_chars=room,
+        console_url=console_url,
+        full_plan_note=full_plan or "The full plan is in the run files.",
     )
     body = _wrap_collapsed(_roc.folder_collapse_title(folder, table_row, drift=row.is_drift_check), inner)
     details = run_details(_execution_lines(console_url=console_url), files)
@@ -1463,9 +1479,8 @@ def _report_summary(
     if steps is not None and len(steps) > 1:
         lines += ["", *_pipeline_step_lines(steps, outcomes)]
     lines.extend(_roc.compose_summary_table(table_rows, action=action, folder_urls=folder_urls, wrap_collapsed=_wrap_collapsed))
-    failed_lines = [row for row in report_rows if row.failed]
-    if failed_lines:
-        lines += ["", *(_summary_entry(row, folder_urls) for row in failed_lines)]
+    if checks_block := plan_check_section(outcomes):
+        lines += ["", checks_block]
     changed_folders = {row.folder for row in report_rows if row.changes_detected}
     unread = [
         item for item in outcomes
@@ -1479,9 +1494,34 @@ def _report_summary(
         lines += ["", _review_only_lines(review_only, action)]
     if unread:
         lines += ["", _review_unread_notice(unread, action)]
-    next_step = _summary_next_step(report_rows, outcomes, action, pipeline=pipeline, run_succeeded=run_succeeded)
-    if next_step:
-        lines += ["", next_step]
+    held = {str(item.get("folder")) for item in outcomes if _needs_whole_run(item, run_succeeded)}
+    if action in {"plan", "plan_destroy"} and (waiting := [folder for folder in changed_folders if folder in held]):
+        lines += ["", _whole_run_step(action, waiting)]
+    details: list[str] = []
+    for row in report_rows:
+        folder_artifacts = artifacts.get(row.folder, {})
+        plan_text = _human_plan_text(action, folder_artifacts)
+        _, masked = read_plan(plan_text)
+        fixed = len("\n".join(lines)) + sum(len(part) + 2 for part in details) + 400
+        room = min(_REPORT_PLAN_CHARS, max(_MIN_PLAN_CHARS, _MAX_COMMENT_CHARS - _COMMENT_RESERVE - fixed))
+        inner = _read_only_folder_inner(
+            row,
+            folder_artifacts,
+            plan_text=plan_text,
+            masked=masked,
+            max_plan_chars=room,
+            console_url=None,
+        )
+        if inner:
+            table_row = _table_row_for_report(row, folder_artifacts)
+            details.append(
+                _wrap_collapsed(
+                    _roc.folder_collapse_title(row.folder, table_row, drift=action == "drift"),
+                    inner,
+                )
+            )
+    if details:
+        lines += [""] + details
     return "\n".join(lines)
 
 
@@ -1922,27 +1962,89 @@ def mutation_result_comment(overview: str, folders: list[tuple[dict[str, Any], s
     return "\n\n".join(part for part in [*parts, linked] if part)
 
 
-def _failed_folder_lines(
-    folder: str, row: dict[str, Any] | None, action: str, *, submitted: bool, max_errors: int
-) -> list[str]:
-    """Show one folder of a stopped mutation from its recorded row."""
-    name = inline_code(folder)
+def _stopped_table_has_plan(folder: str, links: dict[str, str] | None) -> bool:
+    text = (links or {}).get(folder, "")
+    return "plan-show.out" in text or "Approved plan text:" in text or "- Plan pointer:" in text
+
+
+def _stopped_mutation_entry(
+    row: dict[str, Any] | None, action: str, *, submitted: bool
+) -> str:
     if row is None and submitted:
-        return [f"### ❔ {name}", f"The {action} was sent to CodeBuild, and no result was recorded. It may still be running."]
+        return "sent, no result recorded"
     if row is None:
-        return [f"### ❔ {name}", "No result was recorded for this folder. It may not have started. Check the run before you continue."]
-    outcome = row.get("outcome") if isinstance(row.get("outcome"), dict) else {}
+        return "may not have started"
     state = _row_state(row)
+    outcome = {"apply_result": row.get("apply_result"), "failure_details": row.get("failure_details")}
+    return _mutation_entry(outcome, state)
+
+
+def _stopped_folder_icon(row: dict[str, Any] | None, *, submitted: bool) -> str:
+    if row is None:
+        return "❔"
+    return _MUTATION_ICONS.get(_row_state(row), "❔")
+
+
+def _stopped_folder_body(
+    row: dict[str, Any] | None, action: str, *, submitted: bool, max_errors: int
+) -> str:
+    """Facts for one folder of a stopped mutation, without a section heading."""
+    if row is None and submitted:
+        return (
+            f"The {action} was sent to CodeBuild, and no result was recorded. "
+            "It may still be running."
+        )
+    if row is None:
+        return (
+            "No result was recorded for this folder. "
+            "It may not have started. Check the run before you continue."
+        )
+    state = _row_state(row)
+    outcome = row.get("outcome") if isinstance(row.get("outcome"), dict) else {}
     if state == "succeeded":
         totals = applied_words(row.get("apply_result")) or "totals not recorded"
-        return [f"### ✅ {name}", f"{_ACTION_NAMES[action]} succeeded: {totals}."]
-    title = {"failed": "❌", "unknown": "❔", "skipped": "⏭️"}[state]
-    lines = [f"### {title} {name}", *_result_block(row, state)]
+        return f"{_ACTION_NAMES[action]} succeeded: {totals}."
+    lines = list(_result_block(row, state))
     if cause := cause_text(row.get("failure_details"), limit=max_errors):
         lines.append(cause)
     elif outcome.get("error"):
         lines.append(_error_block("**Error**", _format_error(outcome)))
-    return lines
+    return "\n\n".join(lines)
+
+
+def _stopped_mutation_table_and_details(
+    *,
+    action: str,
+    names: list[str],
+    by_folder: dict[str, dict[str, Any]],
+    shown: list[str],
+    submitted: frozenset[str],
+    links: dict[str, str] | None,
+    max_errors: int,
+) -> list[str]:
+    header, sep = _roc.mutation_table_header(action)
+    parts = ["", header, sep]
+    collapsed: list[str] = []
+    for folder in names:
+        row = by_folder.get(folder)
+        state = _row_state(row) if row is not None else "unknown"
+        has_plan = _stopped_table_has_plan(folder, links)
+        approved = _roc.approved_plan_table_cell(has_plan=has_plan, state=state)
+        entry = _stopped_mutation_entry(row, action, submitted=folder in submitted)
+        parts.append(
+            _roc.mutation_table_line(
+                folder,
+                approved_cell=approved,
+                action_cell=_roc.mutation_outcome_table_cell(state, entry),
+                folder_urls=None,
+            )
+        )
+    for folder in shown:
+        row = by_folder.get(folder)
+        body = _stopped_folder_body(row, action, submitted=folder in submitted, max_errors=max_errors)
+        icon = _stopped_folder_icon(row, submitted=folder in submitted)
+        collapsed.append(_wrap_collapsed(f"{icon} {inline_code(folder)}", body))
+    return [*parts, *collapsed]
 
 
 def pipeline_failure_comment(
@@ -1999,10 +2101,17 @@ def pipeline_failure_comment(
         shown = shown_stopped_folders(names, rows) if rows is not None else []
         failed = sum(bool(by_folder.get(folder, {}).get("failure_details")) for folder in shown)
         max_errors = MAX_TERMINAL_EVIDENCE_ITEMS if failed == 1 else _MAX_ERRORS_OF_SEVERAL_FOLDERS
-        for folder in shown:
-            parts += _failed_folder_lines(
-                folder, by_folder.get(folder), action, submitted=folder in submitted, max_errors=max_errors
+        parts.extend(
+            _stopped_mutation_table_and_details(
+                action=action,
+                names=names,
+                by_folder=by_folder,
+                shown=shown,
+                submitted=submitted,
+                links=links,
+                max_errors=max_errors,
             )
+        )
         if len(names) > len(shown) and rows is not None:
             parts.append(f"{_folder_count(len(names) - len(shown))} more not shown. Check the run.")
     # A result that could not be posted may already be stored with the results of the pipeline.
@@ -2096,7 +2205,7 @@ def plan_check_section(outcomes: list[dict[str, Any]], *, max_chars: int = _MAX_
         checks = sorted(outcome["checks"], key=lambda c: c["status"] not in {"deny", "error"})
         for check in checks:
             fields = (check["status"], outcome["folder"], check["name"], check.get("resource"), check["message"])
-            lines.append(" | ".join(_html_escape(str(value))[:budget // 5 - 4] for value in fields if value))
+            lines.append(" | ".join(_roc.html_escape(str(value))[: budget // 5 - 4] for value in fields if value))
         text = _neutralize_comment_identity_lines("\n".join(lines))
         if len(text) > budget:
             text = text[:budget - 4] + " ..."

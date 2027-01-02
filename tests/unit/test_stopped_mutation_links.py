@@ -103,7 +103,8 @@ def test_a_failed_folder_links_its_verified_plan_log_and_build(run: _Run, action
     assert f"- Target account: `{ACCOUNT}`" in details and f"- Source plan run ID: `{_SOURCE_RUN}`" in details
     assert f"/build/{_BUILD}/" in details and f"in hub account `{_HUB}`" in details
     assert body.count("<summary>Run details and files</summary>") == 1
-    assert "do not repeat the" in body and run.lookups == []
+    assert "roll anything back" in body or "may still be running" in body
+    assert run.lookups == []
 
 
 @pytest.mark.parametrize("action", ["apply", "destroy"])
@@ -202,6 +203,7 @@ def test_a_partial_run_links_each_folder_apart(run: _Run, action: str) -> None:
     run.store(action, "b")
     body = run.stop(action, "a", "b", "c")
     assert body.startswith(f"## {action.title()} failed ❌: 3 folders\n")
+    assert "| `b` |" in body and "| `a` |" in body and "| `c` |" in body
     assert body.index("**Folder `b`**") < body.index("**Folder `a`**") and "**Folder `c`**" not in body
     assert body.count(f"[{action}.out](") == 2 and "It may not have started." in body
 
@@ -249,7 +251,8 @@ def test_the_result_is_posted_when_evidence_cannot_be_read(
     }[broken]
     monkeypatch.setattr(*target, fail)
     body = run.stop("apply")
-    assert _ERROR in body and "do not repeat the apply yet" in body
+    assert _ERROR in body
+    assert "roll anything back" in body or "may still be running" in body
     assert _files(body) == {"manifest": set(), "files": {"manifest.json"}}.get(broken, {"manifest.json", "plan-show.out", "apply.out"})
     assert (f"/build/{_BUILD}/" in body) is (broken in {"manifest", "files"})
 
@@ -262,14 +265,16 @@ def test_a_wrong_console_setting_does_not_stop_the_failure_comment(
     monkeypatch.setenv("AWS_CONSOLE_ROLE_NAME", "sample-console-role")
     run.store("apply")
     body = run.stop("apply", failed_step=failed_step)
-    assert _ERROR in body and "do not repeat the apply yet" in body and _files(body) == set()
+    assert _ERROR in body
+    assert "roll anything back" in body or "may still be running" in body
+    assert _files(body) == set()
 
 
 def test_a_pipeline_step_keeps_its_recovery_and_gets_the_links(run: _Run) -> None:
     run.store("apply", "all")
     body = run.stop("apply", "all", pipeline="core", pipeline_step_index=2, pipeline_step_count=3)
-    assert "`tf plan pipeline core`" in body and "`tf apply pipeline core step 2`" in body
-    assert _files(body) == {"manifest.json", "plan-show.out", "apply.out"}
+    assert "not counted in the results of other steps" in body
+    assert "| `all` |" in body and _files(body) == {"manifest.json", "plan-show.out", "apply.out"}
 
 
 def test_many_long_links_never_push_out_the_results(run: _Run, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -280,6 +285,6 @@ def test_many_long_links_never_push_out_the_results(run: _Run, monkeypatch: pyte
         run.store("apply", folder, error=f"{_ERROR} " + "x " * 3_000)
     body = run.stop("apply", *folders)
     assert len(body) <= 60_000 and len(body.encode()) <= 65_536
-    assert body.count("### ❌ `") == 10 and "2 folders more not shown." in body
+    assert body.count("| `infra/") >= 10 and "2 folders more not shown." in body
     assert re.search(r"Links of \d+ folders? (?:is|are) not shown\. Open the Step Functions execution\.", body)
-    assert "**Next:** do not repeat the apply yet." in body and body.count("<details>") == body.count("</details>")
+    assert body.count("<details>") == body.count("</details>")

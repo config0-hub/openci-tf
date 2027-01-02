@@ -78,25 +78,22 @@ like this:
 - Step 2/2 · ⚠️ `infra/db`: 1 to replace
 ```
 
-A preview must fit in one GitHub comment. The totals, the line of each step, the warnings and
-the next command always stay. When a preview is too long, the plan texts give way first, then
+A preview must fit in one GitHub comment. The totals, the line of each step and the
+warnings always stay. When a preview is too long, the plan texts give way first, then
 the names of deleted and replaced resources, and then the text of plan checks. The comment says
 how many folders it leaves out. For missing names and plan texts it also names the run whose
 files hold the full plans.
 
-After the steps, the preview gives the command to post next, from the successes recorded for this
-pull request, commit and pipeline definition:
+The preview does not suggest the next `tf apply` or `tf destroy` command. It only shows each
+folder's plan result in pipeline order and the notes that explain how pipeline steps are
+numbered. Recorded checkpoint progress is read for mutation gates and for failure comments of
+individual steps, not repeated as operational advice inside the preview.
 
-| Recorded progress | Command in the preview |
-| --- | --- |
-| No step succeeded | `tf apply pipeline <name>`, which starts at step 1 |
-| Some steps succeeded | `tf apply pipeline <name> step <n>` for the step after the one that succeeded last, with its folder. The command to start again is named apart from it. |
-| Every step succeeded | The command to start again at step 1 |
-| The records could not be read | The start command, and that `step` and the next step number can be added to it. The preview does not guess the number. |
-
-A destroy preview does the same with `tf destroy pipeline <name>`. The records keep a
-success when a later run of that step stops, so the preview cannot see that. It says to
-check for a newer failure comment and to repeat that step first with the command in it.
+When a step's checkpoint succeeded on this pull request head, its own mutation comment
+still names the exact `tf apply pipeline <name> step <n>` or destroy equivalent. If a later
+repeat of that step stops, read that failure comment before planning again. Registry rows keep
+the last confirmed success even when a newer stopped run exists, so a fresh
+`tf plan pipeline <name>` preview alone does not reveal an undone repeat.
 
 A step whose plan text has no usable totals reads `change totals unknown`, and the
 title counts it as a folder without a result. See

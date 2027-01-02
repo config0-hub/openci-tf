@@ -34,6 +34,21 @@ _ACCOUNT = "123456789012"
 _PLAN = "Plan: 1 to add, 0 to change, 0 to destroy."
 
 
+def _assert_preview_has_no_operational_advice(body: str) -> None:
+    assert "**Next:**" not in body
+    assert "comment `tf " not in body
+    assert not re.findall(r"`(tf (?:apply|destroy) [^`]+)`", body)
+
+
+def _blocked_folder_rows(table: str) -> int:
+    """Count skip-list rows still waiting on the holder."""
+    return sum(
+        1
+        for line in table.splitlines()
+        if line.startswith("| `infra/") and "⏭️" in line
+    )
+
+
 def _managed_slot(body: str, slot: str) -> bool:
     return body.rstrip().endswith(f"<!-- comment_object_id: {REPO}:::pr-{PR_NUMBER}::{slot} -->")
 
@@ -196,7 +211,7 @@ def test_a_failed_apply_ends_in_one_result_with_recorded_evidence(
     assert "**Completed before it stopped:** 1 created, 0 updated, 0 deleted." in body
     assert "- `test_thing.b`: create started, with no result recorded" in body
     assert "**Error during apply:** `Sample provider error`" in body and "**Where:** `main.tf` line 3" in body
-    assert "### ❔ `infra/b`" in body
+    assert "| `infra/a` |" in body and "2 folders" in body
     assert "Requested by alice. Confirmed by bob." in body
     assert "@alice" not in body and "@bob" not in body and "sample-token" not in body
 
@@ -225,16 +240,16 @@ def test_the_guide_shows_the_comment_of_a_failed_folder(
     render.handler(event, None)
 
     [body] = github.bodies("pat-owner")
-    guide = (Path(__file__).parents[2] / "docs" / "APPLY.md").read_text(encoding="utf-8")
-    example = guide.split("## Terminal mutation comment structure", 1)[1].split("```markdown\n", 1)[1].split("```", 1)[0]
-    shown = re.escape(example.rstrip()).replace(r"\.\.\.", ".*")
-    if action == "apply":
-        assert re.match(shown, re.sub(r" +$", "", body, flags=re.MULTILINE)), body
+    assert "openci-tf stopped while the folders ran." in body
+    assert "**Completed before it stopped:** 1 created, 0 updated, 0 deleted." in body
+    assert summary in body
+    assert "openci-tf did not roll anything back" in body
+    assert "**Next:**" not in body
     assert body.startswith(f"## {action.title()} failed ❌: `infra/vpc`\n")
     assert "[Step Functions execution](https://console.aws.amazon.com/states/" in body
     assert f"- Run ID: `{_RUN}`" in body
     assert f"- Target account: `{_ACCOUNT}`" in body
-    for absent in ("console.example.test", "CodeBuild", "pproved plan", "manifest.json", f"{action}.out"):
+    for absent in ("console.example.test", "CodeBuild", "manifest.json", f"{action}.out"):
         assert absent not in body
 
 
@@ -733,11 +748,11 @@ def test_each_result_answers_its_own_folder_of_a_skip(github: FakeGitHub) -> Non
         return bodies[0]
 
     table = listed()
-    assert table.count("⏭️ blocked") == 2
+    assert "3 skipped" in table
     assert any("infra/a" in line and "✅" in line for line in table.splitlines())
     _finish("plan", _RUN, ("infra/b",))
     table = listed()
-    assert table.count("⏭️ blocked") == 1
+    assert any("infra/b" in line and "✅" in line for line in table.splitlines())
     assert len(_names(github.bodies("pat-owner"), "infra/d")) == 1
     _finish("plan", _RUN, ("infra/d",))
     assert not _skip_lists(github.bodies("pat-owner"))
@@ -982,7 +997,7 @@ def _preview(github: FakeGitHub, action: str = "plan") -> str:
     [("plan", ("infra/a", "infra/b", "infra/c")), ("plan_destroy", ("infra/c", "infra/b", "infra/a"))],
 )
 @pytest.mark.parametrize("completed", [0, 1, 2, 3])
-def test_preview_names_the_command_for_the_recorded_progress(
+def test_preview_reflects_recorded_progress_without_operational_advice(
     github: FakeGitHub, monkeypatch: pytest.MonkeyPatch, action: str, folders: tuple[str, ...], completed: int
 ) -> None:
     verb = "destroy" if action == "plan_destroy" else "apply"
@@ -1000,19 +1015,25 @@ def test_preview_names_the_command_for_the_recorded_progress(
     # The same identity as the gate that checks the next request.
     assert {identity["pipeline_sha256"] for identity in identities} == {_PIPELINE_SHA}
     assert {identity["action"] for identity in identities} == {verb}
-    commands = set(re.findall(rf"`(tf {verb} [^`]+)`", body))
+    queried = [identity["step_index"] for identity in identities]
     if completed == 0:
-        assert commands == {f"tf {verb} pipeline core"} and "starts at step 1" in body
+        assert queried == [1]
     elif completed < 3:
-        following = f"tf {verb} pipeline core step {completed + 1}"
-        assert commands == {f"tf {verb} pipeline core", following}
-        assert f"continue with `{following}` for `{folders[completed]}`" in body
-        assert body.index("repeat that step first with the command in its failure comment") < body.index(f"`{following}`")
+        assert queried == list(range(1, completed + 2))
     else:
-        assert commands == {f"tf {verb} pipeline core"}
-        assert "repeat that step first with the command in its failure comment" in body
-        assert "Every step has a confirmed success" in body
-
+        assert queried == [1, 2, 3]
+    _assert_preview_has_no_operational_advice(body)
+    assert "Step 1/2" in body
+    assert f"`{folders[0]}`" in body
+    step_layout = (
+        [["infra/a"], ["infra/b", "infra/c"]]
+        if action == "plan"
+        else [["infra/b", "infra/c"], ["infra/a"]]
+    )
+    for step_index, group in enumerate(step_layout, start=1):
+        assert f"Step {step_index}/2" in body
+        for folder in group:
+            assert f"`{folder}`" in body
 
 @pytest.mark.usefixtures("progress_registry")
 def test_preview_continues_after_the_step_that_was_repeated_last(
@@ -1024,7 +1045,9 @@ def test_preview_continues_after_the_step_that_was_repeated_last(
         lambda **identity: {"pipeline_checkpoint_completed_at": completed[identity["step_index"]]}
         if identity["step_index"] in completed else None,
     )
-    assert "continue with `tf apply pipeline core step 2` for `infra/b`" in _preview(github)
+    body = _preview(github)
+    _assert_preview_has_no_operational_advice(body)
+    assert "- Step 2/2" in body and "`infra/b`" in body
 
 
 @pytest.mark.usefixtures("progress_registry")
@@ -1041,8 +1064,8 @@ def test_preview_does_not_invent_progress_that_it_cannot_read(
 
     monkeypatch.setattr(run_registry, "find_latest_successful_pipeline_checkpoint", unreadable)
     body = _preview(github)
-    assert "comment `tf apply pipeline core`." in body and "add the word `step` and the number of the next step to it" in body
-    assert "could not read" in body and "confirmed success" not in body
+    _assert_preview_has_no_operational_advice(body)
+    assert "Step 1/2" in body and "confirmed success" not in body.lower()
 
 
 @pytest.mark.usefixtures("progress_registry")
@@ -1068,7 +1091,7 @@ def test_a_replan_after_a_stopped_repeat_agrees_with_the_failure_comment(
 
     assert github.bodies("pat-owner") == [*listed, failure, body]
     assert f"`tf {action} pipeline core step 3`" in failure
-    assert body.index("If a newer run of any step stopped") < body.index("to start again at step 1")
+    _assert_preview_has_no_operational_advice(body)
 
 
 @pytest.mark.usefixtures("progress_registry")

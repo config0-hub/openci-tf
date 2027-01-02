@@ -27,6 +27,32 @@ logger = get_logger(__name__)
 _PUBLICATION_BUNDLE_VERSION = 1
 _MAX_BUNDLE_BYTES = 512_000
 _PUBLICATION_OBJECT = "publication/github-deliver.json"
+_PUBLICATION_REF_MARKER = "openci-tf-publication-ref:"
+
+
+def pull_request_url(repo: str, pr_number: int) -> str:
+    """Browser URL for a pull request without a comment fragment."""
+    return f"https://github.com/{repo}/pull/{pr_number}"
+
+
+def publication_ref_url(repo: str, pr_number: int, ref: str) -> str:
+    """Temporary summary link recorded before GitHub returns a comment id."""
+    return f"{pull_request_url(repo, pr_number)}#{_PUBLICATION_REF_MARKER}{ref}"
+
+
+def resolve_publication_refs_in_text(
+    body: str,
+    *,
+    repo: str,
+    pr: int,
+    resolved: dict[str, str],
+) -> str:
+    """Swap recorded ref links for authoritative comment URLs. Only touches our refs."""
+    for ref, target in resolved.items():
+        pending = publication_ref_url(repo, pr, ref)
+        if pending in body:
+            body = body.replace(pending, target)
+    return body
 
 
 def publication_bundle_s3_key(repo_name: str, run_id: str) -> str:
@@ -133,10 +159,17 @@ class GitHubDelivery:
 
     record: bool
     steps: list[dict[str, Any]] = field(default_factory=list)
+    last_comment_ref: str | None = field(default=None, init=False)
+    _next_ref: int = field(default=0, init=False, repr=False)
 
     def _capture(self, op: str, **fields: Any) -> None:
         if self.record:
             self.steps.append({"op": op, **fields})
+
+    def _allocate_ref(self) -> str:
+        ref = str(self._next_ref)
+        self._next_ref += 1
+        return ref
 
     def delete_and_repost(
         self,
@@ -150,6 +183,8 @@ class GitHubDelivery:
         **kwargs: Any,
     ) -> int:
         if self.record:
+            ref = self._allocate_ref()
+            self.last_comment_ref = ref
             self._capture(
                 "delete_and_repost",
                 repo=repo,
@@ -157,9 +192,11 @@ class GitHubDelivery:
                 body=body,
                 action=action,
                 folder=folder,
+                ref=ref,
                 kwargs={**kwargs},
             )
-            return 1
+            return 0
+        self.last_comment_ref = None
         return invoke(client, repo, pr, body, action, folder, **kwargs)
 
     def call_void(self, op: str, invoke: Callable[..., None], *args: Any, **kwargs: Any) -> None:
@@ -177,8 +214,11 @@ class GitHubDelivery:
         body: str,
     ) -> int:
         if self.record:
-            self._capture(op, body=body)
-            return 1
+            ref = self._allocate_ref()
+            self.last_comment_ref = ref
+            self._capture(op, body=body, ref=ref)
+            return 0
+        self.last_comment_ref = None
         return invoke(body)
 
     def note(self, op: str, **fields: Any) -> None:
@@ -195,8 +235,11 @@ class GitHubDelivery:
         body: str,
     ) -> int:
         if self.record:
-            self._capture("delete_and_repost_unmanaged", repo=repo, pr=pr, body=body)
-            return 1
+            ref = self._allocate_ref()
+            self.last_comment_ref = ref
+            self._capture("delete_and_repost_unmanaged", repo=repo, pr=pr, body=body, ref=ref)
+            return 0
+        self.last_comment_ref = None
         return invoke(client, repo, pr, body)
 
 
@@ -230,28 +273,48 @@ def replay_delivery_steps(
     """Replay recorded GitHub steps. Return folder URLs and the last mutation comment id."""
     folder_urls: dict[str, str] = {}
     mutation_comment_id: int | None = None
+    resolved_refs: dict[str, str] = {}
     for step in steps:
         op = step.get("op")
         if op == "delete_and_repost":
+            body = step["body"]
+            if isinstance(body, str):
+                body = resolve_publication_refs_in_text(
+                    body, repo=step["repo"], pr=step["pr"], resolved=resolved_refs
+                )
             comment_id = delete_and_repost(
                 step["repo"],
                 step["pr"],
-                step["body"],
+                body,
                 step["action"],
                 step["folder"],
                 **step.get("kwargs") or {},
             )
+            from src.platform.github.client import comment_url
+
+            authoritative = comment_url(step["repo"], step["pr"], comment_id)
+            ref = step.get("ref")
+            if isinstance(ref, str):
+                resolved_refs[ref] = authoritative
             folder = step.get("folder")
             if isinstance(folder, str):
-                from src.platform.github.client import comment_url
-
-                folder_urls[folder] = comment_url(step["repo"], step["pr"], comment_id)
+                folder_urls[folder] = authoritative
         elif op in void_ops:
             void_ops[op](*(step.get("args") or []), **(step.get("kwargs") or {}))
         elif op == "delete_and_repost_unmanaged":
             if delete_and_repost_unmanaged is None:
                 raise ValueError("delete_and_repost_unmanaged replay is not configured")
-            delete_and_repost_unmanaged(step["repo"], step["pr"], step["body"])
+            body = step["body"]
+            if isinstance(body, str):
+                body = resolve_publication_refs_in_text(
+                    body, repo=step["repo"], pr=step["pr"], resolved=resolved_refs
+                )
+            comment_id = delete_and_repost_unmanaged(step["repo"], step["pr"], body)
+            ref = step.get("ref")
+            if isinstance(ref, str):
+                from src.platform.github.client import comment_url
+
+                resolved_refs[ref] = comment_url(step["repo"], step["pr"], comment_id)
         elif op in mutation_ops:
             mutation_comment_id = mutation_ops[op](step["body"])
         elif op == "pipeline_aggregate_checkpoint":

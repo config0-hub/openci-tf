@@ -22,6 +22,7 @@ from src.domain.engine.manifest import (
 )
 from src.domain.engine.plan_artifacts import plan_retention_days
 from src.services.run_folder import collect
+from tests.helpers.asl_reachability import render_read_outer_definition
 from tests.unit.manifest_fixtures import (
     committed_success_plan_manifest,
     complete_plan_object_mocks,
@@ -328,19 +329,31 @@ def test_collect_rejects_mismatched_existing_binding(field: str, value: object, 
 
 
 def test_map_failure_asl_routes_through_render_before_finalize():
-    states = _outer_states()
-    run_folders = states["RunFolders"]
-    assert 'Next = "FailRunFolders"' in run_folders
-    fail_run_folders = states["FailRunFolders"]
-    assert 'Next       = "RenderPipelineFailure"' in fail_run_folders
-    render_pipeline_failure = states["RenderPipelineFailure"]
-    assert 'local.lambda_arns["render-pr"]' in render_pipeline_failure
-    assert 'Next       = "FinalizeRun"' in render_pipeline_failure
-    finalize_run = states["FinalizeRun"]
-    assert 'Next       = "PipelineFailed"' in finalize_run
+    states = render_read_outer_definition()["States"]
+    assert states["RunFolders"]["Catch"] == [
+        {"ErrorEquals": ["States.ALL"], "ResultPath": None, "Next": "FailRunFolders"}
+    ]
+    assert states["FailRunFolders"] == {
+        "Type": "Pass",
+        "Result": {"failed_step": "RunFolders"},
+        "ResultPath": "$.pipeline_failure",
+        "Next": "RenderPipelineFailure",
+    }
+    render_failure = states["RenderPipelineFailure"]
+    assert render_failure["Type"] == "Task"
+    assert "pipeline_failure.$" in render_failure["Parameters"]
+    assert render_failure["Catch"] == [
+        {"ErrorEquals": ["States.ALL"], "ResultPath": None, "Next": "FinalizeRun"}
+    ]
+    next_after_render = render_failure["Next"]
+    assert next_after_render in ("FinalizeRun", "RouteAfterRender")
+    if next_after_render == "RouteAfterRender":
+        route = states["RouteAfterRender"]
+        assert any(choice.get("Next") == "FinalizeRun" for choice in route["Choices"])
+    assert states["FinalizeRun"]["Next"] == "PipelineFailed"
     assert "RouteAfterFinalize" not in states
     assert "ConfigResolutionFailed" not in states
-    assert states["PipelineFailed"].strip().startswith('Type  = "Fail"')
+    assert states["PipelineFailed"]["Type"] == "Fail"
 
 
 def test_map_failure_routes_through_render_pipeline_failure_not_unreachable_state():

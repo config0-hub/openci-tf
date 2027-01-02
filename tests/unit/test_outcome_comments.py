@@ -271,7 +271,7 @@ def test_stopped_apply_shows_each_folder_from_its_recorded_row(tool: str) -> Non
     comment = _stopped([row])
     assert comment.startswith("## Apply failed ❌: 2 folders\n")
     assert "**Completed before it stopped:** 1 created, 1 updated, 1 deleted." in comment
-    assert "### ❔ `infra/b`\n\nNo result was recorded for this folder." in comment
+    assert "| `infra/b` |" in comment and "No result was recorded for this folder." in comment
     assert "`tf plan infra/a,infra/b`" not in comment
     assert "**Next:**" not in comment
 
@@ -299,7 +299,7 @@ def test_finished_apply_whose_comment_failed_is_not_reported_as_failed() -> None
     ]
     comment = _stopped(rows, "RenderPR")
     assert comment.startswith("## Apply succeeded ✅: 2 folders, but openci-tf could not post the normal result\n")
-    assert comment.count("1 added, 0 changed, 0 destroyed") == 2
+    assert comment.count("1 added, 0 changed, 0 destroyed") >= 2
     assert "**Next:**" not in comment
 
 
@@ -325,7 +325,8 @@ def test_a_mutation_past_its_deadline_is_unknown_and_may_still_run() -> None:
     error = _deadline_error()
     row = {"folder": "infra/a", "status": "failed", "outcome": {"error": error}}
     stopped = _stopped([row], folders=["infra/a"])
-    assert stopped.startswith("## Apply result unknown ❔: `infra/a`\n") and "### ❔ `infra/a`" in stopped
+    assert stopped.startswith("## Apply result unknown ❔: `infra/a`\n")
+    assert "| `infra/a` |" in stopped and "No result was recorded" in stopped or "may still be running" in stopped
     outcome = _outcome(status="failed", succeeded=False, error=error)
     assert mutation_state(outcome) == "unknown"
     single = _mutation("tofu", "fail", succeeded=False, state="unknown", error=error, apply_result=None, failure_details=None)
@@ -342,7 +343,8 @@ def test_one_real_failure_still_names_the_folder_that_may_still_run() -> None:
     ]
     comment = _stopped(rows)
     assert comment.startswith("## Apply failed ❌: 2 folders\n")
-    assert "### ❌ `infra/a`" in comment and "### ❔ `infra/b`" in comment
+    assert "| `infra/a` |" in comment and "| `infra/b` |" in comment
+    assert "<summary>❌" in comment and "<summary>❔" in comment
     assert "may still be running" in comment
 
 

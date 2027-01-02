@@ -493,7 +493,8 @@ def test_a_run_that_stops_shows_it_in_the_same_comment(world: _World) -> None:
     number, body = world.only()
     assert number == prompt
     assert body.startswith("## Apply failed ❌: 2 folders\n")
-    assert "`infra/a`" in body and "### ❌ `infra/b`" in body
+    assert "| `infra/a` |" in body and "| `infra/b` |" in body
+    assert "<summary>❌" in body
 
 
 def test_a_stop_after_the_result_keeps_the_result_and_warns_once(world: _World) -> None:

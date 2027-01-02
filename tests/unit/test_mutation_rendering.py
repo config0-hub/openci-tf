@@ -95,7 +95,7 @@ def test_clean_summary_is_one_line_and_one_disclosure():
             }
         },
     )
-    assert rendered == "\n".join(
+    prefix = "\n".join(
         [
             "## Plan of 1 folder: 1 unchanged",
             "",
@@ -104,6 +104,9 @@ def test_clean_summary_is_one_line_and_one_disclosure():
             "| `infra/a` | ✅ | ✅ no changes | ✅ none | ✅ $0/mo |",
         ]
     )
+    assert rendered.startswith(prefix)
+    assert rendered.endswith("</details>")
+    assert rendered.count("<details>") == rendered.count("</details>")
 
 
 def _stub_render_mutation_dependencies(monkeypatch) -> CommentClient:

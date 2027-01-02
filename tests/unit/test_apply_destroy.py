@@ -30,6 +30,7 @@ from src.domain.intent.plan_lookup import PlanLookupResult
 from src.domain.intent.gates import evaluate_confirm_gates, evaluate_intent_gates
 from src.domain.intent.models import FolderPlanPin, IntentGateFailure, IntentRecord
 from src.domain.formatters.command_audit import append_audit_row, parse_audit_rows
+from src.domain.formatters.intent import intent_confirmation_payload, parse_intent_confirmation_json
 from src.domain.intent.token import mint_token
 from src.services.intent.confirm import confirm_intent
 from src.services.intent.create import IntentCreationError, create_intent
@@ -666,10 +667,12 @@ def test_prompt_shows_verified_plan_and_exact_token_block(monkeypatch, mutation,
     else:
         assert "unknown" in body.lower() and "0 to destroy" not in body
     assert f"tf {mutation} confirm {intent.token}" in body
-    assert body.endswith("```json\n" + json.dumps({
-        "intent_id": intent.intent_id, "confirm_token": intent.token, "expires_at": intent.expires_at,
-        "pipeline": None, "step": None,
-    }) + "\n```")
+    assert body.count(f"```\ntf {mutation} confirm {intent.token}\n```") == 1
+    expires_label = datetime.fromtimestamp(intent.expires_at, timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    assert f"**To confirm, post this command before {expires_label} UTC:**" in body
+    assert parse_intent_confirmation_json(body) == intent_confirmation_payload(intent)
+    assert "Machine-readable confirmation" in body
+    assert not body.rstrip().endswith("```")
 
 
 @pytest.mark.parametrize("mutation", ["apply", "destroy"])
